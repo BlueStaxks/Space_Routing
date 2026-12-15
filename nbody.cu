@@ -210,14 +210,20 @@ bool generateEphemeris(const BodySet& b, double startDay, double days, double dt
     // Each launch runs k stored frames = k * storeEvery steps (at most one day of steps per launch, under the
     // watchdog); history slot j holds the state after step j + 1, so stored frame m is slot m * storeEvery - 1.
     const int framesPerLaunch = std::max(1, chunk / storeEvery);
+    std::vector<double3> tmp;
     for (long long done = 1; ok && done < frames; ) {
         int k = (int)std::min<long long>(framesPerLaunch, frames - done);
         ok = g.steps(k * storeEvery, dt);
         if (!ok) break;
-        for (int i = 0; i < n; i++)
-            cudaMemcpy2D(&out[(size_t)i * frames + done], sizeof(double3),
-                         g.hist + (size_t)i * HISTORY_FRAMES + (storeEvery - 1), storeEvery * sizeof(double3),
-                         sizeof(double3), k, cudaMemcpyDeviceToHost);
+        for (int i = 0; i < n; i++) {
+            if (storeEvery == 1) {
+                cudaMemcpy(&out[(size_t)i * frames + done], g.hist + (size_t)i * HISTORY_FRAMES, k * sizeof(double3), cudaMemcpyDeviceToHost);
+            } else {   // one contiguous copy, then every storeEvery-th state (a strided GPU copy was 3x slower)
+                tmp.resize((size_t)k * storeEvery);
+                cudaMemcpy(tmp.data(), g.hist + (size_t)i * HISTORY_FRAMES, tmp.size() * sizeof(double3), cudaMemcpyDeviceToHost);
+                for (int m = 0; m < k; m++) out[(size_t)i * frames + done + m] = tmp[(size_t)m * storeEvery + storeEvery - 1];
+            }
+        }
         done += k;
     }
     auto t2 = std::chrono::steady_clock::now();
