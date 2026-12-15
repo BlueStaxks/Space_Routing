@@ -425,8 +425,7 @@ int runWindowed(const CliOptions& cli) {
         applyOrbitAltitudes(navState.cfg, cli.parkingAltKm, cli.lunarAltKm);   // checked in parseCli
         if (cli.playbackFrame >= 0) navState.playbackFrame = std::min(cli.playbackFrame, eph.numFrames - 1);
         if (cli.focus >= 0) { navState.focusCameraID = cli.focus; navState.trailFocusID = cli.focus == 99 ? 3 : cli.focus; }
-        // Mars trip: trails around the Sun (relative to Earth they would be loops a year wide).
-        if (navState.cfg.targetId != navState.cfg.moonId) navState.trailFocusID = 0;
+        // Mars trip: paths and trails follow the camera's body (set every frame in the loop below).
         // Speed 0 (automatic): the whole flight in about a minute (5000x with no route).
         if (!(cli.speed > 0)) navState.playbackSpeed = route.loaded && route.flightHours > 0 ? route.flightHours * 3600.0 / 60.0 : 5000.0;
         if (cli.camDistance > 0) camDistance = (float)cli.camDistance;
@@ -576,6 +575,22 @@ int runWindowed(const CliOptions& cli) {
             double3 camPosCUDA = make_double3(origin.x + camRel.x, origin.y + camRel.y, origin.z + camRel.z);
             updateVisualBuffers(resources, navState, renderFrame, step, frac, navState.dt, camPosCUDA, origin);
 
+            // Interplanetary trip: draw the route, burns, swarms and trails in the frame of the body the
+            // camera follows (Earth: parking orbit, push arc, escape; Mars: approach, brake arc, the 300 km
+            // orbit; Sun: heliocentric). Following the ship: the body whose sphere of influence it is in
+            // (Earth 924 Mm, the target's sphere), else the Sun. The Moon trip keeps its own trail keys.
+            if (navState.isNavMode && navState.cfg.targetId != navState.cfg.moonId) {
+                int cam = navState.focusCameraID, want = cam == 0 ? 0 : cam == 9 ? 3 : cam;
+                if (cam == 99) {
+                    double3 e = lerpAt(resources.d_history + (size_t)3 * resources.historyFrames);
+                    double3 t = lerpAt(resources.d_history + (size_t)navState.cfg.targetId * resources.historyFrames);
+                    want = norm(h_targetPos - e) < 924.0 ? 3 : norm(h_targetPos - t) < navState.cfg.targetSphereRadius ? navState.cfg.targetId : 0;
+                }
+                if (want != navState.trailFocusID) {
+                    navState.trailFocusID = want; navState.validTrailPoints = 0; navState.trailHead = 0;
+                    if (route.loaded) buildPathVbo(route, eph, resources, navState);
+                }
+            }
             double3 h_anchorPos = lerpAt(resources.d_history + (size_t)navState.trailFocusID * resources.historyFrames);
             double3 rel = make_double3(h_anchorPos.x - origin.x, h_anchorPos.y - origin.y, h_anchorPos.z - origin.z);
             cachedTrailAnchor = glm::vec3((float)rel.x, (float)rel.y, (float)rel.z);
