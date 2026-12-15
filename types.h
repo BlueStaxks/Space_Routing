@@ -50,6 +50,7 @@ struct NavState {
     bool isSearchingPhase1 = false;
     bool phase1Complete = false;
     int survivorCount = 0;
+    int legacyTotalSims = 500 * 500;  // Phase 1 grid: N*N threads per pass (--grid N)
     int coarseSurvivorCount = 0;    // Phase 1A intersectors (for --bench)
     double coarseSeconds = 0.0;     // Phase 1A wall time (for --bench)
     double fineSeconds = 0.0;       // Phase 1B wall time (for --bench)

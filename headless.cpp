@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <cstdint>
 #include <vector>
 #include <algorithm>
@@ -21,7 +22,8 @@ static void printUsage() {
     printf("Usage: CudaRuntime1.exe [--headless --bench phase1] [--out-dir DIR]\n"
            "  (no arguments)        windowed viewer, as before\n"
            "  --headless            run without a window\n"
-           "  --bench phase1        time the old Phase 1 TLI search, write survivors and porkchop to out/\n");
+           "  --bench phase1        time the old Phase 1 TLI search, write survivors and porkchop to out/\n"
+           "  --grid N              Phase 1 bench grid, N*N threads per pass (default 500)\n");
 }
 
 bool parseCli(int argc, char** argv, CliOptions& o) {
@@ -35,6 +37,7 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--bench") { if (!next(o.bench)) return false; }
         else if (a == "--check") { if (!next(o.check)) return false; }
         else if (a == "--out-dir") { if (!next(o.outDir)) return false; if (!o.outDir.empty() && o.outDir.back() != '/' && o.outDir.back() != '\\') o.outDir += "/"; }
+        else if (a == "--grid") { std::string g; if (!next(g)) return false; o.grid = atoi(g.c_str()); if (o.grid < 2 || o.grid > 500) { printf("--grid must be 2..500\n"); return false; } }
         else if (a == "--help" || a == "-h") { printUsage(); return false; }
         else { printf("Unknown argument: %s\n", a.c_str()); printUsage(); return false; }
     }
@@ -53,6 +56,7 @@ static uint64_t fnv1a(const void* data, size_t n, uint64_t h = 14695981039346656
 
 static int benchPhase1(const CliOptions& o, GPUResources& res, NavState& s) {
     s.outDir = o.outDir;
+    s.legacyTotalSims = o.grid * o.grid;
     searchWorkerPhase1(&s, &res, s.dt);
     cudaError_t err = cudaDeviceSynchronize();
     if (err != cudaSuccess) { printf("CUDA error: %s\n", cudaGetErrorString(err)); return 1; }
@@ -74,7 +78,7 @@ static int benchPhase1(const CliOptions& o, GPUResources& res, NavState& s) {
 
     uint64_t heatHash = 0; size_t heatAlive = 0;
     if (FILE* f = fopen((o.outDir + "phase1_coarse_heatmap.bin").c_str(), "rb")) {
-        std::vector<double> h(TOTAL_SIMS);
+        std::vector<double> h(s.legacyTotalSims);
         size_t got = fread(h.data(), sizeof(double), h.size(), f);
         fclose(f);
         heatHash = fnv1a(h.data(), got * sizeof(double));
@@ -92,7 +96,7 @@ static int benchPhase1(const CliOptions& o, GPUResources& res, NavState& s) {
         "total time       : %.2f s\n"
         "heatmap hash     : %016llx\n"
         "survivor hash    : %016llx (sorted pairs)\n",
-        kBuildConfig, TOTAL_SIMS, TOTAL_SIMS, s.ephemerisFrames, s.dt,
+        kBuildConfig, s.legacyTotalSims, s.legacyTotalSims, s.ephemerisFrames, s.dt,
         s.coarseSeconds, s.coarseSurvivorCount, heatAlive,
         s.fineSeconds, s.survivorCount, s.coarseSeconds + s.fineSeconds,
         (unsigned long long)heatHash, (unsigned long long)survHash);

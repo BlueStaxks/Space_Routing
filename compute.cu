@@ -330,11 +330,11 @@ __global__ void phase1TLI_Kernel(
     int searchMode, int numCoarseSurvivors,                   // <--- NEW: Mode control
     const double* coarsePitchIn, const double* coarseYawIn,   // <--- NEW: Seed points for Fine search
     int* survivorCount, double* survivorPitch, double* survivorYaw,
-    double3* swarmHistory, int batchOffset, double* heatmapDistances
+    double3* swarmHistory, int batchOffset, double* heatmapDistances, int totalSims
 ) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     int globalTid = batchOffset + tid;
-    if (globalTid >= TOTAL_SIMS) return;
+    if (globalTid >= totalSims) return;
 
     double posAngle = 0.0;
     double velAngle = 0.0;
@@ -344,7 +344,7 @@ __global__ void phase1TLI_Kernel(
     // ==========================================
     if (searchMode == 0) {
         // MODE 0: Standard Coarse Screen-Space Grid
-        int gridDim1D = round(sqrt((double)TOTAL_SIMS));
+        int gridDim1D = round(sqrt((double)totalSims));
         int p_idx = globalTid % gridDim1D;
         int y_idx = globalTid / gridDim1D;
 
@@ -353,7 +353,7 @@ __global__ void phase1TLI_Kernel(
     }
     else {
         // MODE 1: Micro-Grid Refinement (100% efficiency)
-        int threadsPerSurvivor = TOTAL_SIMS / numCoarseSurvivors;
+        int threadsPerSurvivor = totalSims / numCoarseSurvivors;
         int survivorIdx = globalTid / threadsPerSurvivor;
         int localIdx = globalTid % threadsPerSurvivor;
 
@@ -370,7 +370,7 @@ __global__ void phase1TLI_Kernel(
 
         // --- NEW: DYNAMIC MICRO-WIDTH ---
         // Calculate the Coarse grid resolution to ensure we cover the gaps!
-        int coarseGridDim = round(sqrt((double)TOTAL_SIMS));
+        int coarseGridDim = round(sqrt((double)totalSims));
         double coarseGapP = (maxPosAngle - minPosAngle) / (double)max(1, coarseGridDim - 1);
         double coarseGapY = (maxVelAngle - minVelAngle) / (double)max(1, coarseGridDim - 1);
 
@@ -435,9 +435,9 @@ __global__ void phase1TLI_Kernel(
     double min_dM = 1e9;
     bool crashed = false;
 
-    // Dynamic Swarm Sampling (Works with any TOTAL_SIMS)
+    // Dynamic Swarm Sampling (Works with any totalSims)
     int swarmIndex = -1;
-    int swarmStep = max(1, TOTAL_SIMS / SWARM_SIZE);
+    int swarmStep = max(1, totalSims / SWARM_SIZE);
 
     if (globalTid % swarmStep == 0) {
         int tempIdx = globalTid / swarmStep;
@@ -977,6 +977,7 @@ static bool windowWantsClose(GLFWwindow* w) { return w != nullptr && glfwWindowS
 
 void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
     state->isSearchingPhase1 = true;
+    const int totalSims = state->legacyTotalSims;
     auto tCoarse = std::chrono::steady_clock::now();
     int threadsPerBlock = 256;
     int blocks = (BATCH_SIZE + threadsPerBlock - 1) / threadsPerBlock;
@@ -1016,9 +1017,9 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
 
     // --- ALLOCATE HEATMAP MEMORY ---
     double* d_heatmapDistances;
-    cudaMalloc(&d_heatmapDistances, TOTAL_SIMS * sizeof(double));
+    cudaMalloc(&d_heatmapDistances, totalSims * sizeof(double));
 
-    while (state->currentSearchBatch.load() < TOTAL_SIMS && !windowWantsClose(state->window)) {
+    while (state->currentSearchBatch.load() < totalSims && !windowWantsClose(state->window)) {
         phase1TLI_Kernel << <blocks, threadsPerBlock >> > (
             res->d_history, res->d_mass, res->d_spin, res->d_radius,
             state->ephemerisFrames, dt,
@@ -1028,24 +1029,24 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
             -3.14159265358, 3.14159265358, // min/max Vel
             0, 0, NULL, NULL,              // <--- searchMode 0 (Coarse), empty seed params
             res->d_survivorCount, res->d_survivorPitch, res->d_survivorYaw,
-            res->d_swarmHistory, state->currentSearchBatch.load(), d_heatmapDistances
+            res->d_swarmHistory, state->currentSearchBatch.load(), d_heatmapDistances, totalSims
             );
         cudaDeviceSynchronize();
         state->currentSearchBatch.fetch_add(BATCH_SIZE);
 
         int h_survivors = 0;
         cudaMemcpy(&h_survivors, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
-        printf("\r[COARSE %03.1f%%] Intersectors: %d", (float)state->currentSearchBatch.load() * 100.0f / TOTAL_SIMS, h_survivors);
+        printf("\r[COARSE %03.1f%%] Intersectors: %d", (float)state->currentSearchBatch.load() * 100.0f / totalSims, h_survivors);
         fflush(stdout);
     }
     printf("\n");
     state->coarseSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - tCoarse).count();
     // --- EXPORT THE PNG ---
-    exportPorkchopPlot(d_heatmapDistances, TOTAL_SIMS, (state->outDir + "tli_porkchop_coarse.png").c_str());
+    exportPorkchopPlot(d_heatmapDistances, totalSims, (state->outDir + "tli_porkchop_coarse.png").c_str());
     if (state->headless) {
         // Raw coarse heatmap, so later refactors can be compared bit for bit.
-        std::vector<double> h(TOTAL_SIMS);
-        cudaMemcpy(h.data(), d_heatmapDistances, TOTAL_SIMS * sizeof(double), cudaMemcpyDeviceToHost);
+        std::vector<double> h(totalSims);
+        cudaMemcpy(h.data(), d_heatmapDistances, totalSims * sizeof(double), cudaMemcpyDeviceToHost);
         FILE* f = fopen((state->outDir + "phase1_coarse_heatmap.bin").c_str(), "wb");
         if (f) { fwrite(h.data(), sizeof(double), h.size(), f); fclose(f); }
     }
@@ -1084,7 +1085,7 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
     state->currentSearchBatch = 0;
     cudaMemcpy(res->d_survivorCount, &zero, sizeof(int), cudaMemcpyHostToDevice); // Reset counter for Phase 1B!
 
-    while (state->currentSearchBatch.load() < TOTAL_SIMS && !windowWantsClose(state->window)) {
+    while (state->currentSearchBatch.load() < totalSims && !windowWantsClose(state->window)) {
         phase1TLI_Kernel << <blocks, threadsPerBlock >> > (
             res->d_history, res->d_mass, res->d_spin, res->d_radius,
             state->ephemerisFrames, dt,
@@ -1094,14 +1095,14 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
             -3.14159265358, 3.14159265358, // <--- MUST MATCH COARSE SEARCH
             1, coarseCount, d_seedPitch, d_seedYaw,
             res->d_survivorCount, res->d_survivorPitch, res->d_survivorYaw,
-            res->d_swarmHistory, state->currentSearchBatch.load(), NULL
+            res->d_swarmHistory, state->currentSearchBatch.load(), NULL, totalSims
             );
         cudaDeviceSynchronize();
         state->currentSearchBatch.fetch_add(BATCH_SIZE);
 
         int h_survivors = 0;
         cudaMemcpy(&h_survivors, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
-        printf("\r[FINE %03.1f%%] Intersectors: %d", (float)state->currentSearchBatch.load() * 100.0f / TOTAL_SIMS, h_survivors);
+        printf("\r[FINE %03.1f%%] Intersectors: %d", (float)state->currentSearchBatch.load() * 100.0f / totalSims, h_survivors);
         fflush(stdout);
     }
     printf("\n");
