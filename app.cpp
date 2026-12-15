@@ -350,11 +350,20 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
             }
         }
         for (int i = 0; i < n; i++) {
-            if (r.kind[i] != 2 && r.kind[i] != 3) continue;
+            bool routePath = r.kind[i] == 2 || r.kind[i] == 3;
             for (int q = s.pathPieces[i][0]; q < s.pathPieces[i][1]; q++) {
+                if (s.pieceBody[q] == 0) continue;
                 double mid = 0.5 * (s.pieceT0[q] + s.pieceT1[q]);
-                for (const PathRun& R : rr)
-                    if (R.body == s.pieceBody[q] && mid >= R.t0 - 1.0 && mid <= R.t1 + 1.0) { s.pieceT0[q] = R.t0; s.pieceT1[q] = R.t1; break; }
+                for (const PathRun& R : rr) {
+                    if (R.body != s.pieceBody[q]) continue;
+                    // Route pieces: their own passage. Swarm and fine-tune pieces near a planet: the
+                    // route's passage there, so they gather around the planet with the route (held where
+                    // the route's piece is held) instead of each waiting at its own crossing time, which
+                    // strewed short dashes along the planet's orbit.
+                    if (routePath && !(mid >= R.t0 - 1.0 && mid <= R.t1 + 1.0)) continue;
+                    s.pieceT0[q] = R.t0; s.pieceT1[q] = R.t1;
+                    break;
+                }
             }
         }
     }
