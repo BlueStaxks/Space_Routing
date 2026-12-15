@@ -311,7 +311,7 @@ int runFromSettings(const RunSettings& s, const CliOptions* extra) {
     // View settings from the block, unless the command line (--run-settings tests) gave them.
     if (!(cli.speed > 0)) cli.speed = s.viewSpeed;
     cli.swarmMode = s.viewSwarms == "hidden" ? 1 : s.viewSwarms == "full" ? 2 : 0;
-    cli.lightDelay = s.viewLightDelay;
+    cli.lightDelay = cli.lightDelayOpt >= 0 ? cli.lightDelayOpt == 1 : s.viewLightDelay;
     if (cli.focus < 0)
         cli.focus = s.viewCamera == "moon" ? 9 : s.viewCamera == "mars" ? 4 : s.viewCamera == "sun" ? 0 : s.viewCamera == "ship" ? 99 : 3;
     if (!(cli.camDistance > 0)) cli.camDistance = s.viewCameraDistanceMm;

@@ -29,7 +29,7 @@ static void printUsage() {
            "    --bench match         swarms + matcher, prints the best seeds\n"
            "    --search              full route search at --start-frame; writes out/route*.bin\n"
            "  --start-frame N         departure frame T0 (default 0)\n"
-           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N, --focus earth|moon|mars|sun|ship, --frame sun|earth|mars, --cam-distance MM, --cam-yaw DEG, --speed N\n"
+           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N, --focus earth|moon|mars|sun|ship, --frame sun|earth|mars, --cam-distance MM, --cam-yaw DEG, --light-delay on|off, --speed N\n"
            "  --generate-ephemeris --start-day D --days N --out FILE\n"
            "                          run the N-body physics from the --bodies epoch (default data/bodies_2026-01-01.txt,\n"
            "                          2026-01-01 00:00 TDB; 'legacy' = old J2000 tables) to day D and record N days\n"
@@ -59,6 +59,7 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--start-frame") { std::string v; if (!next(v)) return false; o.startFrame = atoi(v.c_str()); }
         else if (a == "--auto-exit") { std::string v; if (!next(v)) return false; o.autoExit = atof(v.c_str()); }
         else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
+        else if (a == "--light-delay") { std::string v; if (!next(v)) return false; o.lightDelayOpt = v == "off" ? 0 : 1; }
         else if (a == "--cam-yaw") { std::string v; if (!next(v)) return false; o.camYawDeg = atof(v.c_str()); }
         else if (a == "--frame") { std::string v; if (!next(v)) return false; o.frameMode = v == "sun" ? 1 : v == "earth" ? 2 : v == "mars" || v == "target" ? 3 : -1;
             if (o.frameMode < 0) { fprintf(stderr, "--frame must be sun, earth or mars\n"); return false; } }

@@ -819,6 +819,27 @@ int runWindowed(const CliOptions& cli) {
                     double3 rl = make_double3(b.x - origin.x, b.y - origin.y, b.z - origin.z);
                     double d = std::max(glm::length(glm::dvec3(rl.x, rl.y, rl.z) - cam), 1e-9);
                     ring(rl, 6.0 * d * mmPerPx, 60.0f);
+                    // CR_SHIP_CHECK=1: print how far the drawn ship is from the drawn route line (checks).
+                    static const bool shipCheck = std::getenv("CR_SHIP_CHECK") != nullptr;
+                    if (shipCheck && route.loaded) {
+                        double3 fNow = lerpAt(resources.d_history + (size_t)key * resources.historyFrames);
+                        glm::dvec3 S(b.x, b.y, b.z), prev(0); double best = 1e30;
+                        for (size_t i = 0; i < route.pos.size(); i++) {
+                            if (route.kind[i] != 2 && route.kind[i] != 3) continue;
+                            for (size_t j = 0; j < route.pos[i].size(); j++) {
+                                double3 f, v; fullSample(E, key, route.t[i][j], f, v);
+                                glm::dvec3 q(route.pos[i][j].x - f.x + fNow.x, route.pos[i][j].y - f.y + fNow.y, route.pos[i][j].z - f.z + fNow.z);
+                                if (j > 0) {
+                                    glm::dvec3 e = q - prev; double L2 = glm::dot(e, e);
+                                    double u = L2 > 0 ? std::min(1.0, std::max(0.0, glm::dot(S - prev, e) / L2)) : 0;
+                                    best = std::min(best, glm::length(S - (prev + u * e)));
+                                }
+                                prev = q;
+                            }
+                        }
+                        printf("ship-check: ship to route line %.3f m = %.4f px (camera %.1f Mm, light delay %s)\n",
+                               best * 1e6, best / (d * mmPerPx), d, navState.lightDelay ? "on" : "off");
+                    }
                 }
             }
             double3 h_anchorPos = lerpAt(resources.d_history + (size_t)navState.trailFocusID * resources.historyFrames);

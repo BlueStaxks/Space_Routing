@@ -10,6 +10,7 @@ struct CliOptions {
     std::string pushKst;      // --push-kst "YYYY-MM-DD HH:MM:SS" (with --run-settings)
     int swarmMode = 0;        // viewer: 0 dim, 1 hidden, 2 full
     bool lightDelay = false;  // viewer: light-delay view at start
+    int lightDelayOpt = -1;   // --light-delay on|off (-1: settings)
     bool showFine = true;     // viewer: fine-tune paths shown at start
     double mouseSensitivity = 0; // viewer: radians per pixel (0: default)
     bool showMarkers = true;  // viewer: rings marking bodies drawn smaller than 3 pixels (B key)
