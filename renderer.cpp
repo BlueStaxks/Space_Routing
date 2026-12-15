@@ -117,6 +117,11 @@ const char* trailVertexShaderSource = R"(
     #version 330 core
     layout (location = 0) in vec4 aPos; // xyz = Relative Position, w = bodyId
     layout (location = 1) in vec4 aLo;  // search/route paths: the float rounding left over from aPos (0 for trails)
+    layout (location = 2) in vec4 aDelta; // paths: current anchor minus the previous one at the vertex's time (frame glide)
+    uniform float glideK;    // 1 - glide progress (0: no glide; the frame-change terms then vanish exactly)
+    uniform vec3 glideNow;   // previous anchor minus current anchor, now
+    uniform vec2 fadeR;      // fade radius around the previous / current anchor, Mm (0: no fade)
+    out float vFade;
     
     uniform mat4 view;
     uniform mat4 projection;
@@ -131,6 +136,12 @@ const char* trailVertexShaderSource = R"(
         // at 1.5 AU from the anchor).
         vec3 big = aPos.xyz + trailAnchorPos;
         vec3 worldPos = big + (aLo.xyz + trailAnchorLo);
+        if (glideK > 0.0) worldPos += glideK * (aDelta.xyz + glideNow);
+        // Planet-centred frame: swarm segments far from the planet fade out (route excluded: fadeR 0).
+        vec3 rel = aPos.xyz + aLo.xyz;
+        float fB = fadeR.y > 0.0 ? 1.0 - smoothstep(fadeR.y, 1.5 * fadeR.y, length(rel)) : 1.0;
+        float fA = fadeR.x > 0.0 ? 1.0 - smoothstep(fadeR.x, 1.5 * fadeR.x, length(rel + aDelta.xyz)) : 1.0;
+        vFade = mix(fB, fA, glideK);
         
         gl_Position = projection * view * vec4(worldPos, 1.0);
         gl_PointSize = 2.0; 
@@ -141,9 +152,17 @@ const char* trailVertexShaderSource = R"(
 const char* trailFragmentShaderSource = R"(
     #version 330 core
     in float bodyId;
-    out vec4 FragColor;
+    in float vFade;
+    out vec4 FragOut;
+    vec4 FragColor;
     uniform int swarmFull;   // 1: swarm paths at full brightness
+    void shade();
     void main() {
+        if (vFade < 0.02) discard;
+        shade();
+        FragOut = vec4(FragColor.rgb * vFade, FragColor.a);
+    }
+    void shade() {
         int id = int(bodyId + 0.5);
         if (swarmFull == 1 && id == 41) id = 7;
         if (swarmFull == 1 && id == 42) id = 5;
@@ -267,11 +286,14 @@ void setupOpenGLBuffers(GPUResources& res) {
 
     // Search paths for display: SWARM_SIZE paths of up to SWARM_POINTS points each (filled from the host).
     // Two halves: the float positions, then their rounding remainders (attribute 1).
-    glBufferData(GL_ARRAY_BUFFER, 2 * (size_t)SWARM_SIZE * SWARM_POINTS * sizeof(float4), NULL, GL_DYNAMIC_DRAW);
+    // A third part: the anchor change at each vertex's time, used while the drawing frame glides.
+    glBufferData(GL_ARRAY_BUFFER, 3 * (size_t)SWARM_SIZE * SWARM_POINTS * sizeof(float4), NULL, GL_DYNAMIC_DRAW);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)0);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)((size_t)SWARM_SIZE * SWARM_POINTS * sizeof(float4)));
     glEnableVertexAttribArray(1);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)(2 * (size_t)SWARM_SIZE * SWARM_POINTS * sizeof(float4)));
+    glEnableVertexAttribArray(2);
 
     cudaGraphicsGLRegisterBuffer(&res.cudaSwarmVboResource, res.swarmVBO, cudaGraphicsMapFlagsNone);
 }
@@ -290,6 +312,9 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         glBindVertexArray(res.swarmVAO);
 
         glUniform1i(glGetUniformLocation(trailShader, "swarmFull"), s.swarmMode == 2 ? 1 : 0);
+        glUniform1f(glGetUniformLocation(trailShader, "glideK"), s.glideK);
+        glUniform3f(glGetUniformLocation(trailShader, "glideNow"), s.glideNow[0], s.glideNow[1], s.glideNow[2]);
+        glUniform2f(glGetUniformLocation(trailShader, "fadeR"), s.fadeR[0], s.fadeR[1]);
         int drawCount = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
         // Swarm paths only here (dim, hidden or full); the route and the burns are drawn on top below.
         int last = s.routePathFirst >= 0 ? std::min(s.routePathFirst, drawCount) : drawCount;
@@ -334,6 +359,9 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         glUniform3f(glGetUniformLocation(trailShader, "trailAnchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
         glBindVertexArray(res.swarmVAO);
         glUniform1i(glGetUniformLocation(trailShader, "swarmFull"), 0);
+        glUniform1f(glGetUniformLocation(trailShader, "glideK"), s.glideK);
+        glUniform3f(glGetUniformLocation(trailShader, "glideNow"), s.glideNow[0], s.glideNow[1], s.glideNow[2]);
+        glUniform2f(glGetUniformLocation(trailShader, "fadeR"), 0.0f, 0.0f);
         int last = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
         for (int i = s.routePathFirst; i < last; i++) {
             bool burn = s.burnPathFirst >= 0 && i >= s.burnPathFirst;
@@ -349,6 +377,11 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
     glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
     glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
         glUniform3f(glGetUniformLocation(trailShader, "trailAnchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
+    // Trails restart in the new frame when it changes: no glide terms, no fade.
+    glUniform1f(glGetUniformLocation(trailShader, "glideK"), 0.0f);
+    glUniform2f(glGetUniformLocation(trailShader, "fadeR"), 0.0f, 0.0f);
+    glVertexAttrib4f(1, 0, 0, 0, 0);
+    glVertexAttrib4f(2, 0, 0, 0, 0);
 
     glBindVertexArray(res.trailVAO);
     for (int i = 0; i < NUM_BODIES; i++) {

@@ -53,6 +53,16 @@ struct NavState {
     int burnPathFirst = -1;          // paths from here on are engine burns, drawn on top of the bodies
     int routePathFirst = -1;         // first path that is the route (the ones before are swarm paths)
     float trailAnchorLo[3] = { 0, 0, 0 };   // rounding remainder of the anchor position (two-float paths)
+    // Interplanetary trip: the frame paths and trails are drawn in. V cycles 0 auto (the body the camera
+    // follows; following the ship, the body whose sphere of influence it is in, else the Sun), 1 Sun,
+    // 2 Earth, 3 target. A change glides over 1.5 s: paths are drawn at
+    // anchor + pos + glideK * (delta + glideNow), glideK going from 1 to 0.
+    int frameMode = 0;
+    int glidePrev = -1;               // the frame being left (-1: none)
+    double glideStart = -1;           // wall time the glide began
+    float glideK = 0;                 // 1 - glide progress (0: no glide)
+    float glideNow[3] = { 0, 0, 0 };  // previous anchor minus current anchor, now
+    float fadeR[2] = { 0, 0 };        // swarm fade radius around the previous / current anchor, Mm (0: none)
     float shipMarkerMm = 0.03f;      // drawn ship marker radius (Mm); shrinks when the camera follows it closely
     bool lightDelay = false;         // L: draw bodies where they appear (light travel time) instead of geometric
     int fineFirst = -1, fineEnd = -1;  // fine-tune paths in the path VBO: [fineFirst, fineEnd)

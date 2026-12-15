@@ -185,11 +185,12 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
 
 // Fills the swarm VBO with the paths, relative to the trail focus body at each point's own time
 // (the trail shader adds the focus body's current position back).
-static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, NavState& s) {
+// prevFocus >= 0: the frame being left; its anchor change per vertex goes in the third part, for the glide.
+static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, NavState& s, int prevFocus = -1) {
     // Positions as two floats (hi + lo), so a path 1.5 AU from the anchor still draws to metres.
     const size_t N = (size_t)SWARM_SIZE * SWARM_POINTS;
     const FullEphem E = eph.hostFull();
-    std::vector<float4> buf(2 * N, make_float4(0, 0, 0, 0));
+    std::vector<float4> buf(3 * N, make_float4(0, 0, 0, 0));
     int n = std::min((int)r.pos.size(), SWARM_SIZE);
     for (int i = 0; i < n; i++) {
         const auto& P = r.pos[i]; const auto& T = r.t[i];
@@ -200,8 +201,14 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
         int k = 0;
         for (int j = 0; j < c && k < SWARM_POINTS; j += stride) {
             double3 focus, fv;   // the anchor body at the vertex's own time (interpolated between frames)
-            fullSample(E, s.trailFocusID, std::min(std::max(T[j], 0.0), (eph.numFrames - 1) * eph.dt), focus, fv);
+            double tj = std::min(std::max(T[j], 0.0), (eph.numFrames - 1) * eph.dt);
+            fullSample(E, s.trailFocusID, tj, focus, fv);
             double3 d = P[j] - focus;
+            if (prevFocus >= 0 && prevFocus != s.trailFocusID) {
+                double3 pf, pv;
+                fullSample(E, prevFocus, tj, pf, pv);
+                buf[2 * N + (size_t)i * SWARM_POINTS + k] = make_float4((float)(focus.x - pf.x), (float)(focus.y - pf.y), (float)(focus.z - pf.z), 0.0f);
+            }
             float hx = (float)d.x, hy = (float)d.y, hz = (float)d.z;
             buf[(size_t)i * SWARM_POINTS + k] = make_float4(hx, hy, hz, color);
             buf[N + (size_t)i * SWARM_POINTS + k] = make_float4((float)(d.x - hx), (float)(d.y - hy), (float)(d.z - hz), 0.0f);
@@ -307,6 +314,12 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
     if (edge(GLFW_KEY_SPACE, spWas)) s.paused = !s.paused;
     static bool lWas = false;
     if (edge(GLFW_KEY_L, lWas)) s.lightDelay = !s.lightDelay;
+    // V: drawing frame of an interplanetary trip: auto -> Sun -> Earth -> target -> auto.
+    static bool vWas = false;
+    if (edge(GLFW_KEY_V, vWas)) {
+        if (s.cfg.targetId == s.cfg.moonId) printf("V: the Moon trip uses T / Y for its trails.\n");
+        else s.frameMode = (s.frameMode + 1) % 4;
+    }
 }
 
 void checkAutoSave(GPUResources& res, NavState& s) {
@@ -425,6 +438,7 @@ int runWindowed(const CliOptions& cli) {
         applyOrbitAltitudes(navState.cfg, cli.parkingAltKm, cli.lunarAltKm);   // checked in parseCli
         if (cli.playbackFrame >= 0) navState.playbackFrame = std::min(cli.playbackFrame, eph.numFrames - 1);
         if (cli.focus >= 0) { navState.focusCameraID = cli.focus; navState.trailFocusID = cli.focus == 99 ? 3 : cli.focus; }
+        if (cli.frameMode >= 0) navState.frameMode = cli.frameMode;
         // Mars trip: paths and trails follow the camera's body (set every frame in the loop below).
         // Speed 0 (automatic): the whole flight in about a minute (5000x with no route).
         if (!(cli.speed > 0)) navState.playbackSpeed = route.loaded && route.flightHours > 0 ? route.flightHours * 3600.0 / 60.0 : 5000.0;
@@ -462,7 +476,7 @@ int runWindowed(const CliOptions& cli) {
                 navState.validTrailPoints = 0; navState.trailHead = 0;
             }
         }
-        if (route.loaded && route.vboFocus != navState.trailFocusID) buildPathVbo(route, eph, resources, navState);
+        if (route.loaded && route.vboFocus != navState.trailFocusID) buildPathVbo(route, eph, resources, navState, navState.glidePrev);
 
         double currentFrameTime = glfwGetTime();
         double deltaTime = currentFrameTime - lastFrameTime;
@@ -493,7 +507,7 @@ int runWindowed(const CliOptions& cli) {
         auto cameraText = [&]() {
             int id = navState.focusCameraID;
             if (id == 99 && !route.loaded) id = 3;
-            const char* name = id == 99 ? "ship" : id == 3 ? "Earth" : id == 9 ? "Moon" : id == 0 ? "Sun" : "body";
+            const char* name = id == 99 ? "ship" : id == 3 ? "Earth" : id == 9 ? "Moon" : id == 0 ? "Sun" : id == 4 ? "Mars" : "body";
             double km = id == 99 ? camDistance * 1000.0 : (camDistance - camMinDistance) * 1000.0 + 1.0;
             char b[96];
             if (km < 10000) snprintf(b, sizeof b, " | camera: %s, %.1f km %s", name, km, id == 99 ? "away" : "up");
@@ -509,24 +523,33 @@ int runWindowed(const CliOptions& cli) {
                 ss << "ROUTE SEARCH from " << frameDate(job.startFrame) << " (frame " << job.startFrame << ", day " << std::setprecision(2) << job.startFrame * eph.dt / 86400
                    << ") | " << job.stage << "...";
             } else if (route.loaded) {
-                ss << "ROUTE | departs " << frameDate(route.startFrame)
-                   << " | flight " << std::setprecision(2) << route.flightHours << " h"
-                   << " | orbits " << std::setprecision(0) << (route.parkingAltKm >= 0 ? route.parkingAltKm : 185.0)
-                   << " km -> " << (route.lunarAltKm >= 0 ? route.lunarAltKm : 100.0) << " km"
+                // Short enough that the end (camera, frame) is not cut off: KST only, interplanetary flights in days.
+                auto kst = [&](double f) { std::string d = frameDate(f); size_t c = d.find(" ("); return c == std::string::npos ? d : d.substr(0, c); };
+                bool interplanetary = navState.cfg.targetId != navState.cfg.moonId;
+                ss << "ROUTE | departs " << kst(route.startFrame) << " | flight ";
+                if (interplanetary) ss << std::setprecision(1) << route.flightHours / 24.0 << " d";
+                else ss << std::setprecision(2) << route.flightHours << " h";
+                ss << " | orbits " << std::setprecision(0) << (route.parkingAltKm >= 0 ? route.parkingAltKm : 185.0)
+                   << " -> " << (route.lunarAltKm >= 0 ? route.lunarAltKm : 100.0) << " km"
                    << " | push " << std::setprecision(1) << route.pushMs << " m/s"
                    << " | brake " << route.brakeMs << " m/s"
                    << (route.gradual ? "" : " | INSTANT burns (route saved by an older version: press 1 to search again)")
                    << (route.verified ? "" : " | VERIFY FAILED")
-                   << " | " << frameDate(navState.playbackFrame);
+                   << " | " << kst(navState.playbackFrame);
                 double tNow = navState.playbackFrame * eph.dt;
                 if (route.gradual && tNow >= route.burn1Start && tNow < route.burn1End)
                     ss << " | BURNING push, " << std::setprecision(0) << ceil(route.burn1End - tNow) << " s left";
                 else if (route.gradual && tNow >= route.burn2Start && tNow < route.burn2End)
                     ss << " | BURNING brake, " << std::setprecision(0) << ceil(route.burn2End - tNow) << " s left";
                 ss
-                   << " | speed " << std::setprecision(0) << navState.playbackSpeed << "x real time"
+                   << " | " << std::setprecision(0) << navState.playbackSpeed << "x"
                    << (navState.paused ? " | PAUSED" : "")
-                   << (navState.lightDelay ? " | LIGHT DELAY view (L)" : "") << cameraText();
+                   << (navState.lightDelay ? " | light delay (L)" : "") << cameraText();
+                if (interplanetary) {
+                    int f = navState.trailFocusID;
+                    ss << " | frame " << (f == 0 ? "Sun" : f == 3 ? "Earth" : f == 4 ? "Mars" : "body")
+                       << (navState.frameMode == 0 ? " (auto, V)" : " (locked, V)");
+                }
             } else {
                 ss << "NAV | " << frameDate(navState.playbackFrame)
                    << " | speed " << std::setprecision(0) << navState.playbackSpeed << "x real time"
@@ -578,17 +601,41 @@ int runWindowed(const CliOptions& cli) {
             // Interplanetary trip: draw the route, burns, swarms and trails in the frame of the body the
             // camera follows (Earth: parking orbit, push arc, escape; Mars: approach, brake arc, the 300 km
             // orbit; Sun: heliocentric). Following the ship: the body whose sphere of influence it is in
-            // (Earth 924 Mm, the target's sphere), else the Sun. The Moon trip keeps its own trail keys.
+            // (Earth 924 Mm, the target's sphere), else the Sun. V locks the frame (Sun, Earth, target).
+            // A change glides over 1.5 s of wall time instead of jumping; in a planet frame, swarm and
+            // fine-tune segments beyond 3 spheres of influence fade out. The Moon trip keeps T / Y.
+            navState.glideK = 0;
+            navState.fadeR[0] = navState.fadeR[1] = 0;
             if (navState.isNavMode && navState.cfg.targetId != navState.cfg.moonId) {
-                int cam = navState.focusCameraID, want = cam == 0 ? 0 : cam == 9 ? 3 : cam;
-                if (cam == 99) {
-                    double3 e = lerpAt(resources.d_history + (size_t)3 * resources.historyFrames);
-                    double3 t = lerpAt(resources.d_history + (size_t)navState.cfg.targetId * resources.historyFrames);
-                    want = norm(h_targetPos - e) < 924.0 ? 3 : norm(h_targetPos - t) < navState.cfg.targetSphereRadius ? navState.cfg.targetId : 0;
-                }
+                const int tgt = navState.cfg.targetId;
+                const double soiE = 924.0, soiT = navState.cfg.targetSphereRadius;
+                auto bodyAt = [&](int id) { return lerpAt(resources.d_history + (size_t)id * resources.historyFrames); };
+                int cam = navState.focusCameraID, want;
+                if (navState.frameMode == 1) want = 0;
+                else if (navState.frameMode == 2) want = 3;
+                else if (navState.frameMode == 3) want = tgt;
+                else if (cam == 99) want = norm(h_targetPos - bodyAt(3)) < soiE ? 3 : norm(h_targetPos - bodyAt(tgt)) < soiT ? tgt : 0;
+                else want = cam == 0 ? 0 : cam == 3 || cam == 9 ? 3 : cam == tgt ? tgt : 0;
                 if (want != navState.trailFocusID) {
+                    navState.glidePrev = firstFrame ? -1 : navState.trailFocusID;
+                    navState.glideStart = currentFrameTime;
                     navState.trailFocusID = want; navState.validTrailPoints = 0; navState.trailHead = 0;
-                    if (route.loaded) buildPathVbo(route, eph, resources, navState);
+                    if (route.loaded) buildPathVbo(route, eph, resources, navState, navState.glidePrev);
+                    printf("Drawing frame: %s (%s) at day %.3f\n", want == 0 ? "Sun" : want == 3 ? "Earth" : want == 4 ? "Mars" : "body",
+                           navState.frameMode == 0 ? "auto" : "locked", navState.playbackFrame * eph.dt / 86400);
+                }
+                auto fadeFor = [&](int id) { return id == 3 ? 3 * soiE : id == tgt ? 3 * soiT : 0.0; };
+                navState.fadeR[1] = (float)fadeFor(navState.trailFocusID);
+                if (navState.glidePrev >= 0) {
+                    double w = std::min(1.0, (currentFrameTime - navState.glideStart) / 1.5);
+                    w = w * w * (3 - 2 * w);
+                    if (w >= 1) navState.glidePrev = -1;
+                    else {
+                        double3 d = bodyAt(navState.glidePrev) - bodyAt(navState.trailFocusID);
+                        navState.glideK = (float)(1 - w);
+                        navState.glideNow[0] = (float)d.x; navState.glideNow[1] = (float)d.y; navState.glideNow[2] = (float)d.z;
+                        navState.fadeR[0] = (float)fadeFor(navState.glidePrev);
+                    }
                 }
             }
             double3 h_anchorPos = lerpAt(resources.d_history + (size_t)navState.trailFocusID * resources.historyFrames);

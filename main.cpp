@@ -34,12 +34,13 @@ static RunSettings settings() {
     //  Moon orbit 20 to 500 km, Mars orbit 100 to 5000 km. Push 3.2 km/s = 305 s and brake 5.25 km/s = 500 s at 10.5 m/s^2.
     //  Auto ephemeris = longest flight + 10 target orbits + half a day. Stored frame: 10 to 600 s (integration stays at 10 s).
 
-    // Viewer at start (keys change them while it runs: [ ] R Space H L F; camera E M A(Mars) U(Sun) S).
+    // Viewer at start (keys change them while it runs: [ ] R Space H L F V; camera E M A(Mars) U(Sun) S).
     s.viewSpeed = 0;                          // playback speed, multiple of real time (1 = real time; 0 = the whole flight in about a minute)
     s.viewSwarms = "dim";                     // coarse swarm paths not chosen: "dim", "hidden" or "full" (H key)
     s.viewLightDelay = false;                 // true: bodies where their light shows them (L key)
     s.viewCamera = "earth";                   // camera follows "earth", "moon", "mars", "sun" or "ship"
     s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
+    s.viewFrame = "auto";                     // Mars trip: paths drawn around "auto" (the body the camera follows), "sun", "earth" or "mars" (V key)
     s.viewFineTune = true;                    // show the fine-tune paths (green: the refine's trial flights; F key)
     s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians (was 0.005)
 
