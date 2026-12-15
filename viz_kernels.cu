@@ -103,7 +103,7 @@ void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, int st
     cudaGraphicsMapResources(1, &res.cudaVboResource, 0);
     cudaGraphicsResourceGetMappedPointer((void**)&d_vbo_pos, &num_bytes, res.cudaVboResource);
 
-    observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, res.d_history, res.d_radius, renderFrame, step, frac, NUM_BODIES, dt, camPosCUDA, s.lightDelay ? 1 : 0, origin, res.historyFrames);
+    observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, res.d_history, res.d_radius, renderFrame, step, frac, NUM_BODIES, dt, camPosCUDA, 0, origin, res.historyFrames);   // light delay: see app.cpp (one shown instant)
 
     cudaGraphicsUnmapResources(1, &res.cudaVboResource, 0);
 

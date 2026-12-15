@@ -37,7 +37,7 @@ static RunSettings settings() {
     // Viewer at start (keys change them while it runs: [ ] R Space H L F V B F11; camera E M A(Mars) U(Sun) S).
     s.viewSpeed = 0;                          // playback speed, multiple of real time (1 = real time; 0 = the whole flight in about a minute)
     s.viewSwarms = "dim";                     // coarse swarm paths not chosen: "dim", "hidden" or "full" (H key)
-    s.viewLightDelay = false;                 // true: bodies where their light shows them (L key)
+    s.viewLightDelay = true;                  // the picture as its light reaches the camera: the scene at the true time minus camera distance / c (L key)
     s.viewCamera = "earth";                   // camera follows "earth", "moon", "mars", "sun" or "ship"
     s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
     s.viewFrame = "persistent";               // Mars trip: "persistent" (departure on Earth, arrival on Mars, cruise around the Sun), or all around "sun", "earth" or "mars" (V key)

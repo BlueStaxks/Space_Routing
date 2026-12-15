@@ -643,9 +643,16 @@ int runWindowed(const CliOptions& cli) {
         }
 
         int renderFrame = 0;
+        // Light delay (L, on by default): the picture shows the scene as its light left it, at the true
+        // time minus the camera's distance from its target over c. Everything (bodies, ship, paths,
+        // trails, markers) is drawn at that one instant, so nothing near the target separates; for an
+        // object at another distance the light time differs, but that moves it by at most v/c = 1e-4
+        // rad on screen (under a quarter of a pixel). The title clock stays the true time.
+        double delayFrames = 0;
+        if (navState.isNavMode && navState.lightDelay) delayFrames = camDistance / C_SPEED / eph.dt;
         if (navState.isNavMode) {
             // Wall-clock driven: speed N = N simulated seconds per real second, whatever the frame rate.
-            renderFrame = (int)navState.playbackFrame;
+            renderFrame = std::max(0, (int)(navState.playbackFrame - delayFrames));
             if (!navState.paused) {
                 if (playStartFrame < 0) { playStartFrame = navState.playbackFrame; playStartClock = std::chrono::steady_clock::now(); }
                 navState.playbackFrame += navState.playbackSpeed * deltaTime / eph.dt;
@@ -698,7 +705,7 @@ int runWindowed(const CliOptions& cli) {
                 ss
                    << " | " << std::setprecision(0) << navState.playbackSpeed << "x"
                    << (navState.paused ? " | PAUSED" : "")
-                   << (navState.lightDelay ? " | light delay (L)" : "") << cameraText();
+                   << (navState.lightDelay ? " | light delay on (L)" : " | light delay off (L)") << cameraText();
                 if (interplanetary) {
                     int m = navState.frameMode;
                     ss << " | frame " << (m == 0 ? "persistent" : m == 1 ? "Sun" : m == 2 ? "Earth" : navState.cfg.targetId == 4 ? "Mars" : "target") << " (V)";
@@ -725,7 +732,7 @@ int runWindowed(const CliOptions& cli) {
             // Between frames: position at renderFrame + frac (linear; 10 s frames).
             int step = 0; double frac = 0.0;
             if (navState.isNavMode) {
-                frac = navState.playbackFrame - renderFrame;
+                frac = std::max(0.0, navState.playbackFrame - delayFrames) - renderFrame;
                 frac = std::min(std::max(frac, 0.0), 1.0);
                 step = renderFrame + 1 < navState.ephemerisFrames ? 1 : 0;
             }

@@ -42,7 +42,7 @@ struct RunSettings {
     // Viewer at start
     double viewSpeed = 5000;
     std::string viewSwarms = "dim";       // dim | hidden | full
-    bool viewLightDelay = false;
+    bool viewLightDelay = true;           // the picture as its light reaches the camera (L key)
     std::string viewCamera = "earth";     // earth | moon | ship
     double viewCameraDistanceMm = 900;
     std::string viewFrame = "persistent"; // interplanetary trip: persistent | sun | earth | mars (V key)

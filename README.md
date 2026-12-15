@@ -102,7 +102,7 @@ s.lunarDirection = LunarDirection::BOTH;  // target orbit direction: BOTH, PROGR
 //            orbit alt km | max push | max brake | longest flight d | ephemeris d (0 = auto) | stored frame s
 s.moon = {        100,         3.2,       5.25,          6,                  7,                     10 };
 s.mars = {        300,         5.5,       5.25,        200,                  0,                     60 };
-s.viewSpeed = 0;  s.viewSwarms = "dim";  s.viewLightDelay = false;   // speed 0: whole flight in about a minute
+s.viewSpeed = 0;  s.viewSwarms = "dim";  s.viewLightDelay = true;    // speed 0: whole flight in about a minute
 s.viewCamera = "earth";  s.viewCameraDistanceMm = 900;               // earth, moon, mars, sun or ship
 s.viewFineTune = true;                    // green fine-tune paths (F key)
 s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians
@@ -205,7 +205,7 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 | Space | pause / resume |
 | H | coarse swarm paths: dim (default) / hidden / full brightness |
 | F | fine-tune paths (green) on / off |
-| L | light-delay view on / off (off by default; see below) |
+| L | light delay on (default) / off (see below) |
 | B | body markers on / off: a ring of fixed size marks the Sun, a planet or the Moon when it is under 3 pixels across (`s.viewMarkers`) |
 | F11 | full screen on the monitor the window is on, and back (`s.viewWindow`: "maximized" by default, "fullscreen" or "window" with `s.viewWindowWidth` x `s.viewWindowHeight`) |
 | 1 | search a new route from the moment on screen (title bar shows progress) |
@@ -236,9 +236,17 @@ so an orbit line hides only where it really passes behind the body, and the 185 
 parking orbit and the 100 km lunar orbit show their real clearance. Bodies and the
 ship are drawn at the same instant. Everything is drawn relative to the camera
 target, computed in double precision, so close up there is no jitter (32-bit
-heliocentric positions would only resolve about 16 km). L shows each body where it appeared to the
-camera instead (light travel time), which moves Earth by up to about 90 km at the
-default camera distance; the title shows "LIGHT DELAY view" while it is on.
+heliocentric positions would only resolve about 16 km).
+
+**Light delay** (on by default, L toggles, `s.viewLightDelay`): the picture shows the scene as
+its light reaches the camera, at the true time minus the camera's distance from its target over
+the speed of light (3 s at 900 Mm, 39 min from 700 million km above the Sun). Bodies, the ship,
+the route, the swarms, the trails and the markers are all drawn at that one instant, so the
+185 km parking orbit, the 100 km lunar orbit and the 300 km Mars ring stay exactly around their
+bodies and the ship stays on its line. An object at another distance from the camera would have
+a slightly different light time, but that moves it by at most v/c, about 1/10,000 of a radian:
+under a quarter of a pixel. The title clock stays the true time, and the title shows
+"light delay on" or "off".
 
 Options: `--ephemeris FILE`, `--out-dir DIR` (where routes are read and written),
 `--playback-frame N`, `--focus earth|moon|ship`, `--cam-distance MM`, `--speed N`, and for unattended checks `--auto-exit S --screenshot FILE.png`
