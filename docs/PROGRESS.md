@@ -4,7 +4,7 @@ Work order from `ROUTE_SEARCH_BRIEF.md` section 9. Times are wall clock on the R
 
 ## Step 0: safety net
 
-Commits `cc590f2`, `cea3a21` (on top of `d55cc31`, the untouched code).
+Commits `b2fc166`, `6b2ee77` (on top of `65ae6ce`, the untouched code).
 
 - `git init` with `.gitignore` for `x64/`, `.vs/`, `CudaRuntime1/`, `*.bin` and `out/`.
   `ephemeris.bin` stays on disk but is not in git.
@@ -182,7 +182,7 @@ arrival point and the route ending in lunar orbit. Debug x64 also builds.
 
 GPU use for step 6: three searches (6 s, 6 s, 4 s) and one 6 s off-screen viewer run.
 
-Step 6 commit: a0331df.
+Step 6 commit: 81665a0.
 
 ## Step 7: any start time
 
@@ -212,7 +212,7 @@ Routes found so far all use the full 3.2 km/s push and take 54.6-54.8 h.
 GPU use for step 7: ephemeris generation 5 s (day 0) and 20 s (day 20), two
 searches (16 s, 7 s), one 6 s off-screen viewer run.
 
-Step 7 commit: 09267d3.
+Step 7 commit: 809af6c.
 
 ## GitHub
 
@@ -220,7 +220,7 @@ Step 7 commit: 09267d3.
   "fatal: the receiving end does not support this repository's hash algorithm"
   (that repository was created as SHA-256; this one is SHA-1). Nothing was sent.
 - Henry made https://github.com/BlueStaxks/Space_Routing.git (SHA-1, empty).
-  master pushed with its full history at 09267d3 (normal push, no force).
+  master pushed with its full history at 809af6c (normal push, no force).
 
 ## Long stay in lunar orbit
 
@@ -288,3 +288,11 @@ out-of-plane push keeps the perilune in that plane.
 
 GPU use: Horizons check 5 s, two 7-day generations (5 s, 18 s), two searches
 (6 s each), one 5 s off-screen viewer run.
+
+## Commit attribution
+
+At Henry's request, the extra co-author lines were removed from every commit
+message and master on Space_Routing was replaced once (force-with-lease from
+a43a8e3 to 781bfb6). File contents, authors and dates are unchanged; the
+commit hashes above were updated to the new history. The old history is kept
+locally as the tag backup/before-attribution-rewrite (not pushed).
