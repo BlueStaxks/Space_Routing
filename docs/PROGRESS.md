@@ -54,3 +54,43 @@ Baseline, Release, `--grid 100`:
 - GPU use for steps 0-1: three Release Phase 1 runs (two full-grid attempts of
   about 5 min each, stopped or crashed in the fine pass, then 51 s and 50 s on
   the 100x100 grid).
+
+## Step 2: engine
+
+- `nav_table.cuh` + `ephemeris.cpp`: `ephemeris.bin` is read unchanged and a nav
+  table is built at load: per frame Sun, Earth, Moon position and velocity
+  (central differences, one-sided at the ends), the Earth-Moon barycenter B, and
+  the far field of the other 26 bodies at B (`aFar`, full 1.5PN, and the
+  Newtonian gradient `GFar`). Off-frame times use cubic Hermite.
+- `force_model.cuh`: one `calculateRelativisticAccel` (signs fixed, see below),
+  `ShipForceNear` (Sun, Earth, Moon exact + `aFar + GFar (x - B)`) and
+  `ShipForceFull` (all 29 bodies, the full-sum switch).
+- `propagator.cuh`: the one RK4 step, the one step-size rule, the shared event
+  helpers (Hermite root finding for sphere crossing and periapsis). Backward runs
+  use a negative step.
+- Defect C confirmed and fixed: with the original signs Mercury's perihelion
+  *regresses* by 43 arcsec/century; with the IERS signs it advances by 42.98.
+  `ephemeris.bin` was not regenerated. The N-body kernel uses the fixed model.
+- The legacy Phase 1 (and its Euler step) is deleted; key 1 in the viewer prints
+  a notice until step 6.
+- **Deviation (step rule):** with eta = 0.025 and 20 s as the shortest step, the
+  Kepler check measured an energy drift of 2.1e-8 (limit 1e-9). The 20 s floor
+  is the cause (fixed 10 s steps give 4.4e-10). The rule now also allows a 10 s
+  step (one frame; its RK4 midpoint is Hermite-interpolated) and eta is tuned to
+  0.012. Near Earth and the Moon the step is 10 s, in cruise still up to 640 s.
+
+Checks (Release, `--headless --check all`, 0.5 s total):
+
+| check | result | limit |
+| --- | --- | --- |
+| kepler | energy drift 4.35e-10 over 1 day (16.4 orbits), radius change 0.48 m | < 1e-9 |
+| roundtrip | 0.0045 m after 3 days out and 3 back (LEO push 3.15 km/s, ends 44 Mm from the Moon) | < 10 m |
+| forcesplit | 0.0027 m max over the same 3-day arc (no far field at all: 15 km) | < 10 m |
+| mercury | +5.0187e-7 rad/orbit = +42.98 arcsec/century (old signs: -5.0187e-7) | +43 within 2% |
+
+Benchmark `--bench engine`: 10 000 translunar paths for 7 days in 0.11 s,
+1.1e8 RK4 steps/s, about 610 000 path-days/s. The old Euler Phase 1 fine pass
+ran 10 000 paths for at most 7 days in 29.7 s (at most 2 400 path-days/s), so
+the engine is at least 250x faster per simulated day.
+
+GPU use for step 2: two `--bench engine` runs of 0.1 s; the checks run on the CPU.

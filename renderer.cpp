@@ -252,11 +252,8 @@ void setupOpenGLBuffers(GPUResources& res) {
 
 void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& view, GLuint planetShader, GLuint trailShader, glm::vec3 trailAnchor) {
 
-    // Check if we are sitting at the Phase 2 loading screen
-    bool isStagingPhase2 = s.phase1Complete; // Phase 1 survivors loaded: preview them
-
-    // --- 1. THE SWARM (PHASE 1 ANIMATED PLAYBACK) ---
-    if (s.isSearchingPhase1 || isStagingPhase2) {
+    // --- 1. THE SWARM (sampled search paths) ---
+    if (s.swarmPathCount > 0) {
         glUseProgram(trailShader);
 
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
@@ -265,10 +262,7 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
 
         glBindVertexArray(res.swarmVAO);
 
-        int drawCount = SWARM_SIZE;
-        if (isStagingPhase2) {
-            drawCount = (s.survivorCount < SWARM_SIZE) ? s.survivorCount : SWARM_SIZE;
-        }
+        int drawCount = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
 
         // --- FIXED: THE PLAYBACK LOGIC ---
         // Adjust for the 100-frame memory saving stride used in setupOpenGLBuffers

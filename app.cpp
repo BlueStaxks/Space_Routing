@@ -1,6 +1,5 @@
 #include "globals.h"
 #include "types.h"
-#include "legacy_phase1.cuh"
 #include "nbody.cuh"
 #include "viz_kernels.cuh"
 #include "solar_system_data.h"
@@ -64,11 +63,9 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res) {
     }
 
     // Phase Execution Triggers
-    if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS) {
-        if (!s.isSearchingPhase1 && !s.phase1Complete) {
-            s.isSearchingPhase1 = true; // Set pre-emptively
-            s.searchThread = std::thread(searchWorkerPhase1, &s, &res, s.dt);
-        }
+    if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS && !s.keyOneNoticeShown) {
+        printf("Route search is being rebuilt (work order steps 3-6); key 1 is not wired yet.\n");
+        s.keyOneNoticeShown = true;
     }
 
     // Speed
@@ -179,7 +176,6 @@ int runWindowed(const CliOptions& cli) {
     setupOpenGLBuffers(resources);
 
     // 4. Navigation Search Memory Allocation
-    initNavBuffers(resources, TOTAL_SIMS, SWARM_SIZE, navState.ephemerisFrames);
 
     // 5. Mode-Specific Setup
     if (navState.isNavMode) {
@@ -197,23 +193,8 @@ int runWindowed(const CliOptions& cli) {
             navState.playbackSavedMode = true;
             navState.hasSavedShip = true;
         }
-        else if (fileExists("phase1_survivors.bin")) {
-            printf("\n--- FOUND EXISTING PHASE 1 DATA. AUTO-LOADING SURVIVORS ---\n");
-            loadSurvivors("phase1_survivors.bin", resources, navState);
-
-            navState.phase1Complete = true;
-
-            // --- GENERATE THE SURVIVOR PREVIEW ---
-            launchSurvivorPreview(resources, navState);
-
-            // --- Push paths to OpenGL VBO securely via CUDA ---
-            launchSwarmVboUpdate(resources, navState);
-
-            navState.validTrailPoints = 0;
-            navState.trailHead = 0;
-        }
         else {
-            printf("\n--- READY FOR PHASE 1. Press '1' to begin TLI Search. ---\n");
+            printf("\n--- NAV MODE: planet playback ---\n");
         }
     }
     else {
@@ -263,12 +244,11 @@ int runWindowed(const CliOptions& cli) {
         }
 
         int renderFrame = 0;
-        bool isPreviewingPhase1 = navState.phase1Complete;
 
         if (navState.isNavMode) {
             renderFrame = (int)navState.playbackFrame;
 
-            if (navState.searchComplete || isPreviewingPhase1) {
+            if (true) {
                 navState.playbackFrame += (navState.playbackSpeed * 60.0) * deltaTime;
                 if (navState.playbackFrame >= navState.ephemerisFrames)
                     navState.playbackFrame = 0;
@@ -278,34 +258,16 @@ int runWindowed(const CliOptions& cli) {
             renderFrame = (sharedHistoryHead.load() - 1 + HISTORY_FRAMES) % HISTORY_FRAMES;
         }
 
-        if (navState.isNavMode && (navState.searchComplete || isPreviewingPhase1)) {
+        if (navState.isNavMode && (true)) {
             std::stringstream ss;
-            std::string status = isPreviewingPhase1 ? "[PHASE 1 PREVIEW]" : "[SEARCH COMPLETE]";
+            std::string status = navState.searchComplete ? "[ROUTE PLAYBACK]" : "[PLAYBACK]";
             ss << "NAV COMPUTER " << status << " | Frame: " << (int)navState.playbackFrame
                 << " | Speed: " << std::fixed << std::setprecision(3) << navState.playbackSpeed << "x";
             glfwSetWindowTitle(window, ss.str().c_str());
         }
 
-        if (navState.isNavMode && !navState.playbackSavedMode) {
-            int currentBatch = navState.currentSearchBatch.load();
-
-            if (currentBatch > navState.lastRenderedBatch) {
-                if (navState.isSearchingPhase1 && currentBatch <= TOTAL_SIMS) {
-                    launchSwarmVboUpdate(resources, navState);
-                }
-
-                int maxSims = TOTAL_SIMS;
-
-                std::stringstream ss;
-                ss << "NAV COMPUTER | SEARCHING: " << (int)((float)currentBatch * 100.0f / maxSims) << "%";
-                glfwSetWindowTitle(window, ss.str().c_str());
-
-                navState.lastRenderedBatch = currentBatch;
-            }
-        }
-
         // --- Task 3, 5, 6 Setup: GPU BYPASS LOGIC ---
-        bool shouldUpdateGPU = !navState.isNavMode || navState.searchComplete || isPreviewingPhase1 || firstFrame;
+        bool shouldUpdateGPU = !navState.isNavMode || true || firstFrame;
 
         if (shouldUpdateGPU) {
             double3 h_targetPos;
@@ -360,10 +322,6 @@ int runWindowed(const CliOptions& cli) {
     cudaFree(resources.d_vel);
     cudaFree(resources.d_history);
     cudaFree(resources.d_spin);
-    cudaFree(resources.d_survivorCount);
-    cudaFree(resources.d_survivorPitch);
-    cudaFree(resources.d_survivorYaw);
-    cudaFree(resources.d_swarmHistory);
     if (resources.d_shipHistory) cudaFree(resources.d_shipHistory);
 
     glDeleteVertexArrays(1, &resources.VAO);

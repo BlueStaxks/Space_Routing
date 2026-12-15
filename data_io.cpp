@@ -52,89 +52,6 @@ void exportEphemeris(double3* d_history, int numBodies, int totalFrames, const c
     delete[] linearHistory;
 }
 
-void exportSurvivors(GPUResources& res, const std::string& filename) {
-    int totalFound = 0;
-    // 1. Fetch the actual atomic counter from the GPU
-    cudaMemcpy(&totalFound, res.d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
-
-    if (totalFound <= 0) {
-        printf("ERROR: No survivors found to save!\n");
-        return;
-    }
-
-    // 2. Determine exactly how many we can save based on our buffer capacity
-    int countToSave = (totalFound > SURVIVOR_CAP) ? SURVIVOR_CAP : totalFound;
-
-    if (totalFound > SURVIVOR_CAP) {
-        printf("WARNING: Found %d survivors, but buffer is capped at %d. Saving first %d.\n",
-            totalFound, SURVIVOR_CAP, SURVIVOR_CAP);
-    }
-
-    printf("Saving %d survivors to %s...\n", countToSave, filename.c_str());
-
-    // 3. Allocate temporary host memory for the transfer
-    double* h_pitch = new double[countToSave];
-    double* h_yaw = new double[countToSave];
-
-    // 4. Copy the valid data back from the GPU
-    // We only copy 'countToSave' entries to avoid out-of-bounds reads
-    cudaMemcpy(h_pitch, res.d_survivorPitch, countToSave * sizeof(double), cudaMemcpyDeviceToHost);
-    cudaMemcpy(h_yaw, res.d_survivorYaw, countToSave * sizeof(double), cudaMemcpyDeviceToHost);
-
-    // 5. Write to Binary File
-    std::ofstream outFile(filename, std::ios::out | std::ios::binary);
-    if (outFile.is_open()) {
-        // Write the count first so the loader knows how much to read
-        outFile.write(reinterpret_cast<char*>(&countToSave), sizeof(int));
-
-        // Write the data arrays
-        outFile.write(reinterpret_cast<char*>(h_pitch), countToSave * sizeof(double));
-        outFile.write(reinterpret_cast<char*>(h_yaw), countToSave * sizeof(double));
-
-        outFile.close();
-        printf("SUCCESS: Phase 1 Survivors saved successfully.\n");
-    }
-    else {
-        printf("CRITICAL ERROR: Could not open %s for writing!\n", filename.c_str());
-    }
-
-    // 6. Free temporary host memory
-    delete[] h_pitch;
-    delete[] h_yaw;
-}
-
-void loadSurvivors(const std::string& filename, GPUResources& res, NavState& state) {
-    std::ifstream inFile(filename, std::ios::in | std::ios::binary);
-    if (inFile.is_open()) {
-        int count = 0;
-        inFile.read(reinterpret_cast<char*>(&count), sizeof(int));
-
-        // --- NEW: Save the count to our global state ---
-        state.survivorCount = count;
-
-        printf("Loaded %d survivors from %s\n", count, filename.c_str());
-
-        // Allocate host memory
-        double* h_pitch = new double[count];
-        double* h_yaw = new double[count];
-
-        // Read data
-        inFile.read(reinterpret_cast<char*>(h_pitch), count * sizeof(double));
-        inFile.read(reinterpret_cast<char*>(h_yaw), count * sizeof(double));
-
-        // Copy to GPU
-        cudaMemcpy(res.d_survivorCount, &count, sizeof(int), cudaMemcpyHostToDevice);
-        cudaMemcpy(res.d_survivorPitch, h_pitch, count * sizeof(double), cudaMemcpyHostToDevice);
-        cudaMemcpy(res.d_survivorYaw, h_yaw, count * sizeof(double), cudaMemcpyHostToDevice);
-
-        delete[] h_pitch; delete[] h_yaw;
-        inFile.close();
-    }
-    else {
-        printf("ERROR: Could not load %s\n", filename.c_str());
-    }
-}
-
 void loadShipTrajectory(const std::string& filename, GPUResources& res, NavState& s) {
     std::ifstream inFile(filename, std::ios::in | std::ios::binary);
     if (!inFile.is_open()) {
@@ -160,7 +77,6 @@ void loadShipTrajectory(const std::string& filename, GPUResources& res, NavState
 
     // Trick the navigation computer into thinking it already finished a search
     s.searchComplete = true;
-    s.currentSearchBatch = TOTAL_SIMS;
 
     printf("SUCCESS: Loaded Ship Trajectory from disk.\n");
 }

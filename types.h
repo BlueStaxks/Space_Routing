@@ -44,16 +44,10 @@ struct NavState {
     // --- Global Search State ---
     std::atomic<bool> searchComplete{ false };
     std::atomic<int> currentSearchBatch{ 0 };
-    std::atomic<double> globalBestFitness{ 1e12 };
 
-    // --- Phase 1 (TLI Search) State ---
-    bool isSearchingPhase1 = false;
-    bool phase1Complete = false;
-    int survivorCount = 0;
-    int legacyTotalSims = 500 * 500;  // Phase 1 grid: N*N threads per pass (--grid N)
-    int coarseSurvivorCount = 0;    // Phase 1A intersectors (for --bench)
-    double coarseSeconds = 0.0;     // Phase 1A wall time (for --bench)
-    double fineSeconds = 0.0;       // Phase 1B wall time (for --bench)
+    // --- Route search display ---
+    int swarmPathCount = 0;          // sampled swarm paths currently in the swarm VBO
+    bool keyOneNoticeShown = false;
 
     // --- Mission constants ---
     MissionConfig cfg;
@@ -79,14 +73,8 @@ struct GPUResources {
     double3* d_spin = nullptr;
     double3* d_history = nullptr;
 
-    // --- Swarm & Ship History ---
-    double3* d_swarmHistory = nullptr;
+    // --- Ship History ---
     double3* d_shipHistory = nullptr;
-
-    // --- Phase 1 (TLI) Output Buffers ---
-    int* d_survivorCount = nullptr;
-    double* d_survivorPitch = nullptr;
-    double* d_survivorYaw = nullptr;
 
     // ==========================================
     // 2. HOST GRAPHICS OBJECTS (OPENGL)

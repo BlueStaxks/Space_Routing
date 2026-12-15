@@ -8,7 +8,7 @@ struct CliOptions {
     std::string bench;        // --bench <name>
     std::string check;        // --check <name>
     std::string outDir = "out/";
-    int grid = 500;           // --grid N: Phase 1 bench uses N*N threads per pass
+    std::string ephemeris = "ephemeris.bin";
 };
 
 bool parseCli(int argc, char** argv, CliOptions& o);

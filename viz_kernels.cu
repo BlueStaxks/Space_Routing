@@ -38,32 +38,6 @@ __global__ void observationKernel(float4* vbo, double3* history, double* radius,
     vbo[i] = make_float4((float)observedPos.x, (float)observedPos.y, (float)observedPos.z, (float)radius[i]);
 }
 
-__global__ void updateSwarmVboKernel(float4* swarmVbo, double3* swarmHistory, const double3* history, int totalFrames, int pointsPerPath, int trailFocusID) {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= 128) return;
-
-    int vboOffset = tid * pointsPerPath;
-    int ptIdx = 0;
-
-    // --- NEW: COLOR ASSIGNMENT ---
-    // tid % 8 gives 0-7. We add 1 to get 1-8 (Mercury through Neptune colors).
-    // We avoid 0 (Sun) because its shader glows bright yellow and hides the other dots!
-    float colorID = (float)((tid % 8) + 1);
-
-    for (int f = 0; f < totalFrames; f += 100) {
-        double3 p = swarmHistory[tid * totalFrames + f];
-
-        double3 focusPos = make_double3(0.0, 0.0, 0.0);
-        if (trailFocusID >= 0 && trailFocusID < 29) {
-            focusPos = history[trailFocusID * HISTORY_FRAMES + f];
-        }
-
-        // Pass the colorID instead of the hardcoded 4.0f
-        swarmVbo[vboOffset + ptIdx] = make_float4((float)(p.x - focusPos.x), (float)(p.y - focusPos.y), (float)(p.z - focusPos.z), colorID);
-        ptIdx++;
-    }
-}
-
 __global__ void updateTrailKernel(float4* trailVbo, double3* history, int currentFrame, int trailHead, int numBodies, int maxTrailLength, int trailFocusID) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= numBodies) return;
@@ -166,19 +140,3 @@ void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, double
         cudaGraphicsUnmapResources(1, &res.cudaShipVboResource, 0);
     }
 }
-
-void launchSwarmVboUpdate(GPUResources& res, NavState& s) {
-    float4* d_swarm_vbo_pos;
-    size_t bytes;
-    cudaGraphicsMapResources(1, &res.cudaSwarmVboResource, 0);
-    cudaGraphicsResourceGetMappedPointer((void**)&d_swarm_vbo_pos, &bytes, res.cudaSwarmVboResource);
-
-    int pointsPerPath = (s.ephemerisFrames - 1) / 100 + 1;
-    updateSwarmVboKernel << <1, SWARM_SIZE >> > (
-        d_swarm_vbo_pos, res.d_swarmHistory, res.d_history,
-        s.ephemerisFrames, pointsPerPath, s.trailFocusID
-        );
-
-    cudaGraphicsUnmapResources(1, &res.cudaSwarmVboResource, 0);
-}
-

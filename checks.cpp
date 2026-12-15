@@ -1,0 +1,220 @@
+// Headless engine checks (CPU). They call the same force model, step and step rule as the GPU.
+#include "checks.h"
+#include "propagator.cuh"
+#include <cstdio>
+#include <cstdarg>
+#include <cmath>
+#include <vector>
+#include <algorithm>
+
+static const double kPi = 3.14159265358979323846;
+
+static std::string fmt(const char* f, ...) {
+    char buf[1024];
+    va_list ap; va_start(ap, f); vsnprintf(buf, sizeof(buf), f, ap); va_end(ap);
+    return buf;
+}
+
+void parkingDeparture(const Ephemeris& eph, const MissionConfig& cfg, int f0, double theta, double dv1, double beta,
+                      ShipState& out) {
+    double3 U, V, n;
+    eph.planeBasis(f0, cfg, U, V, n);
+    const NavFrame& F = eph.nav[f0];
+    double vCirc = sqrt(G_CONST * eph.mass[cfg.earthId] / cfg.parkingRadius);
+    double3 radial = cos(theta) * U + sin(theta) * V;
+    double3 tang = -sin(theta) * U + cos(theta) * V;
+    double3 pushDir = cos(beta) * tang + sin(beta) * n;
+    out.t = f0 * eph.dt;
+    out.r = F.p[NB_EARTH] + cfg.parkingRadius * radial;
+    out.v = F.v[NB_EARTH] + vCirc * tang + dv1 * pushDir;
+}
+
+// ---------------------------------------------------------------------------
+// kepler: ship around Earth alone (Earth moving uniformly, no Sun, Moon or far bodies).
+// ---------------------------------------------------------------------------
+int checkKepler(const Ephemeris& eph, const MissionConfig& cfg, std::string& report) {
+    const int frames = 8640 + 200;   // one day plus margin
+    std::vector<NavFrame> tab(frames);
+    double3 p0 = eph.nav[0].p[NB_EARTH], v0 = eph.nav[0].v[NB_EARTH];
+    for (int i = 0; i < frames; i++) {
+        NavFrame& F = tab[i];
+        double t = i * eph.dt;
+        F.p[NB_SUN] = make_double3(0, 0, 0);   F.v[NB_SUN] = make_double3(0, 0, 0);
+        F.p[NB_EARTH] = p0 + t * v0;          F.v[NB_EARTH] = v0;
+        F.p[NB_MOON] = p0 + make_double3(1e6, 0, 0) + t * v0; F.v[NB_MOON] = v0;   // far away, massless
+        F.bP = F.p[NB_EARTH]; F.bV = v0; F.aFar = make_double3(0, 0, 0);
+        for (int k = 0; k < 6; k++) F.g[k] = 0;
+    }
+    NavTable T = eph.hostNav();
+    T.frames = tab.data(); T.numFrames = frames;
+    T.mass[NB_SUN] = 0; T.mass[NB_MOON] = 0; T.useFarField = 0;
+    ShipForceNear f{ T };
+
+    double GM = G_CONST * T.mass[NB_EARTH];
+    double r0 = cfg.parkingRadius;
+    // Circular orbit tilted out of the ecliptic so Lense-Thirring is not trivially zero.
+    double3 rad = make_double3(1, 0, 0), tan_ = unit(make_double3(0, 0.3, 1));
+    ShipState s;
+    s.t = 0; s.r = p0 + r0 * rad; s.v = v0 + sqrt(GM / r0) * tan_;
+    auto energy = [&](const ShipState& q) {
+        double3 rr = q.r - (p0 + q.t * v0), vv = q.v - v0;
+        return 0.5 * dot(vv, vv) - GM / norm(rr);
+    };
+    ShipState start = s;
+    double E0 = energy(s);
+    double tEnd = 86400.0;
+    // fixedH = 0: the step rule (the production setting). Otherwise a fixed step, for comparison
+    // (sub-frame steps put RK4 stages between stored frames, so they interpolate the ephemeris).
+    auto fly = [&](double fixedH, int& steps, double& maxDr, double& finalDrift) {
+        ShipState q = start; steps = 0; maxDr = 0; double maxDrift = 0;
+        while (q.t < tEnd - 1e-9) {
+            double h = fixedH > 0 ? fixedH : chooseStep(T, q, 1, cfg.stepEta, cfg.stepMaxK, 0.0, tEnd);
+            rk4Step(f, q, h); steps++;
+            maxDrift = fmax(maxDrift, fabs((energy(q) - E0) / E0));
+            maxDr = fmax(maxDr, fabs(norm(q.r - (p0 + q.t * v0)) - r0));
+        }
+        finalDrift = (energy(q) - E0) / E0;
+        return maxDrift;
+    };
+    int steps; double maxDr, fin;
+    double maxDrift = fly(0.0, steps, maxDr, fin);
+    double period = 2 * kPi * sqrt(r0 * r0 * r0 / GM);
+    bool pass = maxDrift < 1e-9;
+    report = fmt("kepler: 1 day in LEO (%.1f orbits), step rule gives %d steps of %.0f s (the shortest allowed)\n"
+                 "  max relative energy drift %.3e (limit 1e-9)  %s   (end of day: %+.3e)\n"
+                 "  max radius change %.3f m\n",
+                 tEnd / period, steps, tEnd / steps, maxDrift, pass ? "PASS" : "FAIL", fin, maxDr * 1e6);
+    for (double hh : { 10.0, 5.0 }) {
+        int st; double dr, fd;
+        double md = fly(hh, st, dr, fd);
+        report += fmt("  for comparison, fixed %2.0f s steps: max drift %.3e, radius change %.3f m\n", hh, md, dr * 1e6);
+    }
+    return pass ? 0 : 1;
+}
+
+// A representative translunar arc from frame 0 for roundtrip and forcesplit.
+static void testArc(const Ephemeris& eph, const MissionConfig& cfg, ShipState& s) {
+    // Departure opposite the Moon's position 3 days later, so the apogee side faces it.
+    double3 U, V, n;
+    eph.planeBasis(0, cfg, U, V, n);
+    int f3 = std::min(eph.numFrames - 1, 3 * 8640);
+    double3 m3 = eph.bodyPos(cfg.moonId, f3) - eph.bodyPos(cfg.earthId, f3);
+    double phiMoon = atan2(dot(m3, V), dot(m3, U));
+    parkingDeparture(eph, cfg, 0, phiMoon + kPi, 3.15e-3, 0.0, s);
+}
+
+// ---------------------------------------------------------------------------
+// roundtrip: 3 days forward then 3 days backward.
+// ---------------------------------------------------------------------------
+int checkRoundTrip(const Ephemeris& eph, const MissionConfig& cfg, std::string& report) {
+    ShipForceNear f{ eph.hostNav() };
+    ShipState s0; testArc(eph, cfg, s0);
+    ShipState s = s0;
+    double T = 3 * 86400.0;
+    bool ok = propagateTo(f, s, s0.t + T, cfg.stepEta, cfg.stepMaxK);
+    ShipState mid = s;
+    ok = ok && propagateTo(f, s, s0.t, cfg.stepEta, cfg.stepMaxK);
+    double dr = norm(s.r - s0.r) * 1e6, dv = norm(s.v - s0.v) * 1e6;
+    double rE, rM; earthMoonDistances(f.nav, mid, rE, rM);
+    bool pass = ok && dr < 10.0;
+    report = fmt("roundtrip: LEO push 3.15 km/s, 3 days forward (ends %.1f Mm from Earth, %.1f Mm from Moon), 3 days back\n"
+                 "  position error %.4f m (limit 10 m)  %s\n  velocity error %.3e m/s\n",
+                 rE, rM, dr, pass ? "PASS" : "FAIL", dv);
+    return pass ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// forcesplit: near/far split against the full 29-body sum over the same arc.
+// ---------------------------------------------------------------------------
+int checkForceSplit(const Ephemeris& eph, const MissionConfig& cfg, std::string& report) {
+    ShipForceNear fn{ eph.hostNav() };
+    ShipForceFull ff{ eph.hostNav(), eph.hostFull() };
+    ShipState a; testArc(eph, cfg, a);
+    ShipState b = a;
+    double maxDr = 0, t0 = a.t;
+    for (int k = 1; k <= 12; k++) {         // every 6 h for 3 days
+        double tt = t0 + k * 21600.0;
+        propagateTo(fn, a, tt, cfg.stepEta, cfg.stepMaxK);
+        propagateTo(ff, b, tt, cfg.stepEta, cfg.stepMaxK);
+        maxDr = fmax(maxDr, norm(a.r - b.r));
+    }
+    // Same arc with no far field at all, to show the split is doing work.
+    ShipForceNear f0{ eph.hostNav() }; f0.nav.useFarField = 0;
+    ShipState c; testArc(eph, cfg, c);
+    propagateTo(f0, c, t0 + 3 * 86400.0, cfg.stepEta, cfg.stepMaxK);
+    double noFar = norm(c.r - b.r);
+    bool pass = maxDr * 1e6 < 10.0;
+    report = fmt("forcesplit: 3-day translunar arc, near/far split vs full 29-body sum\n"
+                 "  max position difference %.4f m (limit 10 m)  %s\n"
+                 "  (dropping the far field entirely: %.1f m)\n",
+                 maxDr * 1e6, pass ? "PASS" : "FAIL", noFar * 1e6);
+    return pass ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// mercury: Sun + Mercury only, perihelion advance per orbit.
+// ---------------------------------------------------------------------------
+struct SunPull {
+    int mode;        // 0 Newton only, 1 force model, 2 original signs
+    double mSun;
+    double3 spin;
+    HD double3 accel(double, double3 r, double3 v) const {
+        double3 z = make_double3(0, 0, 0);
+        if (mode == 0) return relativisticTerms(r, v, z, z, mSun, spin).newton;
+        if (mode == 1) return calculateRelativisticAccel(r, v, z, z, mSun, spin);
+        return calculateRelativisticAccelOldSign(r, v, z, z, mSun, spin);
+    }
+};
+
+static double perihelionAdvance(int mode, double mSun, double3 spin, int orbits, double& periodOut) {
+    const double a = 57909.05, e = 0.205630;     // Mm
+    double GM = G_CONST * mSun;
+    double rp = a * (1 - e);
+    double vp = sqrt(GM * (1 + e) / rp);
+    // Orbit in the ecliptic (x-z plane, OpenGL y up); start at perihelion on +x.
+    ShipState s; s.t = 0; s.r = make_double3(rp, 0, 0); s.v = make_double3(0, 0, -vp);
+    double period = 2 * kPi * sqrt(a * a * a / GM);
+    periodOut = period;
+    const int perOrbit = 20000;
+    double h = period / perOrbit;
+    SunPull f{ mode, mSun, spin };
+    std::vector<double> angles;
+    double prevRv = dot(s.r, s.v);
+    for (int i = 0; i < orbits * perOrbit + perOrbit / 2; i++) {
+        ShipState p = s;
+        rk4Step(f, s, h);
+        double rv = dot(s.r, s.v);
+        if (prevRv < 0 && rv >= 0) {
+            double u = locateRadialZero(p.r, p.v, s.r, s.v, h);
+            double3 q, w; hermite(p.r, p.v, s.r, s.v, h, u, q, w);
+            angles.push_back(atan2(-q.z, q.x));
+        }
+        prevRv = rv;
+    }
+    if (angles.size() < 2) return 0;
+    // Unwrap and fit: advance per orbit = (last - first) / (count - 1).
+    double first = 0.0;   // started exactly at perihelion, angle 0
+    double last = angles.back();
+    return (last - first) / (double)angles.size();
+}
+
+int checkMercury(const MissionConfig& cfg, std::string& report) {
+    (void)cfg;
+    double mSun = 1988500.0;
+    double3 spin = make_double3(0, 0, 0);   // Sun's spin only adds ~1e-3 of the effect; leave it out
+    double P;
+    int orbits = 20;
+    double newton = perihelionAdvance(0, mSun, spin, orbits, P);
+    double fixed = perihelionAdvance(1, mSun, spin, orbits, P) - newton;
+    double old = perihelionAdvance(2, mSun, spin, orbits, P) - newton;
+    double a = 57909.05, e = 0.205630;
+    double expect = 6 * kPi * G_CONST * mSun / (C_SPEED * C_SPEED * a * (1 - e * e));
+    double arcsecPerCentury = fixed * (100 * 365.25 * 86400.0 / P) * 180 / kPi * 3600;
+    bool pass = fabs(fixed - expect) < 0.02 * expect;
+    report = fmt("mercury: Sun + Mercury, %d orbits, RK4 %d steps/orbit, Newton-only drift %.2e rad/orbit removed\n"
+                 "  expected  %+.4e rad/orbit (+43 arcsec/century)\n"
+                 "  fixed     %+.4e rad/orbit = %+.2f arcsec/century  %s (limit 2%%)\n"
+                 "  old signs %+.4e rad/orbit (the original code)\n",
+                 orbits, 20000, newton, expect, fixed, arcsecPerCentury, pass ? "PASS" : "FAIL", old);
+    return pass ? 0 : 1;
+}

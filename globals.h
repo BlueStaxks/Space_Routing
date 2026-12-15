@@ -10,10 +10,7 @@
 #define TRAIL_LENGTH 2000
 
 // --- FIX: Put the constants directly in the header using constexpr ---
-constexpr int TOTAL_SIMS = 500 * 500;
-constexpr int BATCH_SIZE = 4096 * 2;
 constexpr int SWARM_SIZE = 128;
-constexpr int SURVIVOR_CAP = TOTAL_SIMS;
 
 // Thread-Safe Globals (Leave these as extern)
 extern std::atomic<int> sharedHistoryHead;
