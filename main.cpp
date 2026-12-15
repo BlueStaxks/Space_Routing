@@ -40,7 +40,7 @@ static RunSettings settings() {
     s.viewLightDelay = false;                 // true: bodies where their light shows them (L key)
     s.viewCamera = "earth";                   // camera follows "earth", "moon", "mars", "sun" or "ship"
     s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
-    s.viewFrame = "auto";                     // Mars trip: paths drawn around "auto" (the body the camera follows), "sun", "earth" or "mars" (V key)
+    s.viewFrame = "persistent";               // Mars trip: "persistent" (departure on Earth, arrival on Mars, cruise around the Sun), or all around "sun", "earth" or "mars" (V key)
     s.viewFineTune = true;                    // show the fine-tune paths (green: the refine's trial flights; F key)
     s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians (was 0.005)
 

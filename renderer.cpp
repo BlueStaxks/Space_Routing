@@ -116,17 +116,17 @@ const char* fragmentShaderSource = R"(
 const char* trailVertexShaderSource = R"(
     #version 330 core
     layout (location = 0) in vec4 aPos; // xyz = Relative Position, w = bodyId
-    layout (location = 1) in vec4 aLo;  // search/route paths: the float rounding left over from aPos (0 for trails)
-    layout (location = 2) in vec4 aDelta; // paths: current anchor minus the previous one at the vertex's time (frame glide)
+    layout (location = 1) in vec4 aLo;  // paths: the float rounding left over from aPos; w = anchor slot (0 Sun, 1 Earth, 2 target). Trails: 0
+    layout (location = 2) in vec4 aDelta; // paths, frame glide: anchor minus the previous anchor at the vertex's time; w = previous slot
     uniform float glideK;    // 1 - glide progress (0: no glide; the frame-change terms then vanish exactly)
-    uniform vec3 glideNow;   // previous anchor minus current anchor, now
-    uniform vec2 fadeR;      // fade radius around the previous / current anchor, Mm (0: no fade)
+    uniform vec3 fadeCur;    // per slot: fade radius of swarm paths around that anchor, Mm (0: no fade)
+    uniform vec3 fadePrev;   // the same for the frame being left
     out float vFade;
     
     uniform mat4 view;
     uniform mat4 projection;
-    uniform vec3 trailAnchorPos; // Current Absolute Position of Focus Planet
-    uniform vec3 trailAnchorLo;  // its rounding remainder
+    uniform vec3 anchorHi[3]; // each slot's body now, relative to the camera target (trails: slot 0 = trail body)
+    uniform vec3 anchorLo[3]; // its rounding remainder
     
     out float bodyId;
 
@@ -134,13 +134,14 @@ const char* trailVertexShaderSource = R"(
         // Reconstruct world position: Current Anchor + Historical Relative Vector, as two-float sums
         // (large parts first, so near the camera they cancel exactly and the small parts keep metres
         // at 1.5 AU from the anchor).
-        vec3 big = aPos.xyz + trailAnchorPos;
-        vec3 worldPos = big + (aLo.xyz + trailAnchorLo);
-        if (glideK > 0.0) worldPos += glideK * (aDelta.xyz + glideNow);
-        // Planet-centred frame: swarm segments far from the planet fade out (route excluded: fadeR 0).
+        int c = int(aLo.w + 0.5), p = int(aDelta.w + 0.5);
+        vec3 big = aPos.xyz + anchorHi[c];
+        vec3 worldPos = big + (aLo.xyz + anchorLo[c]);
+        if (glideK > 0.0) worldPos += glideK * (aDelta.xyz + (anchorHi[p] - anchorHi[c]) + (anchorLo[p] - anchorLo[c]));
+        // Planet-centred frame: swarm segments far from the planet fade out (route and trails: no fade).
         vec3 rel = aPos.xyz + aLo.xyz;
-        float fB = fadeR.y > 0.0 ? 1.0 - smoothstep(fadeR.y, 1.5 * fadeR.y, length(rel)) : 1.0;
-        float fA = fadeR.x > 0.0 ? 1.0 - smoothstep(fadeR.x, 1.5 * fadeR.x, length(rel + aDelta.xyz)) : 1.0;
+        float fB = fadeCur[c] > 0.0 ? 1.0 - smoothstep(fadeCur[c], 1.5 * fadeCur[c], length(rel)) : 1.0;
+        float fA = fadePrev[p] > 0.0 ? 1.0 - smoothstep(fadePrev[p], 1.5 * fadePrev[p], length(rel + aDelta.xyz)) : 1.0;
         vFade = mix(fB, fA, glideK);
         
         gl_Position = projection * view * vec4(worldPos, 1.0);
@@ -298,6 +299,20 @@ void setupOpenGLBuffers(GPUResources& res) {
     cudaGraphicsGLRegisterBuffer(&res.cudaSwarmVboResource, res.swarmVBO, cudaGraphicsMapFlagsNone);
 }
 
+// Path drawing: the anchor slots, glide and fade (see NavState::frameMode).
+static void setPathUniforms(const NavState& s, GLuint sh) {
+    glUniform3fv(glGetUniformLocation(sh, "anchorHi"), 3, s.anchorHi);
+    glUniform3fv(glGetUniformLocation(sh, "anchorLo"), 3, s.anchorLo);
+    glUniform1f(glGetUniformLocation(sh, "glideK"), s.glideK);
+    glUniform3fv(glGetUniformLocation(sh, "fadeCur"), 1, s.fadeCur);
+    glUniform3fv(glGetUniformLocation(sh, "fadePrev"), 1, s.fadePrev);
+}
+// One path: its line strips (a path is split where its drawing frame changes).
+static void drawPathPieces(const NavState& s, int i) {
+    for (int p = s.pathPieces[i][0]; p < s.pathPieces[i][1] && p < (int)s.pieceFirst.size(); p++)
+        if (s.pieceCount[p] > 1) glDrawArrays(GL_LINE_STRIP, s.pieceFirst[p], s.pieceCount[p]);
+}
+
 void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& view, GLuint planetShader, GLuint trailShader, glm::vec3 trailAnchor) {
 
     // --- 1. THE SWARM (sampled search paths) ---
@@ -306,15 +321,11 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
 
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
-        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
-        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
+        setPathUniforms(s, trailShader);
 
         glBindVertexArray(res.swarmVAO);
 
         glUniform1i(glGetUniformLocation(trailShader, "swarmFull"), s.swarmMode == 2 ? 1 : 0);
-        glUniform1f(glGetUniformLocation(trailShader, "glideK"), s.glideK);
-        glUniform3f(glGetUniformLocation(trailShader, "glideNow"), s.glideNow[0], s.glideNow[1], s.glideNow[2]);
-        glUniform2f(glGetUniformLocation(trailShader, "fadeR"), s.fadeR[0], s.fadeR[1]);
         int drawCount = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
         // Swarm paths only here (dim, hidden or full); the route and the burns are drawn on top below.
         int last = s.routePathFirst >= 0 ? std::min(s.routePathFirst, drawCount) : drawCount;
@@ -326,7 +337,7 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
                 bool fine = i >= s.fineFirst && i < s.fineEnd;
                 if (fine != (pass == 1)) continue;
                 if (fine ? !s.showFine : s.swarmMode == 1) continue;
-                if (s.swarmCounts[i] > 1) glDrawArrays(GL_LINE_STRIP, i * SWARM_POINTS, s.swarmCounts[i]);
+                drawPathPieces(s, i);
             }
         glDepthMask(GL_TRUE);
     }
@@ -355,18 +366,16 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         glUseProgram(trailShader);
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
-        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
-        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
+        setPathUniforms(s, trailShader);
         glBindVertexArray(res.swarmVAO);
         glUniform1i(glGetUniformLocation(trailShader, "swarmFull"), 0);
-        glUniform1f(glGetUniformLocation(trailShader, "glideK"), s.glideK);
-        glUniform3f(glGetUniformLocation(trailShader, "glideNow"), s.glideNow[0], s.glideNow[1], s.glideNow[2]);
-        glUniform2f(glGetUniformLocation(trailShader, "fadeR"), 0.0f, 0.0f);
+        glUniform3f(glGetUniformLocation(trailShader, "fadeCur"), 0, 0, 0);
+        glUniform3f(glGetUniformLocation(trailShader, "fadePrev"), 0, 0, 0);
         int last = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
         for (int i = s.routePathFirst; i < last; i++) {
             bool burn = s.burnPathFirst >= 0 && i >= s.burnPathFirst;
             glLineWidth(burn ? 5.0f : 3.0f);
-            if (s.swarmCounts[i] > 1) glDrawArrays(GL_LINE_STRIP, i * SWARM_POINTS, s.swarmCounts[i]);
+            drawPathPieces(s, i);
         }
         glLineWidth(1.0f);
     }
@@ -375,11 +384,12 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
     glUseProgram(trailShader);
     glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
     glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
-    glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
-        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
-    // Trails restart in the new frame when it changes: no glide terms, no fade.
+    // Trails: slot 0 is the trail body; they restart in a new frame, so no glide terms and no fade.
+    glUniform3f(glGetUniformLocation(trailShader, "anchorHi[0]"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
+    glUniform3f(glGetUniformLocation(trailShader, "anchorLo[0]"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
     glUniform1f(glGetUniformLocation(trailShader, "glideK"), 0.0f);
-    glUniform2f(glGetUniformLocation(trailShader, "fadeR"), 0.0f, 0.0f);
+    glUniform3f(glGetUniformLocation(trailShader, "fadeCur"), 0, 0, 0);
+    glUniform3f(glGetUniformLocation(trailShader, "fadePrev"), 0, 0, 0);
     glVertexAttrib4f(1, 0, 0, 0, 0);
     glVertexAttrib4f(2, 0, 0, 0, 0);
 
@@ -400,7 +410,9 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
     }
 
     // --- 5. SHIP TRAIL ---
-    if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr) {
+    // (Persistent drawing: none; it would be around the Sun while the route near a planet is around the planet.)
+    bool persistent = s.cfg.targetId != s.cfg.moonId && s.frameMode == 0;
+    if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr && !persistent) {
         glBindVertexArray(res.shipTrailVAO);
 
         if (s.validTrailPoints < TRAIL_LENGTH) {

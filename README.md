@@ -199,7 +199,7 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 | scroll | zoom, 10% of the height above the surface per notch: from 1 km above Earth or the Moon (500 m from the ship) out to 10 million Mm |
 | E / M / A / U / S | camera follows Earth / Moon / Mars / Sun / ship (the title shows which, and how far) |
 | T / Y | Moon trip: trails relative to Earth / Sun |
-| V | Mars trip: drawing frame auto / Sun / Earth / Mars (see below) |
+| V | Mars trip: drawing frame persistent / Sun / Earth / Mars (see below) |
 | [ / ] | slower / faster: 1, 2, 5, 10, 20, 50 ... 500000 x real time |
 | R | jump to 1x real time, and back |
 | Space | pause / resume |
@@ -212,14 +212,18 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 The title bar shows the time on screen in KST and the speed as a multiple of real time
 (for example 5000x). On a Mars trip it gives the flight in days and the drawing frame.
 
-**Drawing frame (Mars trip).** The route, the burns, the swarms and the trails are drawn
-around one body. Auto (the default, `s.viewFrame = "auto"`) uses the body the camera follows: Earth (E)
-shows the parking orbit, the push arc and the escape; Mars (A) shows the approach, the brake arc
-and the 300 km orbit; the Sun (U) shows the whole trip. Following the ship (S), it uses Earth
-while the ship is within Earth's sphere of influence (924,000 km), Mars within Mars's (577,000 km),
-and the Sun in between. A change of frame glides over 1.5 s instead of jumping. Around Earth or
-Mars, swarm paths more than three spheres of influence away fade out; the route always stays.
-V locks the frame to Sun, Earth or Mars and back to auto; `s.viewFrame` sets it at start.
+**Drawing frame (Mars trip).** By default (`s.viewFrame = "persistent"`) nothing ever switches:
+each point of the route, the burns, the fine-tune paths and the swarms is drawn in the frame of the
+body whose sphere of influence it is in at its own time, attached to where that body is now. The
+departure (parking orbit, push arc, escape; Earth's sphere, 924,000 km) moves with Earth, the
+arrival (approach, brake arc, the 300 km orbit ring; Mars's sphere, 577,000 km) moves with Mars,
+and the cruise between them is one fixed curve around the Sun. The pieces join where the ship
+crosses a sphere, at that moment; at other times there is a gap between them, which is honest:
+the cruise curve ends where Mars will be at arrival. Planet trails are around the Sun; the ship
+trail is off (the route shows the path). The camera keys (E M A U S) only choose what the camera
+follows. V switches to drawing everything around the Sun, Earth or Mars (around a planet, swarm
+paths beyond three spheres of influence fade out) and back to persistent, gliding over 1.5 s.
+`s.viewFrame` sets it at start.
 
 **True scale.** Every body is drawn as a ray-cast sphere with its real mean radius
 from the body file, in the same unit as the positions (Mm). Spheres have true depth,

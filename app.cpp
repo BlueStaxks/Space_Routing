@@ -71,7 +71,7 @@ struct ViewerRoute {
                                               // 5 forward zoom levels, 6 backward zoom levels
     std::vector<std::vector<double>> t;       // per path: times
     std::vector<std::vector<double3>> pos;    // per path: heliocentric positions
-    int vboFocus = -1;                        // trail focus the VBO was built for
+    int vboFocus = -100;                      // draw key the VBO was built for (NavState::drawKey)
 };
 
 struct SearchJob {
@@ -176,45 +176,78 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
         for (int i = (int)r.kind.size() - 1; i >= 0 && (int)r.kind.size() > SWARM_SIZE; i--)
             if (r.kind[i] == drop) { r.kind.erase(r.kind.begin() + i); r.t.erase(r.t.begin() + i); r.pos.erase(r.pos.begin() + i); }
     r.loaded = true;
-    r.vboFocus = -1;
+    r.vboFocus = -100;
     printf("Route loaded: start frame %d, flight %.2f h, push %.1f m/s, brake %.1f m/s%s%s\n",
            r.startFrame, r.flightHours, r.pushMs, r.brakeMs, r.gradual ? ", timed burns" : ", instant burns",
            r.verified ? "" : " (verify FAILED)");
     return true;
 }
 
-// Fills the swarm VBO with the paths, relative to the trail focus body at each point's own time
-// (the trail shader adds the focus body's current position back).
-// prevFocus >= 0: the frame being left; its anchor change per vertex goes in the third part, for the glide.
-static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, NavState& s, int prevFocus = -1) {
+// Fills the swarm VBO with the paths. key >= 0: every point relative to that body at the point's own
+// time; key -2 (persistent): relative to the body whose sphere of influence the point is in at its own
+// time (Earth, the target, else the Sun). The shader adds that body's current position back (anchor
+// slots 0 Sun, 1 Earth, 2 target). A path splits into separate line strips where its body changes; the
+// piece that ends repeats the first point of the next one in its own frame, so each piece reaches the
+// sphere and nothing is drawn across the gap. prevKey (glide): the key being left; the change of anchor
+// per vertex goes in the third part.
+static int drawBodyAt(const FullEphem& E, const NavState& s, int key, double3 p, double t) {
+    if (key >= 0) return key;
+    double3 b, v;
+    fullSample(E, 3, t, b, v);
+    if (norm(p - b) < 924.0) return 3;
+    fullSample(E, s.cfg.targetId, t, b, v);
+    if (norm(p - b) < s.cfg.targetSphereRadius) return s.cfg.targetId;
+    return 0;
+}
+static int anchorSlot(int body) { return body == 0 ? 0 : body == 3 ? 1 : 2; }
+static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, NavState& s, int key, int prevKey = -100) {
     // Positions as two floats (hi + lo), so a path 1.5 AU from the anchor still draws to metres.
     const size_t N = (size_t)SWARM_SIZE * SWARM_POINTS;
     const FullEphem E = eph.hostFull();
     std::vector<float4> buf(3 * N, make_float4(0, 0, 0, 0));
+    s.pieceFirst.clear(); s.pieceCount.clear();
     int n = std::min((int)r.pos.size(), SWARM_SIZE);
     for (int i = 0; i < n; i++) {
         const auto& P = r.pos[i]; const auto& T = r.t[i];
         int c = (int)P.size();
-        int stride = std::max(1, (c + SWARM_POINTS - 1) / SWARM_POINTS);
+        // Persistent: a few spare slots for the repeated points at frame changes.
+        int spare = key == -2 ? 8 : 0;
+        int stride = std::max(1, (c + SWARM_POINTS - spare - 1) / (SWARM_POINTS - spare));
         float color = r.kind[i] == 0 ? 41.0f : r.kind[i] == 1 ? 42.0f : r.kind[i] == 2 ? 43.0f : r.kind[i] == 4 ? 44.0f
                     : r.kind[i] == 5 ? 45.0f : r.kind[i] == 6 ? 46.0f : 40.0f;
-        int k = 0;
-        for (int j = 0; j < c && k < SWARM_POINTS; j += stride) {
-            double3 focus, fv;   // the anchor body at the vertex's own time (interpolated between frames)
+        int k = 0, lastBody = -1;
+        s.pathPieces[i][0] = (int)s.pieceFirst.size();
+        auto put = [&](int j, int body) {
             double tj = std::min(std::max(T[j], 0.0), (eph.numFrames - 1) * eph.dt);
-            fullSample(E, s.trailFocusID, tj, focus, fv);
-            double3 d = P[j] - focus;
-            if (prevFocus >= 0 && prevFocus != s.trailFocusID) {
-                double3 pf, pv;
-                fullSample(E, prevFocus, tj, pf, pv);
-                buf[2 * N + (size_t)i * SWARM_POINTS + k] = make_float4((float)(focus.x - pf.x), (float)(focus.y - pf.y), (float)(focus.z - pf.z), 0.0f);
-            }
+            double3 a, av;   // the anchor body at the vertex's own time (interpolated between frames)
+            fullSample(E, body, tj, a, av);
+            double3 d = P[j] - a;
             float hx = (float)d.x, hy = (float)d.y, hz = (float)d.z;
-            buf[(size_t)i * SWARM_POINTS + k] = make_float4(hx, hy, hz, color);
-            buf[N + (size_t)i * SWARM_POINTS + k] = make_float4((float)(d.x - hx), (float)(d.y - hy), (float)(d.z - hz), 0.0f);
+            size_t at = (size_t)i * SWARM_POINTS + k;
+            buf[at] = make_float4(hx, hy, hz, color);
+            buf[N + at] = make_float4((float)(d.x - hx), (float)(d.y - hy), (float)(d.z - hz), (float)anchorSlot(body));
+            int pb = prevKey == -100 ? body : drawBodyAt(E, s, prevKey, P[j], tj);
+            double3 q = a;
+            if (pb != body) fullSample(E, pb, tj, q, av);
+            buf[2 * N + at] = make_float4((float)(a.x - q.x), (float)(a.y - q.y), (float)(a.z - q.z), (float)anchorSlot(pb));
             k++;
+        };
+        for (int j = 0; j < c && k < SWARM_POINTS; j += stride) {
+            double tj = std::min(std::max(T[j], 0.0), (eph.numFrames - 1) * eph.dt);
+            int body = drawBodyAt(E, s, key, P[j], tj);
+            if (body != lastBody) {
+                if (lastBody >= 0 && k < SWARM_POINTS - 1) {   // close the piece at this point, in its own frame
+                    put(j, lastBody);
+                    s.pieceCount.back() = i * SWARM_POINTS + k - s.pieceFirst.back();
+                }
+                s.pieceFirst.push_back(i * SWARM_POINTS + k); s.pieceCount.push_back(0);
+                lastBody = body;
+            }
+            put(j, body);
+            s.pieceCount.back() = i * SWARM_POINTS + k - s.pieceFirst.back();
         }
         s.swarmCounts[i] = k;
+        s.pathPieces[i][1] = (int)s.pieceFirst.size();
     }
     s.swarmPathCount = n;
     s.burnPathFirst = -1;
@@ -225,7 +258,7 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
     for (int i = 0; i < n; i++) if (r.kind[i] == 3) { s.burnPathFirst = i; break; }
     glBindBuffer(GL_ARRAY_BUFFER, res.swarmVBO);
     glBufferSubData(GL_ARRAY_BUFFER, 0, buf.size() * sizeof(float4), buf.data());
-    r.vboFocus = s.trailFocusID;
+    r.vboFocus = key;
 }
 
 static void saveScreenshot(GLFWwindow* window, const std::string& path, bool offscreen, int fbW, int fbH) {
@@ -314,7 +347,7 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
     if (edge(GLFW_KEY_SPACE, spWas)) s.paused = !s.paused;
     static bool lWas = false;
     if (edge(GLFW_KEY_L, lWas)) s.lightDelay = !s.lightDelay;
-    // V: drawing frame of an interplanetary trip: auto -> Sun -> Earth -> target -> auto.
+    // V: drawing frame of an interplanetary trip: persistent -> Sun -> Earth -> target -> persistent.
     static bool vWas = false;
     if (edge(GLFW_KEY_V, vWas)) {
         if (s.cfg.targetId == s.cfg.moonId) printf("V: the Moon trip uses T / Y for its trails.\n");
@@ -476,7 +509,6 @@ int runWindowed(const CliOptions& cli) {
                 navState.validTrailPoints = 0; navState.trailHead = 0;
             }
         }
-        if (route.loaded && route.vboFocus != navState.trailFocusID) buildPathVbo(route, eph, resources, navState, navState.glidePrev);
 
         double currentFrameTime = glfwGetTime();
         double deltaTime = currentFrameTime - lastFrameTime;
@@ -546,9 +578,8 @@ int runWindowed(const CliOptions& cli) {
                    << (navState.paused ? " | PAUSED" : "")
                    << (navState.lightDelay ? " | light delay (L)" : "") << cameraText();
                 if (interplanetary) {
-                    int f = navState.trailFocusID;
-                    ss << " | frame " << (f == 0 ? "Sun" : f == 3 ? "Earth" : f == 4 ? "Mars" : "body")
-                       << (navState.frameMode == 0 ? " (auto, V)" : " (locked, V)");
+                    int m = navState.frameMode;
+                    ss << " | frame " << (m == 0 ? "persistent" : m == 1 ? "Sun" : m == 2 ? "Earth" : navState.cfg.targetId == 4 ? "Mars" : "target") << " (V)";
                 }
             } else {
                 ss << "NAV | " << frameDate(navState.playbackFrame)
@@ -598,44 +629,54 @@ int runWindowed(const CliOptions& cli) {
             double3 camPosCUDA = make_double3(origin.x + camRel.x, origin.y + camRel.y, origin.z + camRel.z);
             updateVisualBuffers(resources, navState, renderFrame, step, frac, navState.dt, camPosCUDA, origin);
 
-            // Interplanetary trip: draw the route, burns, swarms and trails in the frame of the body the
-            // camera follows (Earth: parking orbit, push arc, escape; Mars: approach, brake arc, the 300 km
-            // orbit; Sun: heliocentric). Following the ship: the body whose sphere of influence it is in
-            // (Earth 924 Mm, the target's sphere), else the Sun. V locks the frame (Sun, Earth, target).
-            // A change glides over 1.5 s of wall time instead of jumping; in a planet frame, swarm and
-            // fine-tune segments beyond 3 spheres of influence fade out. The Moon trip keeps T / Y.
+            // How the paths are drawn. Interplanetary trip, frameMode 0 (persistent, the default): each
+            // point in the frame of the body whose sphere of influence it is in at its own time, attached
+            // to that body now, so the departure travels with Earth, the arrival (approach, brake arc,
+            // orbit ring) with the target and the cruise stays around the Sun; nothing ever switches.
+            // 1 / 2 / 3: everything around the Sun / Earth / the target (V), gliding over 1.5 s on a change,
+            // and around a planet, swarm paths beyond three spheres of influence fade out. The camera keys
+            // only choose what the camera follows. The Moon trip: everything around the trail body (T / Y).
+            const bool interplanetary = navState.cfg.targetId != navState.cfg.moonId;
+            const int tgt = navState.cfg.targetId;
+            const double soiE = 924.0, soiT = navState.cfg.targetSphereRadius;
+            int key = navState.trailFocusID;
+            if (interplanetary) {
+                key = navState.frameMode == 0 ? -2 : navState.frameMode == 1 ? 0 : navState.frameMode == 2 ? 3 : tgt;
+                int trailBody = key >= 0 ? key : 0;   // persistent: planet trails around the Sun
+                if (trailBody != navState.trailFocusID) { navState.trailFocusID = trailBody; navState.validTrailPoints = 0; navState.trailHead = 0; }
+            }
+            if (route.loaded && route.vboFocus != key) {
+                int prev = interplanetary && !firstFrame ? route.vboFocus : -100;
+                navState.glidePrev = prev;
+                navState.glideStart = currentFrameTime;
+                buildPathVbo(route, eph, resources, navState, key, prev);
+                if (interplanetary)
+                    printf("Drawing frame: %s\n", key == -2 ? "persistent" : key == 0 ? "Sun" : key == 3 ? "Earth" : "target");
+            }
             navState.glideK = 0;
-            navState.fadeR[0] = navState.fadeR[1] = 0;
-            if (navState.isNavMode && navState.cfg.targetId != navState.cfg.moonId) {
-                const int tgt = navState.cfg.targetId;
-                const double soiE = 924.0, soiT = navState.cfg.targetSphereRadius;
-                auto bodyAt = [&](int id) { return lerpAt(resources.d_history + (size_t)id * resources.historyFrames); };
-                int cam = navState.focusCameraID, want;
-                if (navState.frameMode == 1) want = 0;
-                else if (navState.frameMode == 2) want = 3;
-                else if (navState.frameMode == 3) want = tgt;
-                else if (cam == 99) want = norm(h_targetPos - bodyAt(3)) < soiE ? 3 : norm(h_targetPos - bodyAt(tgt)) < soiT ? tgt : 0;
-                else want = cam == 0 ? 0 : cam == 3 || cam == 9 ? 3 : cam == tgt ? tgt : 0;
-                if (want != navState.trailFocusID) {
-                    navState.glidePrev = firstFrame ? -1 : navState.trailFocusID;
-                    navState.glideStart = currentFrameTime;
-                    navState.trailFocusID = want; navState.validTrailPoints = 0; navState.trailHead = 0;
-                    if (route.loaded) buildPathVbo(route, eph, resources, navState, navState.glidePrev);
-                    printf("Drawing frame: %s (%s) at day %.3f\n", want == 0 ? "Sun" : want == 3 ? "Earth" : want == 4 ? "Mars" : "body",
-                           navState.frameMode == 0 ? "auto" : "locked", navState.playbackFrame * eph.dt / 86400);
-                }
-                auto fadeFor = [&](int id) { return id == 3 ? 3 * soiE : id == tgt ? 3 * soiT : 0.0; };
-                navState.fadeR[1] = (float)fadeFor(navState.trailFocusID);
-                if (navState.glidePrev >= 0) {
-                    double w = std::min(1.0, (currentFrameTime - navState.glideStart) / 1.5);
-                    w = w * w * (3 - 2 * w);
-                    if (w >= 1) navState.glidePrev = -1;
-                    else {
-                        double3 d = bodyAt(navState.glidePrev) - bodyAt(navState.trailFocusID);
-                        navState.glideK = (float)(1 - w);
-                        navState.glideNow[0] = (float)d.x; navState.glideNow[1] = (float)d.y; navState.glideNow[2] = (float)d.z;
-                        navState.fadeR[0] = (float)fadeFor(navState.glidePrev);
-                    }
+            if (navState.glidePrev != -100) {
+                double w = std::min(1.0, (currentFrameTime - navState.glideStart) / 1.5);
+                w = w * w * (3 - 2 * w);
+                if (w >= 1) navState.glidePrev = -100;
+                else navState.glideK = (float)(1 - w);
+            }
+            auto fadeSet = [&](int k, float* f) {
+                f[0] = f[1] = f[2] = 0;
+                if (interplanetary && k == 3) f[1] = (float)(3 * soiE);
+                if (interplanetary && k == tgt) f[2] = (float)(3 * soiT);
+            };
+            fadeSet(key, navState.fadeCur);
+            fadeSet(navState.glidePrev, navState.fadePrev);
+            {
+                const int slotBody[3] = { 0, 3, tgt };
+                for (int sl = 0; sl < 3; sl++) {
+                    double3 b = lerpAt(resources.d_history + (size_t)slotBody[sl] * resources.historyFrames);
+                    double3 rl = make_double3(b.x - origin.x, b.y - origin.y, b.z - origin.z);
+                    float hx = (float)rl.x, hy = (float)rl.y, hz = (float)rl.z;
+                    navState.anchorHi[3 * sl] = hx; navState.anchorHi[3 * sl + 1] = hy; navState.anchorHi[3 * sl + 2] = hz;
+                    navState.anchorLo[3 * sl] = (float)(rl.x - (double)hx);
+                    navState.anchorLo[3 * sl + 1] = (float)(rl.y - (double)hy);
+                    navState.anchorLo[3 * sl + 2] = (float)(rl.z - (double)hz);
                 }
             }
             double3 h_anchorPos = lerpAt(resources.d_history + (size_t)navState.trailFocusID * resources.historyFrames);
@@ -655,7 +696,6 @@ int runWindowed(const CliOptions& cli) {
         glm::mat4 view = glm::lookAt(cameraPos, cachedCamTarget, glm::vec3(0.0f, 1.0f, 0.0f));
 
         glUseProgram(trailShaderProgram);
-        glUniform3fv(glGetUniformLocation(trailShaderProgram, "trailAnchorPos"), 1, glm::value_ptr(cachedTrailAnchor));
         renderScene(navState, resources, projection, view, shaderProgram, trailShaderProgram, cachedTrailAnchor);
 
         // Unattended check: screenshot and close after --auto-exit seconds.

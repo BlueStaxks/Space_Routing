@@ -130,8 +130,8 @@ std::vector<std::string> validateSettings(const RunSettings& s) {
         e.push_back("viewSwarms \"" + s.viewSwarms + "\" must be dim, hidden or full");
     if (s.viewCamera != "earth" && s.viewCamera != "moon" && s.viewCamera != "mars" && s.viewCamera != "sun" && s.viewCamera != "ship")
         e.push_back("viewCamera \"" + s.viewCamera + "\" must be earth, moon, mars, sun or ship");
-    if (s.viewFrame != "auto" && s.viewFrame != "sun" && s.viewFrame != "earth" && s.viewFrame != "mars")
-        e.push_back("viewFrame \"" + s.viewFrame + "\" must be auto, sun, earth or mars");
+    if (s.viewFrame != "persistent" && s.viewFrame != "sun" && s.viewFrame != "earth" && s.viewFrame != "mars")
+        e.push_back("viewFrame \"" + s.viewFrame + "\" must be persistent, sun, earth or mars");
     if (!(s.viewSpeed >= 0 && s.viewSpeed <= 500000)) e.push_back("viewSpeed must be 0 (automatic) to 500000");
     if (!(s.viewCameraDistanceMm > 0)) e.push_back("viewCameraDistanceMm must be above 0");
     if (!(s.viewMouseSensitivity > 0 && s.viewMouseSensitivity <= 0.05)) e.push_back("viewMouseSensitivity must be above 0 and at most 0.05");

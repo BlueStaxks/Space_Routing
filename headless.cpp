@@ -29,7 +29,7 @@ static void printUsage() {
            "    --bench match         swarms + matcher, prints the best seeds\n"
            "    --search              full route search at --start-frame; writes out/route*.bin\n"
            "  --start-frame N         departure frame T0 (default 0)\n"
-           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N, --focus earth|moon|mars|sun|ship, --frame auto|sun|earth|mars, --cam-distance MM, --speed N\n"
+           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N, --focus earth|moon|mars|sun|ship, --frame persistent|sun|earth|mars, --cam-distance MM, --speed N\n"
            "  --generate-ephemeris --start-day D --days N --out FILE\n"
            "                          run the N-body physics from the --bodies epoch (default data/bodies_2026-01-01.txt,\n"
            "                          2026-01-01 00:00 TDB; 'legacy' = old J2000 tables) to day D and record N days\n"
