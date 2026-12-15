@@ -9,6 +9,8 @@ struct SwarmResult {
     std::vector<CrossingRecord> hits;   // paths that reached the sphere (status PS_SPHERE)
     long long launched = 0;
     long long pruned = 0;               // forward: removed analytically before launch
+    int levels = 1;                     // zoom levels flown (1: the coarse grid only)
+    std::vector<CrossingRecord> allRecords;   // every path flown, all levels (forward), for the viewer
     long long statusCount[16] = {};
     long long steps = 0;
     double seconds = 0;
@@ -21,11 +23,17 @@ struct TracedPath {
 };
 
 Basis searchBasis(const Ephemeris& eph, const MissionConfig& cfg, int f0);
+// Base plane of the target orbit: the parking plane for a satellite target (Moon); for a target beside
+// the origin (Mars), the target's own orbital plane around the Sun (the tilt dimension covers the rest).
+Basis arrivalBasis(const Ephemeris& eph, const MissionConfig& cfg, int f0);
+// True when the target orbits the origin (inside its Hill sphere), as the Moon does.
+bool targetOrbitsOrigin(const Ephemeris& eph, const MissionConfig& cfg, int f0);
 
 // Forward swarm from the parking orbit at frame f0.
 void runForwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmResult& out);
 // Backward swarm from the lunar orbit, arrival times after frame f0.
-void runBackwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmResult& out);
+// With the forward result (fwd), zoom levels aim at its sphere crossings until the matcher has seeds.
+void runBackwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmResult& out, const SwarmResult* fwd = nullptr);
 
 // Re-fly chosen records with tracing on (forward from T0, or backward from t2).
 std::vector<TracedPath> traceForward(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<CrossingRecord>& recs);
@@ -59,7 +67,7 @@ struct MatchResult {
 };
 
 MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
-                        const SwarmResult& fwd, const SwarmResult& bwd, int keep);
+                        const SwarmResult& fwd, const SwarmResult& bwd, int keep, int maxLoosen = 3);
 
 // ---------------------------------------------------------------------------
 // Refine (forward single shooting, CPU) and verify (full 29-body sum).
@@ -81,6 +89,7 @@ struct InstantSolution {
     bool found = false;
     int dir = 1;
     double theta = 0, dv1 = 0, beta = 0, flightTime = 0, brakeDv = 0;
+    double3 arrN = { 0, 0, 1 };   // target-orbit normal, signed so + is direction dir (Moon: the parking plane normal)
 };
 
 // Final route with timed burns (constant acceleration, thrust along the velocity relative to

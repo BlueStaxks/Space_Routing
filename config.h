@@ -61,6 +61,15 @@ struct MissionConfig {
     double fwdPruneAngle = 1.2;            // rad: keep paths whose 2-body conic reaches the Moon's
                                             //      distance within this angle of the Moon
     double fwdPruneApogeeMargin = 30.0;     // Mm: 2-body apogee may fall this far short of the sphere
+    // Universal protocol (both targets). Tilt: push tilt out of the parking plane (Moon: none).
+    double fwdTiltStep = 0.0;               // rad, level 1 (0: tilt is not a dimension)
+    double fwdTiltHalf = 0.0;               // rad, level 1 covers -half..+half (extended where the best cells touch the edge)
+    double fwdPruneMiss = 0.0;              // Mm: heliocentric targets, prune paths whose patched conic misses by more
+    int fwdNeedHits = 200;                  // zoom until this many paths entered the target sphere
+    int fwdMaxLevels = 6;                   // zoom levels at most (level 1 = the coarse grid)
+    int zoomFactor = 3;                     // each zoom level divides every grid step by this
+    double fwdZoomMiss1 = 50.0;             // Mm: level-1 cells closer than this to the target are zoomed (then / zoomFactor per level)
+    int zoomMaxCells = 3000;                // cells kept per zoom level at most (nearest first)
     double maxFlightDays = 6.0;             // forward paths stop after this long
 
     // --- Lunar orbit direction: 0 both, +1 prograde only, -1 retrograde only ---
@@ -78,6 +87,11 @@ struct MissionConfig {
     double bwdThetaCount = 180;             // perilune angles around the lunar orbit
     double bwdDvMin = 0.68e-3;              // about the Moon escape excess at the LLO (Mm/s)
     double bwdDvStep = 0.025e-3;            // 25 m/s
+    double bwdTiltStep = 0.0;               // rad: target-orbit tilt about the periapsis velocity (Moon: none)
+    double bwdTiltHalf = 0.0;               // rad, level 1 covers -half..+half (extended at the edges)
+    int bwdMaxLevels = 5;                   // backward zoom levels at most
+    double bwdZoomPos = 20.0, bwdZoomVel = 0.2e-3, bwdZoomTime = 12 * 3600.0;   // level-1 match scales for the backward zoom
+    double matchTolZ = 1e9;                 // matcher: out-of-plane position and velocity tolerance (Moon: not used)
     double reserveAfterArrivalHours = 22.0; // ephemeris kept after t2 for the brake and 10 lunar orbits
 
     // --- Refine ---
@@ -94,6 +108,7 @@ struct MissionConfig {
     int tracePoints = 4096;                 // stored points per traced (drawn) swarm path
 
     // --- Basis ---
+    int planeRule = 1;                      // parking plane: 1 universal (relative motion at T0), 0 original Moon rule
     double planeLeadSec = 259200;           // r2 for the plane normal is taken this long (3 days) after T0
 };
 // Kernels receive a MissionConfig by value; the host keeps one in NavState.
@@ -127,6 +142,17 @@ inline void setTarget(MissionConfig& c, TargetBody t) {
         c.stepMaxK = 512;
         const int extra[4] = { 2, 5, 6, 1 };
         for (int k = 0; k < 4; k++) c.extraNear[k] = extra[k];
+        // Universal protocol grids, sized from the geometry (Stage 2 estimate, 2026-12-15): 1 degree of
+        // parking angle moves the arrival about 4.5 Gm, 1 degree of tilt about 0.9 Gm, 20 m/s of push
+        // about 0.5 Gm along the path; the sphere is 0.58 Gm. Level 1 is coarse; zoom does the rest.
+        c.fwdThetaCount = 360; c.fwdDvStep0 = 0.020e-3; c.fwdDvStepGrowth = 1e9; c.fwdDvBelowMin = 0.050e-3;
+        c.fwdTiltStep = 1.0 * 3.141592653589793 / 180; c.fwdTiltHalf = 6.0 * 3.141592653589793 / 180;
+        c.fwdPruneMiss = 20000.0; c.fwdZoomMiss1 = 8000.0; c.fwdNeedHits = 300;
+        c.bwdT2FirstHours = 60 * 24.0; c.bwdT2StepHours = 96.0; c.bwdThetaCount = 36; c.bwdDvStep = 0.1e-3;
+        c.bwdTiltStep = 10.0 * 3.141592653589793 / 180; c.bwdTiltHalf = 20.0 * 3.141592653589793 / 180;
+        c.bwdZoomPos = 300.0; c.bwdZoomVel = 0.3e-3; c.bwdZoomTime = 2 * 86400.0;
+        c.matchTolPos = 30.0; c.matchTolVel = 0.05e-3; c.matchTolTime = 6 * 3600.0; c.matchTolZ = 30.0;
+        c.bwdDvMin = (std::sqrt(2.0) - 1.0) * std::sqrt(c.targetGM / c.targetOrbitRadius) - 0.01e-3;
     } else {
         MissionConfig d;
         c.targetId = d.targetId; c.targetRadius = d.targetRadius; c.targetGM = d.targetGM;

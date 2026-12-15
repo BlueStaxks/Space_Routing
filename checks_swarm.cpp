@@ -15,6 +15,7 @@ static std::string fmt(const char* f, ...) {
 std::string swarmSummary(const char* name, const SwarmResult& r) {
     std::string s = fmt("%s swarm: %lld paths launched", name, r.launched);
     if (r.pruned) s += fmt(" (%lld more pruned analytically before launch)", r.pruned);
+    if (r.levels > 1) s += fmt(", %d zoom levels", r.levels);
     s += fmt(", %.2f s, %.0f paths/s, %.2e RK4 steps/s\n", r.seconds, r.launched / r.seconds, r.steps / r.seconds);
     for (int k = 1; k < 16; k++)
         if (r.statusCount[k]) s += fmt("  %-16s %lld\n", pathStatusName(k), r.statusCount[k]);
@@ -30,7 +31,7 @@ int checkForwardCpuGpu(const Ephemeris& eph, const MissionConfig& cfg, int f0, c
     int n = std::min<int>(20, (int)fwd.hits.size());
     for (int i = 0; i < n; i++) {
         const CrossingRecord& g = fwd.hits[(size_t)i * fwd.hits.size() / n];
-        ShipState s = departureState(B, F.p[NB_EARTH], F.v[NB_EARTH], cfg.parkingRadius, vCirc, f0 * eph.dt, g.k0, g.k1, 0.0);
+        ShipState s = departureState(B, F.p[NB_EARTH], F.v[NB_EARTH], cfg.parkingRadius, vCirc, f0 * eph.dt, g.k0, g.k1, g.k3);
         CrossingRecord c;
         flyForward(f, cfg, s, f0 * eph.dt + cfg.maxFlightDays * 86400.0, c, TraceSink{});
         worstR = fmax(worstR, norm(c.rho - g.rho));
@@ -44,15 +45,14 @@ int checkForwardCpuGpu(const Ephemeris& eph, const MissionConfig& cfg, int f0, c
 
 int checkBackFlight(const Ephemeris& eph, const MissionConfig& cfg, int f0, const SwarmResult& bwd, std::string& report) {
     ShipForceNear f{ eph.hostNav() };
-    Basis B = searchBasis(eph, cfg, f0);
+    Basis B = arrivalBasis(eph, cfg, f0);
     double vCircMoon = sqrt(G_CONST * eph.mass[cfg.targetId] / cfg.targetOrbitRadius);
     int n = std::min<int>(50, (int)bwd.hits.size());
     double worst = 0, worstV = 0, worstGpu = 0, longest = 0;
     for (int i = 0; i < n; i++) {
         const CrossingRecord& g = bwd.hits[(size_t)i * bwd.hits.size() / n];
-        int f2 = (int)lround(g.k0 / eph.dt);
-        const NavFrame& F = eph.nav[f2];
-        ShipState a = arrivalState(B, F.p[f.nav.target], F.v[f.nav.target], cfg.targetOrbitRadius, vCircMoon, g.k0, g.k1, g.k2, g.dir);
+        NearState F = navSample(f.nav, g.k0);
+        ShipState a = arrivalState(B, F.p[f.nav.target], F.v[f.nav.target], cfg.targetOrbitRadius, vCircMoon, g.k0, g.k1, g.k2, g.dir, g.k3);
         CrossingRecord c; ShipState out;
         flyBackward(f, cfg, a, f0 * eph.dt, c, TraceSink{}, &out);
         worstGpu = fmax(worstGpu, norm(c.rho - g.rho));

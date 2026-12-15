@@ -39,8 +39,10 @@ struct Cells {
     }
 };
 
-static bool tryMatch(const MatchTolerance& tol, double R, const Feature& a, const Feature& b,
+static bool tryMatch(const MatchTolerance& tol, double tolZ, double R, const Feature& a, const Feature& b,
                      double& dPos, double& dVel, double& dTime) {
+    // Out of plane (3D crossings, Mars): position and velocity along the plane normal too.
+    if (fabs(a.z - b.z) > tolZ || fabs(a.vz - b.vz) > tol.vel * tolZ / tol.pos) return false;
     double dphi = remainder(a.phi - b.phi, 2 * kPi);
     dPos = fabs(dphi) * R;
     dTime = fabs(a.t - b.t);
@@ -50,7 +52,7 @@ static bool tryMatch(const MatchTolerance& tol, double R, const Feature& a, cons
 }
 
 MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
-                        const SwarmResult& fwd, const SwarmResult& bwd, int keep) {
+                        const SwarmResult& fwd, const SwarmResult& bwd, int keep, int maxLoosen) {
     auto t0 = std::chrono::steady_clock::now();
     MatchResult out;
     Basis B = searchBasis(eph, cfg, f0);
@@ -61,7 +63,8 @@ MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
 
     MatchTolerance tol;
     tol.pos = cfg.matchTolPos; tol.vel = cfg.matchTolVel; tol.time = cfg.matchTolTime;
-    for (int attempt = 0; attempt < 4; attempt++) {
+    double tolZ = cfg.matchTolZ;
+    for (int attempt = 0; attempt <= maxLoosen; attempt++) {
         Cells C;
         C.nPhi = std::max(1, (int)floor(2 * kPi / (tol.pos / R)));
         C.cPhi = 2 * kPi / C.nPhi; C.cV = tol.vel; C.cT = tol.time;
@@ -85,7 +88,7 @@ MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
                     out.pairsTested++;
                     double dp, dv, dt;
                     const Feature& g = fb[it->second];
-                    if (!tryMatch(tol, R, ff[i], g, dp, dv, dt)) continue;
+                    if (!tryMatch(tol, tolZ, R, ff[i], g, dp, dv, dt)) continue;
                     out.pairsWithin++;
                     double flight = bwd.hits[it->second].k0 - T0;
                     if (!found || flight < s.flightTime) {
@@ -107,7 +110,8 @@ MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
             break;
         }
         // No seeds: loosen and try again (Newton does the precise work).
-        tol.pos *= 2; tol.vel *= 2; tol.time *= 2;
+        if (attempt == maxLoosen) break;
+        tol.pos *= 2; tol.vel *= 2; tol.time *= 2; tolZ *= 2;
         out.loosenings++;
     }
     out.tolUsed = tol;

@@ -1,5 +1,6 @@
 // The whole route search for one start frame: swarms -> matcher -> refine -> verify -> files.
 #include "search.h"
+#include "lambert.h"
 #include "checks.h"
 #include <cstdio>
 #include <cstdarg>
@@ -14,19 +15,27 @@ static std::string fmt(const char* f, ...) {
 }
 
 // Kinds: 0 forward swarm, 1 backward swarm, 4 fine-tune paths (2 and 3 are the route and burns, viewer side).
-static void writeSwarmFile(const std::string& path, const std::vector<TracedPath>& fwd, const std::vector<TracedPath>& bwd,
+// Kinds: 0 forward (level 1), 5 forward zoom levels, 1 backward (level 1), 6 backward zoom levels, 4 fine tune.
+static void writeSwarmFile(const std::string& path, const std::vector<TracedPath>& fwd, const std::vector<CrossingRecord>& fwdRec,
+                           const std::vector<TracedPath>& bwd, const std::vector<CrossingRecord>& bwdRec,
                            const std::vector<TracedPath>& fine) {
     FILE* f = fopen(path.c_str(), "wb");
     if (!f) return;
     int n = (int)(fwd.size() + bwd.size() + fine.size());
     fwrite(&n, sizeof(int), 1, f);
-    for (int kind : { 0, 1, 4 })
-        for (const TracedPath& p : kind == 0 ? fwd : kind == 1 ? bwd : fine) {
+    for (int group : { 0, 1, 4 }) {
+        const std::vector<TracedPath>& paths = group == 0 ? fwd : group == 1 ? bwd : fine;
+        for (size_t i = 0; i < paths.size(); i++) {
+            const TracedPath& p = paths[i];
+            int kind = group;
+            if (group == 0 && fwdRec[i].level > 1) kind = 5;
+            if (group == 1 && bwdRec[i].level > 1) kind = 6;
             int c = (int)p.pos.size();
             fwrite(&kind, sizeof(int), 1, f);
             fwrite(&c, sizeof(int), 1, f);
             for (int i = 0; i < c; i++) { fwrite(&p.t[i], sizeof(double), 1, f); fwrite(&p.pos[i], sizeof(double3), 1, f); }
         }
+    }
     fclose(f);
 }
 
@@ -43,7 +52,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
     SwarmResult fwd; runForwardSwarm(eph, cfg, f0, fwd);
     text += swarmSummary("forward", fwd);
     progress("backward swarm");
-    SwarmResult bwd; runBackwardSwarm(eph, cfg, f0, bwd);
+    SwarmResult bwd; runBackwardSwarm(eph, cfg, f0, bwd, &fwd);
     text += swarmSummary("backward", bwd);
     progress("matching");
     MatchResult m = matchSwarms(eph, cfg, f0, fwd, bwd, cfg.matchKeepSeeds);
@@ -58,6 +67,26 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         auto tr0 = elapsed();
         r = refineSeeds(eph, cfg, f0, m.seeds);
         text += fmt("refine: %.2f s, %d seeds tried, %d converged\n", elapsed() - tr0, r.seedsTried, r.seedsConverged) + r.log;
+    }
+    if (r.found && !targetOrbitsOrigin(eph, cfg, f0)) {
+        // Independent cross-check only (the search never aims with it): Lambert's 2-body Sun-centred
+        // conic between Earth at T0 and the target at the refined arrival, and the burns it implies.
+        FullEphem E = eph.hostFull();
+        int fa = std::min(eph.numFrames - 1, f0 + (int)lround(r.flightTime / eph.dt));
+        double3 s0, sv0, e0, ev0, s1, sv1, t1, tv1;
+        fullFrameState(E, cfg.sunId, f0, s0, sv0); fullFrameState(E, cfg.earthId, f0, e0, ev0);
+        fullFrameState(E, cfg.sunId, fa, s1, sv1); fullFrameState(E, cfg.targetId, fa, t1, tv1);
+        double3 v1, v2;
+        double muS = G_CONST * eph.mass[cfg.sunId], muE = G_CONST * eph.mass[cfg.earthId], muT = G_CONST * eph.mass[cfg.targetId];
+        if (lambert(e0 - s0, t1 - s1, (fa - f0) * eph.dt, muS, true, v1, v2)) {
+            double vinfE = norm(v1 - (ev0 - sv0)), vinfT = norm(v2 - (tv1 - sv1));
+            double push = sqrt(vinfE * vinfE + 2 * muE / cfg.parkingRadius) - sqrt(muE / cfg.parkingRadius);
+            double brake = sqrt(vinfT * vinfT + 2 * muT / cfg.targetOrbitRadius) - sqrt(muT / cfg.targetOrbitRadius);
+            text += fmt("Lambert cross-check (2-body Sun conic, Earth at T0 to %s at T0 + %.2f days): v-inf %.3f km/s at Earth,\n"
+                        "  %.3f km/s at %s; implied push %.1f m/s, brake %.1f m/s (route: push %.1f m/s, brake %.1f m/s)\n",
+                        targetName(cfg), (fa - f0) * eph.dt / 86400, vinfE * 1e3, vinfT * 1e3, targetName(cfg),
+                        push * 1e6, brake * 1e6, r.dv1 * 1e6, r.brakeDv * 1e6);
+        } else text += "Lambert cross-check: did not converge\n";
     }
     std::vector<double3> frames;
     const double deg = 57.29577951308232;
@@ -171,12 +200,27 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         }
         // 128 forward and 128 backward paths for display: forward evenly over all sphere hits,
         // backward from the winning arrival time's family.
+        // With zoom levels, half of each set shows the coarse level 1 (every path flown, the 360-degree
+        // spray) and half the finer levels, drawn brighter.
         std::vector<CrossingRecord> fs, bs, sameT2;
-        for (size_t i = 0; i < 128 && !fwd.hits.empty(); i++) fs.push_back(fwd.hits[i * fwd.hits.size() / 128]);
+        auto pick = [](const std::vector<CrossingRecord>& pool, size_t k, std::vector<CrossingRecord>& out) {
+            for (size_t i = 0; i < k && !pool.empty() && i < pool.size(); i++) out.push_back(pool[i * pool.size() / std::min(k, pool.size())]);
+        };
+        if (fwd.levels > 1) {
+            std::vector<CrossingRecord> l1, lz;
+            for (auto& h : fwd.allRecords) (h.level > 1 ? lz : l1).push_back(h);
+            std::sort(lz.begin(), lz.end(), [](const CrossingRecord& a, const CrossingRecord& b) { return a.dMin < b.dMin; });
+            pick(l1, 64, fs); pick(lz, 64, fs);
+        } else pick(fwd.hits, 128, fs);
         double t2 = m.seeds.empty() ? 0 : m.seeds.front().bwd.k0;
-        for (auto& h : bwd.hits) if (h.k0 == t2 && h.dir == r.dir) sameT2.push_back(h);
-        const auto& pool = sameT2.empty() ? bwd.hits : sameT2;
-        for (size_t i = 0; i < 128 && !pool.empty(); i++) bs.push_back(pool[i * pool.size() / 128]);
+        if (bwd.levels > 1) {
+            std::vector<CrossingRecord> l1, lz;
+            for (auto& h : bwd.hits) if (h.dir == r.dir) (h.level > 1 ? lz : l1).push_back(h);
+            pick(l1, 64, bs); pick(lz, 64, bs);
+        } else {
+            for (auto& h : bwd.hits) if (h.k0 == t2 && h.dir == r.dir) sameT2.push_back(h);
+            pick(sameT2.empty() ? bwd.hits : sameT2, 128, bs);
+        }
         // Fine-tune paths: every accepted step, at most kMaxFine (evenly thinned, each seed's last step kept).
         const size_t kMaxFine = 240;
         std::vector<FineShot> fineSel;
@@ -186,7 +230,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                 bool lastOfSeed = i + 1 == fine.size() || fine[i + 1].seed != fine[i].seed || fine[i].stage == 3;
                 if (lastOfSeed || (i * kMaxFine) / fine.size() != ((i + 1) * kMaxFine) / fine.size()) fineSel.push_back(fine[i]);
             }
-        writeSwarmFile(outDir + "route_swarm.bin", traceForward(eph, cfg, f0, fs), traceBackward(eph, cfg, f0, bs),
+        writeSwarmFile(outDir + "route_swarm.bin", traceForward(eph, cfg, f0, fs), fs, traceBackward(eph, cfg, f0, bs), bs,
                        traceFineTune(eph, cfg, f0, fineSel, 1200));
         if (FILE* f = fopen((outDir + "route_info.txt").c_str(), "w")) {
             fprintf(f, "parkingAltKm %.3f\nlunarAltKm %.3f\n", parkingAltKm(cfg), targetAltKm(cfg));
@@ -215,7 +259,7 @@ int checkFiniteBurn(Ephemeris& eph, const MissionConfig& cfg, int f0, std::strin
     const double deg = 57.29577951308232;
     rep = fmt("check finiteburn: start frame %d, engine %.2f m/s^2\n", f0, cfg.engineAccel * 1e6);
     SwarmResult fwd; runForwardSwarm(eph, cfg, f0, fwd);
-    SwarmResult bwd; runBackwardSwarm(eph, cfg, f0, bwd);
+    SwarmResult bwd; runBackwardSwarm(eph, cfg, f0, bwd, &fwd);
     MatchResult m = matchSwarms(eph, cfg, f0, fwd, bwd, cfg.matchKeepSeeds);
     if (m.seeds.empty()) { rep += "  no seeds  FAIL\n"; printf("%s", rep.c_str()); return 1; }
     RouteResult r = refineSeeds(eph, cfg, f0, m.seeds);

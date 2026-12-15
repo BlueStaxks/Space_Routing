@@ -153,6 +153,11 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
         if (o.check == "roundtrip" || o.check == "all") run("roundtrip", checkRoundTrip(eph, cfg, r));
         if (o.check == "forcesplit" || o.check == "all") run("forcesplit", checkForceSplit(eph, cfg, r));
         if (o.check == "mercury" || o.check == "all") run("mercury", checkMercury(cfg, r));
+        if (o.check == "planes" || o.check == "all") run("planes", checkPlanes(eph, cfg, r));
+        if (o.check == "lambert" || o.check == "all") run("lambert", checkLambert(r));
+        if (o.check == "matcher" || o.check == "all") run("matcher", checkMatcher(eph, cfg, o.startFrame, r));
+        if (o.check == "arrival" || (o.check == "all" && !targetOrbitsOrigin(eph, cfg, o.startFrame)))
+            run("arrival", checkTargetArrival(eph, cfg, o.startFrame, r));
         if (o.check == "all" && std::filesystem::exists(o.horizons)) run("horizons", checkHorizons(o.bodies, o.horizons, r));
         if (o.check == "finiteburn" || o.check == "all") run("finiteburn", checkFiniteBurn(eph, cfg, o.startFrame, r));
         if (!any) { printf("Unknown check: %s\n", o.check.c_str()); return 2; }
@@ -164,7 +169,7 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
     else if (o.bench == "swarm") {
         SwarmResult fwd, bwd;
         runForwardSwarm(eph, cfg, o.startFrame, fwd);
-        runBackwardSwarm(eph, cfg, o.startFrame, bwd);
+        runBackwardSwarm(eph, cfg, o.startFrame, bwd, &fwd);
         std::string text = swarmSummary("forward", fwd) + swarmSummary("backward", bwd), r;
         rc |= checkForwardCpuGpu(eph, cfg, o.startFrame, fwd, r); text += r;
         {   // Pruning must not lose routes: same swarm with the angle and apogee pruning off.
@@ -183,7 +188,7 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
     else if (o.bench == "match") {
         SwarmResult fwd, bwd;
         runForwardSwarm(eph, cfg, o.startFrame, fwd);
-        runBackwardSwarm(eph, cfg, o.startFrame, bwd);
+        runBackwardSwarm(eph, cfg, o.startFrame, bwd, &fwd);
         MatchResult m = matchSwarms(eph, cfg, o.startFrame, fwd, bwd, 64);
         char b[512];
         std::string text = swarmSummary("forward", fwd) + swarmSummary("backward", bwd);

@@ -147,6 +147,8 @@ const char* trailFragmentShaderSource = R"(
         int id = int(bodyId + 0.5);
         if (swarmFull == 1 && id == 41) id = 7;
         if (swarmFull == 1 && id == 42) id = 5;
+        if (swarmFull == 1 && id == 45) id = 7;
+        if (swarmFull == 1 && id == 46) id = 5;
         vec3 color;
         if (id == 0) color = vec3(1.0, 0.9, 0.2); 
         else if (id == 1) color = vec3(0.6, 0.6, 0.6); 
@@ -161,6 +163,8 @@ const char* trailFragmentShaderSource = R"(
         else if (id == 40) { FragColor = vec4(1.0, 0.25, 0.9, 1.0); return; } // engine burns (route)
         else if (id == 41) color = vec3(0.10, 0.20, 0.24);   // forward swarm (rejected paths), dim cyan
         else if (id == 42) color = vec3(0.24, 0.16, 0.08);   // backward swarm (rejected paths), dim orange
+        else if (id == 45) color = vec3(0.20, 0.42, 0.50);   // forward zoom levels (finer grids), brighter cyan
+        else if (id == 46) color = vec3(0.50, 0.33, 0.16);   // backward zoom levels, brighter orange
         else if (id == 44) { FragColor = vec4(0.30, 0.75, 0.38, 1.0); return; }  // fine-tune paths (refine trial flights), soft green
         else if (id == 43) { FragColor = vec4(1.0, 0.35, 0.1, 1.0); return; }  // the chosen route, bright
         

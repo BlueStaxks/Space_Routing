@@ -533,3 +533,53 @@ No Mars route has been searched yet; this stage makes the code able to go anywhe
   in about a minute. Mars trips draw trails around the Sun. Path vertices are two floats (value and
   rounding remainder), so paths stay accurate to metres at 1.5 AU from the anchor. Vsync is on
   (before, an open viewer window ran the GPU flat out).
+
+## Mars, stage 2: one search protocol for every target
+
+The search no longer aims. It runs the same protocol for the Moon and for Mars. Lambert's conic is
+only printed beside a Mars route, as an independent cross-check.
+
+1. **Forward swarm.** Level 1 covers everything:
+   - every parking angle;
+   - every push level up to the limit;
+   - every push tilt out of the parking plane (Mars: 1° steps, ±6°; the Moon needs no tilt).
+
+   Each path records its closest approach to the target and the time of it. Pruning uses physics only:
+   - Moon: the old 2-body conic around Earth;
+   - Mars: a patched conic, Earth hyperbola then Sun conic, against Mars's own conic.
+2. **Zoom.** The search splits by 3 in every dimension:
+   - each level keeps every cell nearer than a threshold, which shrinks by 3 per level, so it follows
+     the whole ridge of arrival dates and not only the best cell;
+   - before splitting, it flies the same-level neighbours of the near cells that were never flown, so
+     the grid grows wherever the near cells touch its edge.
+
+   It stops when 300 paths (Moon 200) have entered the target sphere.
+3. **Backward swarm.** It runs from the target orbit:
+   - every periapsis angle, both directions, every brake level, arrival times across the window;
+   - the orbit tilts about the periapsis velocity (Mars: 10° steps, ±20°);
+   - the base plane is Mars's own orbital plane for Mars, and the parking plane for the Moon.
+
+   Zoom levels go to the cells whose crossings come nearest the forward crossings in position,
+   velocity and time, with the same edge growth, until the matcher has seeds.
+4. **Collision.** Crossings meet on the full sphere of influence: Moon 66 Mm, Mars 577 Mm. Matching
+   is in 3D: in-plane angle, radial and along-track speed, time, and now out-of-plane position and
+   velocity.
+5. **Refine (Mars).** The arrival orbit is the plane that contains the incoming asymptote and is tilted
+   least to Mars's orbital plane. The prograde and retrograde cases are its two sides. The brake, the
+   timed brake and the verify use that orbit's own normal.
+
+**Parking plane rule (both targets).** The plane holds the target's position and its velocity
+relative to the origin at departure.
+- Moon: it moves 0.017° from the old plane. The Christmas route is unchanged at 52.772 h and passes.
+- Mars: it is tilted 10.7° to Earth's orbital plane.
+
+| Test | Result |
+| --- | --- |
+| Moon Christmas SIM | 52.772 h, PASS (forward 1 level, 97,002 paths; backward 4,438,080 paths); SIM 17.5 s (before: 14.3 s) |
+| `--check lambert` | Curtis example 5.2: 5e-5 km/s from the book, PASS |
+| `--check matcher` (synthetic) | identical pair matched, 2 z-tolerances apart rejected, half a tolerance matched, shorter flight chosen, PASS |
+| `--check arrival --target mars` | 18 backward paths from the 300 km Mars orbit to a 50 Mm sphere, against the 2-body hyperbola: speed 0.008 m/s, time 0.0 s, periapsis 0.06 km, plane 0.0003°, PASS |
+| `--check all`, `--bench swarm` (Moon, Christmas) | all PASS |
+
+Not yet run: any Mars search, the 202-day Mars ephemeris, the Mars zoom and refine on real data,
+and the JPL comparison over the full flight length.

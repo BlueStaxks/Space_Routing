@@ -114,11 +114,22 @@ void Ephemeris::freeDevice() {
 }
 
 void Ephemeris::planeBasis(int frame, const MissionConfig& cfg, double3& U, double3& V, double3& n) const {
-    int lead = frame + (int)lround(cfg.planeLeadSec / dt);
-    if (lead >= numFrames) lead = numFrames - 1;
-    double3 r1 = bodyPos(cfg.moonId, frame) - bodyPos(cfg.earthId, frame);
-    double3 r2 = bodyPos(cfg.moonId, lead) - bodyPos(cfg.earthId, lead);
-    n = unit(cross(r1, r2));
+    double3 r1 = bodyPos(cfg.targetId, frame) - bodyPos(cfg.earthId, frame);
+    if (cfg.planeRule == 1) {
+        // Universal rule: the plane of the target's motion relative to the origin at T0,
+        // n = (r_target - r_origin) x (v_target - v_origin).
+        FullEphem E = hostFull();
+        double3 pt, vt, po, vo;
+        fullFrameState(E, cfg.targetId, frame, pt, vt);
+        fullFrameState(E, cfg.earthId, frame, po, vo);
+        n = unit(cross(pt - po, vt - vo));
+    } else {
+        // Original Moon rule: through the target's position now and planeLeadSec later.
+        int lead = frame + (int)lround(cfg.planeLeadSec / dt);
+        if (lead >= numFrames) lead = numFrames - 1;
+        double3 r2 = bodyPos(cfg.targetId, lead) - bodyPos(cfg.earthId, lead);
+        n = unit(cross(r1, r2));
+    }
     U = unit(r1);
     V = cross(n, U);
 }

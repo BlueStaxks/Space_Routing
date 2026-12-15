@@ -154,7 +154,7 @@ Shot shootNear(const Ephemeris& eph, const MissionConfig& cfg, int f0, double th
     Basis B = searchBasis(eph, cfg, f0);
     ShipState s0 = acc > 0 ? timedPush(f, eph, cfg, B, f0, th, dv1, beta, acc, nullptr, nullptr)
                            : departure(eph, cfg, B, f0, th, dv1, beta);
-    return flyToPerilune(f, cfg, B, s0, f0 * eph.dt + cfg.maxFlightDays * 86400.0, nullptr);
+    return flyToPerilune(f, cfg, arrivalBasis(eph, cfg, f0), s0, f0 * eph.dt + cfg.maxFlightDays * 86400.0, nullptr);
 }
 
 // Residuals for the Newton solve. Stage 0: signed B-plane impact parameter at sphere entry
@@ -165,23 +165,45 @@ static bool residual(const Ephemeris& eph, const MissionConfig& cfg, int f0, int
     Shot s = shootNear(eph, cfg, f0, th, dv1, beta, acc);
     if (shotOut) *shotOut = s;
     if (!s.ok) return false;
-    Basis B = searchBasis(eph, cfg, f0);
+    Basis B = arrivalBasis(eph, cfg, f0);
     double mu = G_CONST * eph.mass[cfg.targetId];
     double R = cfg.targetOrbitRadius;
+    const bool satellite = targetOrbitsOrigin(eph, cfg, f0);
+    double v2 = dot(s.vEntry, s.vEntry);
+    double vinf2 = v2 - 2 * mu / norm(s.rhoEntry);
     if (stage == 0) {
-        double v2 = dot(s.vEntry, s.vEntry);
-        double vinf2 = v2 - 2 * mu / norm(s.rhoEntry);
         if (vinf2 <= 0) return false;
         double vinf = sqrt(vinf2);
-        double bSigned = dot(cross(s.rhoEntry, s.vEntry), B.n) / vinf;
+        double3 h = cross(s.rhoEntry, s.vEntry);
+        double bSigned = satellite ? dot(h, B.n) / vinf : (dot(h, B.n) >= 0 ? 1.0 : -1.0) * norm(h) / vinf;
         double bStar = R * sqrt(1 + 2 * mu / (R * vinf2));
         res[0] = bSigned - dir * bStar;
     } else {
-        // Signed radius: the sign of the angular momentum tells which side of the Moon it passed.
+        // Signed radius: the sign of the angular momentum tells which side of the target it passed.
         res[0] = (s.hn >= 0 ? 1.0 : -1.0) * s.rp - dir * R;
     }
-    res[1] = s.z;
+    if (satellite) { res[1] = s.z; return true; }   // Moon: orbit in the parking plane
+    // Target beside the origin (Mars): the orbit plane that contains the arrival asymptote and is tilted
+    // least to the target's orbital plane (B.n). Its normal is B.n made perpendicular to the asymptote S;
+    // the residual is the orbit normal's component along S x that normal (in Mm, scaled by the radius).
+    if (vinf2 <= 0) return false;
+    double3 r = s.rhoEntry, v = s.vEntry, h = cross(r, v);
+    double3 ev = (1.0 / mu) * (cross(v, h) - (mu / norm(r)) * r);
+    double e = norm(ev);
+    if (e <= 1) return false;
+    double3 eh = (1.0 / e) * ev, q = unit(cross(h, eh));
+    double c = -1.0 / e, sn = sqrt(1 - c * c);
+    double3 S = -1.0 * (c * eh - sn * q);            // incoming asymptote direction (velocity at -infinity)
+    double3 nStar = unit(B.n - dot(B.n, S) * S);
+    res[1] = dot(unit(h), unit(cross(S, nStar))) * R;
     return true;
+}
+
+// Orbit normal of the arrival (perilune) orbit, signed so that + is the direction dir chose:
+// Moon: the parking plane normal; Mars: the flown orbit's own normal.
+static double3 arrivalNormal(const Ephemeris& eph, const MissionConfig& cfg, int f0, const Shot& s, int dir) {
+    if (targetOrbitsOrigin(eph, cfg, f0)) return searchBasis(eph, cfg, f0).n;
+    return (double)dir * unit(cross(s.rho, s.rhoDot));
 }
 
 // Damped Newton on (theta, beta) with dv1 fixed.
@@ -229,10 +251,10 @@ static bool solveFixedDv(const Ephemeris& eph, const MissionConfig& cfg, int f0,
 }
 
 static double brakeFor(const Ephemeris& eph, const MissionConfig& cfg, int f0, const Shot& s, int dir) {
-    Basis B = searchBasis(eph, cfg, f0);
+    double3 n = arrivalNormal(eph, cfg, f0, s, dir);
     double mu = G_CONST * eph.mass[cfg.targetId];
-    double3 rin = s.rho - dot(s.rho, B.n) * B.n;
-    double3 tang = (double)dir * unit(cross(B.n, unit(rin)));
+    double3 rin = s.rho - dot(s.rho, n) * n;
+    double3 tang = (double)dir * unit(cross(n, unit(rin)));
     double3 vc = sqrt(mu / norm(s.rho)) * tang;
     return norm(vc - s.rhoDot);
 }
@@ -245,7 +267,7 @@ RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, 
         bool dup = false;
         for (const Seed& d : distinct)
             if (d.bwd.dir == s.bwd.dir && fabs(remainder(d.fwd.k0 - s.fwd.k0, 2 * kPi)) < 0.2 * kPi / 180 &&
-                fabs(d.fwd.k1 - s.fwd.k1) < 1e-6) dup = true;
+                fabs(d.fwd.k1 - s.fwd.k1) < 1e-6 && fabs(d.fwd.k3 - s.fwd.k3) < 0.2 * kPi / 180) dup = true;
         if (!dup) distinct.push_back(s);
         if ((int)distinct.size() >= cfg.refineMaxSeeds) break;
     }
@@ -253,7 +275,7 @@ RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, 
         tFineSeed = best.seedsTried;
         best.seedsTried++;
         int dir = sd.bwd.dir;
-        double th = sd.fwd.k0, beta = 0.0, dv1 = sd.fwd.k1;
+        double th = sd.fwd.k0, beta = sd.fwd.k3, dv1 = sd.fwd.k1;
         recordFine(th, dv1, beta, 0.0, dir, 0);
         Shot shot; int iters;
         bool ok = solveFixedDv(eph, cfg, f0, dir, dv1, th, beta, shot, iters);
@@ -285,6 +307,7 @@ RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, 
         InstantSolution& I = best.inst[dir > 0 ? 0 : 1];
         if (!I.found || flight < I.flightTime) {
             I.found = true; I.dir = dir; I.theta = th; I.dv1 = dv1; I.beta = beta; I.flightTime = flight; I.brakeDv = brake;
+            I.arrN = arrivalNormal(eph, cfg, f0, shot, dir);
         }
         if (!best.found || flight < best.flightTime) {
             best.found = true;
@@ -313,7 +336,7 @@ struct GradualCut {
 template <class F>
 static GradualCut flyGradual(const F& f, const Ephemeris& eph, const MissionConfig& cfg, const Basis& B, int f0,
                              double acc, double dv1, double th, double beta, double tb, double tau2, double tc,
-                             std::vector<ShipState>* st) {
+                             std::vector<ShipState>* st, double3 an) {
     GradualCut out;
     const NavTable& nav = f.nav;
     ShipState s = timedPush(f, eph, cfg, B, f0, th, dv1, beta, acc, st, &out.pushArc);
@@ -328,15 +351,15 @@ static GradualCut flyGradual(const F& f, const Ephemeris& eph, const MissionConf
     }
     s.t = tc;
     fixedSteps(f, s, tb - tc, cfg.burnStepMax, st);                  // coast to ignition in small steps
-    ThrustForce<F> thr{ f, nav.target, -1.0, acc, 0.0, B.n };
+    ThrustForce<F> thr{ f, nav.target, -1.0, acc, 0.0, an };
     fixedSteps(thr, s, tau2, cfg.burnStepMax, st);                   // brake
     relativeTo(nav, s, nav.target, out.rho, out.rd);
     double r = norm(out.rho), mu = G_CONST * eph.mass[cfg.targetId], R = cfg.targetOrbitRadius;
     out.res[0] = r - R;
     out.res[1] = dot(out.rho, out.rd) / r * kResT;
     out.res[2] = (norm(out.rd) - sqrt(mu / R)) * kResT;
-    out.res[3] = dot(out.rho, B.n);
-    out.hn = dot(cross(out.rho, out.rd), B.n);
+    out.res[3] = dot(out.rho, an);
+    out.hn = dot(cross(out.rho, out.rd), an);
     out.s = s;
     out.ok = r > cfg.targetRadius;
     return out;
@@ -370,11 +393,11 @@ static bool solve4(double A[4][4], double b[4], double x[4]) {
 
 // Damped Newton on x = (theta, beta, tb, tau2): cutoff on the circular lunar orbit, in the plane.
 static bool solveGradualBrake(const Ephemeris& eph, const MissionConfig& cfg, int f0, double acc, double dv1, int dir,
-                              double x[4], double tc, GradualCut& cut, int& iters) {
+                              double x[4], double tc, GradualCut& cut, int& iters, double3 an) {
     ShipForceNear f{ eph.hostNav() };
     Basis B = searchBasis(eph, cfg, f0);
     auto eval = [&](const double* y, GradualCut& c) {
-        c = flyGradual(f, eph, cfg, B, f0, acc, dv1, y[0], y[1], y[2], y[3], tc, nullptr);
+        c = flyGradual(f, eph, cfg, B, f0, acc, dv1, y[0], y[1], y[2], y[3], tc, nullptr, an);
         return c.ok && (c.hn >= 0 ? 1 : -1) == dir && y[3] > 0 && acc * y[3] <= cfg.maxBrakeDv * 1.5;
     };
     iters = 0;
@@ -438,7 +461,7 @@ std::vector<GradualRoute> solveGradualRoutes(const Ephemeris& eph, const Mission
         double x[4] = { th, be, shot.tPeri - 0.5 * brakeA / acc, brakeA / acc };
         g.tc = floor((x[2] - cfg.brakeLeadIn) / eph.dt) * eph.dt;
         GradualCut cut;
-        ok = solveGradualBrake(eph, cfg, f0, acc, I.dv1, I.dir, x, g.tc, cut, g.itersB);
+        ok = solveGradualBrake(eph, cfg, f0, acc, I.dv1, I.dir, x, g.tc, cut, g.itersB, I.arrN);
         log += fmt("  stage B (timed brake) %s after %d Newton steps", ok ? "converged" : "no convergence", g.itersB);
         if (!ok) { log += "\n"; continue; }
         g.theta = x[0]; g.beta = x[1]; g.tBrake = x[2]; g.tau2 = x[3];
@@ -447,7 +470,7 @@ std::vector<GradualRoute> solveGradualRoutes(const Ephemeris& eph, const Mission
         g.coastTime = g.tBrake - (T0 + g.tau1);
         g.pushArcDeg = cut.pushArc * 180 / kPi;
         for (int j = 0; j < 4; j++) g.res[j] = cut.res[j];
-        g.vzOut = dot(cut.rd, B.n);
+        g.vzOut = dot(cut.rd, I.arrN);
         g.brakeAtPeri = brakeA;
         {   // Gravity loss of the push: energy (2-body, Earth) right after the burn vs an instant push.
             ShipForceNear fn{ eph.hostNav() };
@@ -477,7 +500,7 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
     double tArr;   // end of the brake: perilune (instant) or cutoff (timed)
     if (r.gradual) {
         const GradualRoute& g = r.grad;
-        GradualCut cut = flyGradual(f, eph, cfg, B, r.f0, g.acc, g.dv1, g.theta, g.beta, g.tBrake, g.tau2, g.tc, &states);
+        GradualCut cut = flyGradual(f, eph, cfg, B, r.f0, g.acc, g.dv1, g.theta, g.beta, g.tBrake, g.tau2, g.tc, &states, g.inst.arrN);
         if (!cut.ok) { r.verified = false; r.log += "verify: full-sum timed-burn flight failed before the brake cutoff\n"; return; }
         s = cut.s;
         tArr = s.t;
@@ -486,13 +509,14 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
         r.verifyRp = norm(cut.rho);
         for (int j = 0; j < 4; j++) r.verifyCut[j] = cut.res[j];
     } else {
-        Shot shot = flyToPerilune(f, cfg, B, departure(eph, cfg, B, r.f0, r.theta, r.dv1, r.beta),
+        Shot shot = flyToPerilune(f, cfg, arrivalBasis(eph, cfg, r.f0), departure(eph, cfg, B, r.f0, r.theta, r.dv1, r.beta),
                                   r.T0 + cfg.maxFlightDays * 86400.0, &states);
         if (!shot.ok) { r.verified = false; r.log += "verify: full-sum flight did not reach a perilune\n"; return; }
         // Brake to the in-plane circular velocity, in the direction the ship is already going.
-        double3 rin = shot.rho - dot(shot.rho, B.n) * B.n;
         int dir = shot.hn >= 0 ? 1 : -1;
-        double3 tang = (double)dir * unit(cross(B.n, unit(rin)));
+        double3 an = arrivalNormal(eph, cfg, r.f0, shot, dir);
+        double3 rin = shot.rho - dot(shot.rho, an) * an;
+        double3 tang = (double)dir * unit(cross(an, unit(rin)));
         NearState n = navSample(nav, shot.tPeri);
         s = shot.peri;
         double3 vNew = n.v[nav.target] + sqrt(mu / norm(shot.rho)) * tang;

@@ -8,9 +8,12 @@ struct CrossingRecord {
     double t;            // crossing time (s since frame 0)
     double3 rho, rhoDot; // ship - Moon, ship velocity - Moon velocity
     double k0, k1, k2;   // knobs. forward: theta, dv1, 0. backward: t2, theta2, dv2
-    int dir;             // backward: lunar orbit direction +1 / -1. forward: 0
+    double k3;           // tilt. forward: push tilt beta out of the parking plane. backward: orbit tilt gamma
+    int dir;             // backward: target orbit direction +1 / -1. forward: 0
     int status;          // PathStatus
     int steps;
+    int level;           // zoom level that flew it (1 = the coarse grid covering everything)
+    double dMin, tMin;   // forward: closest approach to the target and its time (also for paths that miss)
 };
 
 // Optional recording of a path for the viewer: positions and times at every step end.
@@ -42,12 +45,14 @@ HD inline ShipState departureState(const Basis& B, double3 earthP, double3 earth
     return s;
 }
 
-// State just before the brake on the lunar orbit at t2: perilune angle theta2, direction dir,
-// speed vCircMoon + dv2 along the orbit.
+// State just before the brake on the target orbit at t2: periapsis angle theta2, direction dir,
+// speed vCircMoon + dv2 along the orbit. gamma tilts the orbit plane about the velocity direction
+// (the periapsis rises gamma out of the base plane; 0 = in the plane, the Moon trip's only value).
 HD inline ShipState arrivalState(const Basis& B, double3 moonP, double3 moonV, double radius, double vCircMoon,
-                                 double t2, double theta2, double dv2, int dir) {
+                                 double t2, double theta2, double dv2, int dir, double gamma = 0.0) {
     double3 radial = cos(theta2) * B.U + sin(theta2) * B.V;
     double3 tang = (double)dir * (-sin(theta2) * B.U + cos(theta2) * B.V);
+    if (gamma != 0.0) radial = cos(gamma) * radial + sin(gamma) * B.n;
     ShipState s;
     s.t = t2;
     s.r = moonP + radius * radial;
@@ -65,6 +70,7 @@ HD inline int flyForward(const F& f, const MissionConfig& cfg, ShipState s, doub
     double3 rho0, rhoDot0;
     relativeTo(nav, s, nav.target, rho0, rhoDot0);
     rec.status = PS_RUNNING; rec.steps = 0;
+    rec.dMin = norm(rho0); rec.tMin = s.t;
     trace.put(s);
     while (true) {
         double h = chooseStep(nav, s, 1, cfg.stepEta, cfg.stepMaxK, tLo, tHi);
@@ -75,6 +81,7 @@ HD inline int flyForward(const F& f, const MissionConfig& cfg, ShipState s, doub
         double3 rho1, rhoDot1;
         relativeTo(nav, s, nav.target, rho1, rhoDot1);
         double rM = norm(rho1);
+        if (rM < rec.dMin) { rec.dMin = rM; rec.tMin = s.t; }
         if (norm(rho0) > cfg.targetSphereRadius && rM <= cfg.targetSphereRadius) {
             double u = locateRadius(rho0, rhoDot0, rho1, rhoDot1, h, cfg.targetSphereRadius);
             hermite(rho0, rhoDot0, rho1, rhoDot1, h, u, rec.rho, rec.rhoDot);

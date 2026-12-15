@@ -170,7 +170,8 @@ static std::string describe(const RunSettings& s, const MissionConfig& c) {
     add("refineMaxSeeds", c.refineMaxSeeds); add("refineTolRadius", c.refineTolRadius); add("refineMaxIter", c.refineMaxIter);
     add("refineContinuationStep", c.refineContinuationStep);
     add("verifyLunarOrbits", c.verifyLunarOrbits); add("verifyAltTolKm", c.verifyAltTolKm);
-    add("planeLeadFrames", c.planeLeadSec / 10.0);   // (named in 10 s frames, as before, so folder names stay the same)
+    add("planeLeadFrames", c.planeLeadSec / 10.0);   // (named in 10 s frames, as before)
+    add("planeRule", c.planeRule);
     return t;
 }
 

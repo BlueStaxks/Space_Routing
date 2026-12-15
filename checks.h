@@ -5,6 +5,10 @@
 // Each check prints its numbers and returns 0 on pass, 1 on fail.
 int checkKepler(const Ephemeris& eph, const MissionConfig& cfg, std::string& report);
 int checkRoundTrip(const Ephemeris& eph, const MissionConfig& cfg, std::string& report);
+int checkPlanes(const Ephemeris& eph, const MissionConfig& cfg, std::string& report);
+int checkLambert(std::string& report);
+int checkTargetArrival(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report);
+int checkMatcher(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report);
 int checkForceSplit(const Ephemeris& eph, const MissionConfig& cfg, std::string& report);
 int checkMercury(const MissionConfig& cfg, std::string& report);
 

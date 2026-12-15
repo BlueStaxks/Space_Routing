@@ -67,7 +67,8 @@ struct ViewerRoute {
     double burn1Start = 0, burn1End = 0, burn2Start = 0, burn2End = 0;   // s since frame 0
     double instFlightHours = 0, instBrakeMs = 0;
     double parkingAltKm = -1, lunarAltKm = -1;  // saved with the route (older saves: 185 / 100 km)
-    std::vector<int> kind;                    // 0 forward, 1 backward, 2 final route, 3 engine burn
+    std::vector<int> kind;                    // 0 forward, 1 backward, 2 final route, 3 engine burn, 4 fine tune,
+                                              // 5 forward zoom levels, 6 backward zoom levels
     std::vector<std::vector<double>> t;       // per path: times
     std::vector<std::vector<double3>> pos;    // per path: heliocentric positions
     int vboFocus = -1;                        // trail focus the VBO was built for
@@ -189,7 +190,8 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
         const auto& P = r.pos[i]; const auto& T = r.t[i];
         int c = (int)P.size();
         int stride = std::max(1, (c + SWARM_POINTS - 1) / SWARM_POINTS);
-        float color = r.kind[i] == 0 ? 41.0f : r.kind[i] == 1 ? 42.0f : r.kind[i] == 2 ? 43.0f : r.kind[i] == 4 ? 44.0f : 40.0f;
+        float color = r.kind[i] == 0 ? 41.0f : r.kind[i] == 1 ? 42.0f : r.kind[i] == 2 ? 43.0f : r.kind[i] == 4 ? 44.0f
+                    : r.kind[i] == 5 ? 45.0f : r.kind[i] == 6 ? 46.0f : 40.0f;
         int k = 0;
         for (int j = 0; j < c && k < SWARM_POINTS; j += stride) {
             double3 focus, fv;   // the anchor body at the vertex's own time (interpolated between frames)
