@@ -17,12 +17,12 @@ static RunSettings settings() {
     // =====================================================================================
     //  SETTINGS: change these, then Ctrl+F5.
     // =====================================================================================
-    s.mode = RunMode::SIM;                    // SIM: download, build, search, verify, save, then show.
+    s.mode = RunMode::VIEW;                   // SIM: download, build, search, verify, save, then show.
                                               // VIEW: show the saved result for these settings (no search).
     s.pushStartKst = "2026-12-25 18:00:00";   // push ignition, Korea time (UTC+9), "YYYY-MM-DD HH:MM:SS".
                                               // The ship is on the parking orbit; the search picks where.
-    s.target = Target::MOON;                  // destination: Target::MOON or Target::MARS
-    s.runMars = false;                        // a MARS SIM runs only with this true as well (long ephemeris, long search)
+    s.target = Target::MARS;                  // destination: Target::MOON or Target::MARS
+    s.runMars = true;                         // a MARS SIM runs only with this true as well (long ephemeris, long search)
     s.parkingAltKm = 185;                     // parking orbit altitude above Earth, km (150 to 2000)
     s.engineAccelMs2 = 10.5;                  // engine acceleration, m/s^2, constant, no mass loss (1 to 100)
     s.lunarDirection = LunarDirection::BOTH;  // target orbit direction: BOTH, PROGRADE or RETROGRADE

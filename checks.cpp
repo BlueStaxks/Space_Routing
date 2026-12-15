@@ -382,3 +382,43 @@ int checkHorizons(const std::string& bodyFile, const std::string& horizonsFile, 
     report += buf;
     return moonErr <= 10.0 ? 0 : 1;
 }
+
+// ---------------------------------------------------------------------------
+// horizons-at: the saved ephemeris against JPL Horizons at a later date (fetch_horizons_at.py),
+// for a few bodies: positions, and the Moon relative to Earth.
+// ---------------------------------------------------------------------------
+int checkHorizonsAt(const Ephemeris& eph, const std::string& bodyFile, const std::string& horizonsFile, std::string& report) {
+    char buf[512];
+    BodySet b;
+    if (!loadBodyFile(bodyFile, b)) { report = "horizons-at: cannot read the body file  FAIL\n"; return 1; }
+    std::ifstream in(horizonsFile);
+    if (!in) { report = "horizons-at: cannot read " + horizonsFile + "  FAIL\n"; return 1; }
+    double days = -1;
+    std::vector<int> ids; std::vector<std::string> names; std::vector<double3> ref;
+    for (std::string line; std::getline(in, line); ) {
+        if (line.empty()) continue;
+        if (line[0] == '#') { size_t p = line.find("epoch + "); if (p != std::string::npos) days = atof(line.c_str() + p + 8); continue; }
+        std::istringstream ss(line); int i; std::string nm; double p[3], v[3];
+        if (!(ss >> i >> nm >> p[0] >> p[1] >> p[2] >> v[0] >> v[1] >> v[2]) || i < 0 || i >= NUM_BODIES) continue;
+        ids.push_back(i); names.push_back(nm); ref.push_back(make_double3(p[0], p[1], p[2]));
+    }
+    double T = days * 86400.0;
+    if (days < 0 || T > (eph.numFrames - 1) * eph.dt + 1e-6) { report = "horizons-at: date outside the ephemeris  FAIL\n"; return 1; }
+    FullEphem E = eph.hostFull();
+    report = fmt("ephemeris vs JPL Horizons at T0 + %.3f days (%s)\n  body       position error\n", days, horizonsFile.c_str());
+    double3 pos[NUM_BODIES];
+    for (size_t k = 0; k < ids.size(); k++) {
+        double3 p, v; fullSample(E, ids[k], T, p, v);
+        pos[ids[k]] = p + T * b.removedVel;
+        snprintf(buf, sizeof(buf), "  %-9s  %12.1f km\n", names[k].c_str(), norm(pos[ids[k]] - ref[k]) * 1000.0);
+        report += buf;
+    }
+    int iE = -1, iM = -1;
+    for (size_t k = 0; k < ids.size(); k++) { if (ids[k] == 3) iE = (int)k; if (ids[k] == 9) iM = (int)k; }
+    if (iE >= 0 && iM >= 0) {
+        double e = norm((pos[9] - pos[3]) - (ref[iM] - ref[iE])) * 1000.0;
+        snprintf(buf, sizeof(buf), "  Moon relative to Earth: %.1f km of %.0f km\n", e, norm(ref[iM] - ref[iE]) * 1000.0);
+        report += buf;
+    }
+    return 0;
+}

@@ -611,3 +611,51 @@ and the JPL comparison over the full flight length.
 | Patched conic at a 5.4 km/s push | nearest at angle 266°, tilt +12°: 179 Mm from Mars at day 138; asymptote 5.68° out of Earth's orbital plane; the arrival moves 474 Mm per degree of tilt, and the asymptote turns 0.48° per degree |
 | Moon Christmas SIM | 52.772 h, PASS, 16.7 s; `--check all` (Moon) all PASS |
 | Mars arrival, Lambert, matcher | PASS, unchanged |
+
+## First Mars run (2026-12-15)
+
+Christmas departure, 2026-12-25 18:00 KST: 185 km parking orbit to a 300 km Mars orbit, push up
+to 5.5 km/s, brake up to 5.25 km/s, engine 10.5 m/s².
+
+**Data.** The ephemeris covers 202 days at 60 s frames and took 136 s to build. Against JPL
+Horizons:
+
+| Date | Earth | Mars | Moon relative to Earth |
+| --- | --- | --- | --- |
+| day 7 | 0.003 km | 0.000 km | 0.20 km |
+| day 146 | 0.1 km | 0.1 km | 6.0 km |
+| day 202 | 0.2 km | 0.2 km | 8.2 km |
+
+The day-146 and day-202 figures come from `--check horizons-at`, with
+`tools/fetch_horizons_at.py`.
+
+**Search, 42 s:**
+
+| Stage | Result |
+| --- | --- |
+| forward swarm | 118,855 paths flown (987,346 pruned before launch), 2 levels, 2,557 inside the 577 Mm sphere, 7.2 s |
+| backward swarm | 534,281 paths, 4 levels, 12.4 s |
+| matcher | 172 pairs, 2 seeds; the other direction was added from the same forward paths |
+| refine | 4 of 4 converged, both directions |
+| instant route | 145.58 days, push 5339.6 m/s, brake 5250.0 m/s (brake limit binds) |
+| Lambert cross-check | push 5348.6 m/s, brake 5250.7 m/s |
+
+**Timed-burn route (retrograde, the shorter one):**
+- **Flight:** 146.147 days.
+- **Push:** 513.7 s, 5393.3 m/s, starting 247.7° around the parking orbit. The parking orbit is
+  tilted 13.30° to Earth's orbital plane. Departure direction: 5.50° out of Earth's orbital plane.
+- **Brake:** 499.8 s, 5248.3 m/s (brake limit binds). The arrival orbit is tilted 3.61° to
+  Mars's orbital plane.
+- **Verify:** 10 Mars orbits at 299.88 to 300.05 km, PASS. Prograde: 146.150 days, 299.95 to 300.10 km, PASS.
+
+**Fixes made during the run:**
+1. **Timed push.** It is now solved by continuation in the engine acceleration (64 × acc down to
+   acc, 1.5× steps). Seeded from the 2-body burn arc alone, the solve missed Mars's sphere.
+2. **Push with timed burns.** The push now rises until a limit binds. With the instant push's
+   delta-v, the 57 m/s gravity loss made the flight 157.7 days.
+3. **Both directions.** If the matcher gives seeds for only one direction, the same forward paths
+   are also refined for the other.
+4. **Viewer.** The route always fits in the drawn-path slots. Before, fine-tune paths crowded it
+   out.
+5. **Report.** It names the target correctly (Mars orbit, periapsis).
+6. **Parking orbit before T0.** It is now drawn in the tilted plane.

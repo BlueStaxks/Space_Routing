@@ -192,11 +192,19 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         // Departure and arrival planes (targets beside the origin).
         Basis Bb = searchBasis(eph, cfg, f0), Ba = arrivalBasis(eph, cfg, f0);
         double knob = r.gradual ? r.grad.beta : r.beta;
-        double3 an = r.gradual ? r.grad.inst.arrN : r.inst[r.dir > 0 ? 0 : 1].arrN;
+        int dirR = r.gradual ? r.grad.dir : r.dir;
+        double3 an = r.gradual ? r.grad.inst.arrN : r.inst[dirR > 0 ? 0 : 1].arrN;
         text += fmt("planes: parking orbit tilted %+.4f deg to Earth's orbital plane (about the Sun-Earth line);\n"
                     "        arrival orbit %.4f deg to %s's orbital plane (%s)\n",
-                    knob * deg, acos(fmin(1.0, fabs(dot(an, Ba.n)))) * deg, targetName(cfg), r.dir > 0 ? "prograde" : "retrograde");
-        (void)Bb;
+                    knob * deg, acos(fmin(1.0, fabs(dot(an, Ba.n)))) * deg, targetName(cfg), dirR > 0 ? "prograde" : "retrograde");
+        // Departure direction: the ship's Earth-relative motion between days 2 and 4 (past the Earth's
+        // pull, close to the hyperbola's asymptote), against Earth's orbital plane.
+        int i2 = f0 + (int)lround(2 * 86400 / eph.dt), i4 = f0 + (int)lround(4 * 86400 / eph.dt);
+        if (i4 < (int)frames.size()) {
+            double3 d = (frames[i4] - eph.nav[i4].p[NB_EARTH]) - (frames[i2] - eph.nav[i2].p[NB_EARTH]);
+            text += fmt("        departure direction (Earth-relative, days 2 to 4) %.3f deg out of Earth's orbital plane\n",
+                        asin(fabs(dot(unit(d), Bb.n))) * deg);
+        }
     }
     // Files for the viewer.
     if (r.found) {
@@ -240,6 +248,11 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                 bool lastOfSeed = i + 1 == fine.size() || fine[i + 1].seed != fine[i].seed || fine[i].stage == 3;
                 if (lastOfSeed || (i * kMaxFine) / fine.size() != ((i + 1) * kMaxFine) / fine.size()) fineSel.push_back(fine[i]);
             }
+        if (fineSel.size() > kMaxFine) {   // many timed-burn steps count as last steps: thin evenly to the cap
+            std::vector<FineShot> t;
+            for (size_t i = 0; i < kMaxFine; i++) t.push_back(fineSel[i * fineSel.size() / kMaxFine]);
+            fineSel = t;
+        }
         writeSwarmFile(outDir + "route_swarm.bin", traceForward(eph, cfg, f0, fs), fs, traceBackward(eph, cfg, f0, bs), bs,
                        traceFineTune(eph, cfg, f0, fineSel, 1200));
         if (FILE* f = fopen((outDir + "route_info.txt").c_str(), "w")) {
@@ -259,6 +272,16 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
     setFineTuneRecorder(nullptr);
     text += fmt("fine-tune swarm: %zu accepted refine steps recorded\n", fine.size());
     text += fmt("total search time %.2f s\n", elapsed());
+    if (!targetOrbitsOrigin(eph, cfg, f0)) {
+        // The report's words were written for the Moon; name the target instead.
+        std::string T = targetName(cfg);
+        const std::pair<std::string, std::string> words[] = {
+            { "lunar orbits", T + " orbits" }, { "lunar orbit", T + " orbit" }, { "relative to the Moon", "relative to " + T },
+            { "above the Moon", "above " + T }, { "perilune", "periapsis" }, { "about the Moon", "about " + T } };
+        for (auto& w : words)
+            for (size_t p = text.find(w.first); p != std::string::npos; p = text.find(w.first, p + w.second.size()))
+                text.replace(p, w.first.size(), w.second);
+    }
     if (FILE* f = fopen((outDir + "route_summary.txt").c_str(), "w")) { fputs(text.c_str(), f); fclose(f); }
     printf("%s", text.c_str());
     progress(r.found ? "done" : "no route");

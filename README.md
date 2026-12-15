@@ -91,11 +91,11 @@ Open the solution and edit the SETTINGS block at the top of `main.cpp`. Then pre
 Ctrl+F5. No command line is needed.
 
 ```cpp
-s.mode = RunMode::SIM;                    // SIM: download, build, search, verify, save, then show.
+s.mode = RunMode::VIEW;                   // SIM: download, build, search, verify, save, then show.
                                           // VIEW: show the saved result for these settings (no search).
 s.pushStartKst = "2026-12-25 18:00:00";   // push ignition, Korea time (UTC+9)
-s.target = Target::MOON;                  // MOON or MARS
-s.runMars = false;                        // a MARS SIM also needs this true (long ephemeris, long search)
+s.target = Target::MARS;                  // MOON or MARS
+s.runMars = true;                         // a MARS SIM also needs this true (long ephemeris, long search)
 s.parkingAltKm = 185;                     // parking orbit altitude above Earth, km (150 to 2000)
 s.engineAccelMs2 = 10.5;                  // engine acceleration, m/s^2 (1 to 100)
 s.lunarDirection = LunarDirection::BOTH;  // target orbit direction: BOTH, PROGRADE or RETROGRADE
@@ -132,6 +132,18 @@ Results are saved in two places:
   overwrite each other.
 
 Bad values are listed, one line each, before anything runs.
+
+**As shipped, the block is set to MARS and VIEW.** Ctrl+F5 opens the saved Christmas Mars
+route at once instead of searching again. That route came from the first Mars SIM on
+2026-12-15:
+
+- 202-day ephemeris at 60 s frames, built in about 2.3 min;
+- search in about 42 s;
+- flight 146.147 days.
+
+To run a fresh Mars search, set `s.mode = RunMode::SIM`. For the Moon, set
+`s.target = Target::MOON`; with VIEW it opens the saved Moon route, with SIM it searches
+again in about 9 s.
 
 Command-line runs still work, and their options override the block:
 `--run-settings --mode sim|view --push-kst "..." --parking-alt-km KM --lunar-alt-km KM`.

@@ -170,6 +170,11 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
             }
             r.kind.push_back(3); r.t.push_back(bt); r.pos.push_back(bq);
         }
+    // The route and burns always fit: if the saved swarm paths leave no room for them in the
+    // SWARM_SIZE slots, drop fine-tune paths first, then search paths.
+    for (int drop : { 4, 6, 5, 1, 0 })
+        for (int i = (int)r.kind.size() - 1; i >= 0 && (int)r.kind.size() > SWARM_SIZE; i--)
+            if (r.kind[i] == drop) { r.kind.erase(r.kind.begin() + i); r.t.erase(r.t.begin() + i); r.pos.erase(r.pos.begin() + i); }
     r.loaded = true;
     r.vboFocus = -1;
     printf("Route loaded: start frame %d, flight %.2f h, push %.1f m/s, brake %.1f m/s%s%s\n",

@@ -265,13 +265,21 @@ RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, 
     RouteResult best;
     best.f0 = f0; best.T0 = f0 * eph.dt;
     std::vector<Seed> distinct;
-    for (const Seed& s : seeds) {
+    // Both arrival directions: if the matcher gave seeds for one direction only, the same forward paths
+    // are also tried for the other (the two sides of the target; the refine picks the side itself).
+    std::vector<Seed> all = seeds;
+    for (int d = -1; d <= 1; d += 2) {
+        bool have = false;
+        for (const Seed& s : seeds) if (s.bwd.dir == d) have = true;
+        if (!have) for (const Seed& s : seeds) { Seed m = s; m.bwd.dir = d; all.push_back(m); }
+    }
+    for (const Seed& s : all) {
         bool dup = false;
         for (const Seed& d : distinct)
             if (d.bwd.dir == s.bwd.dir && fabs(remainder(d.fwd.k0 - s.fwd.k0, 2 * kPi)) < 0.2 * kPi / 180 &&
                 fabs(d.fwd.k1 - s.fwd.k1) < 1e-6 && fabs(d.fwd.k3 - s.fwd.k3) < 0.2 * kPi / 180) dup = true;
         if (!dup) distinct.push_back(s);
-        if ((int)distinct.size() >= cfg.refineMaxSeeds) break;
+        if ((int)distinct.size() >= cfg.refineMaxSeeds + (all.size() > seeds.size() ? (int)(all.size() - seeds.size()) : 0)) break;
     }
     for (const Seed& sd : distinct) {
         tFineSeed = best.seedsTried;
@@ -454,8 +462,30 @@ std::vector<GradualRoute> solveGradualRoutes(const Ephemeris& eph, const Mission
         // Stage A: timed push, instant brake at perilune: hit the perilune radius in the plane.
         Shot shot;
         bool ok = solveFixedDv(eph, cfg, f0, I.dir, I.dv1, th, be, shot, g.itersA, acc);
+        int contSteps = 0;
+        if (!ok) {
+            // Continuation in the engine acceleration: start near an instant push (64 x acc) from the
+            // instant solution and lower the acceleration in steps of 1.5x, each solve seeded by the last.
+            // Needed where the arrival is very sensitive to the push (Mars: 1 deg of push angle moves the
+            // arrival by about 4 Gm), so a seed from the 2-body burn arc misses the target sphere.
+            th = I.theta; be = I.beta;
+            double prevArc = 0;
+            g.itersA = 0;
+            for (double a = 64 * acc; ; a /= 1.5) {
+                if (a < acc * 1.0001) a = acc;
+                double tau = I.dv1 / a;
+                double arcA = (vc * tau + 0.5 * I.dv1 * tau) / cfg.parkingRadius;
+                th -= 0.5 * (arcA - prevArc);
+                prevArc = arcA;
+                int it = 0;
+                ok = solveFixedDv(eph, cfg, f0, I.dir, I.dv1, th, be, shot, it, a);
+                g.itersA += it; contSteps++;
+                if (!ok || a == acc) break;
+            }
+        }
         log += fmt("timed burns, %s: stage A (timed push, %.1f s) %s after %d Newton steps",
                    I.dir > 0 ? "prograde" : "retrograde", g.tau1, ok ? "converged" : "no convergence", g.itersA);
+        if (contSteps) log += fmt(" (%d continuation steps in the engine acceleration)", contSteps);
         if (!ok) { log += "\n"; continue; }
         double brakeA = brakeFor(eph, cfg, f0, shot, I.dir);
         log += fmt(", perilune at T0 + %.3f h, instant brake there %.2f m/s\n", (shot.tPeri - T0) / 3600, brakeA * 1e6);
@@ -465,14 +495,45 @@ std::vector<GradualRoute> solveGradualRoutes(const Ephemeris& eph, const Mission
         GradualCut cut;
         ok = solveGradualBrake(eph, cfg, f0, acc, I.dv1, I.dir, x, g.tc, cut, g.itersB, I.arrN);
         log += fmt("  stage B (timed brake) %s after %d Newton steps", ok ? "converged" : "no convergence", g.itersB);
+        std::string raisedLog;
         if (!ok) { log += "\n"; continue; }
+        // Push continuation with timed burns: the timed push loses energy to gravity, so with the instant
+        // push's delta-v the flight comes out slower (Mars: about 12 days). Raise the push in steps, each
+        // solve (stage A then B) seeded by the last, until the push limit or the timed brake limit binds.
+        // (Moon: the instant push already sits on its limit, so nothing changes.)
+        int raised = 0;
+        double dvT = I.dv1;
+        double3 an = I.arrN;
+        if (dvT < cfg.maxPushDv - 1e-12) {
+            double step = 20e-6;
+            while (dvT < cfg.maxPushDv - 1e-12 && step >= 0.25e-6) {
+                double dvN = std::min(cfg.maxPushDv, dvT + step);
+                double thN = x[0], beN = x[1]; Shot sN; int itA = 0, itB = 0;
+                bool okN = solveFixedDv(eph, cfg, f0, I.dir, dvN, thN, beN, sN, itA, acc);
+                double xN[4], bA = 0, tcN = 0; double3 anN = an; GradualCut cN;
+                if (okN) {
+                    bA = brakeFor(eph, cfg, f0, sN, I.dir);
+                    anN = arrivalNormal(eph, cfg, f0, sN, I.dir);
+                    xN[0] = thN; xN[1] = beN; xN[2] = sN.tPeri - 0.5 * bA / acc; xN[3] = bA / acc;
+                    tcN = floor((xN[2] - cfg.brakeLeadIn) / eph.dt) * eph.dt;
+                    okN = solveGradualBrake(eph, cfg, f0, acc, dvN, I.dir, xN, tcN, cN, itB, anN) && acc * xN[3] <= cfg.maxBrakeDv;
+                }
+                if (okN) {
+                    dvT = dvN; an = anN; cut = cN; g.tc = tcN; shot = sN; brakeA = bA; raised++;
+                    for (int j = 0; j < 4; j++) x[j] = xN[j];
+                } else step *= 0.5;
+            }
+            g.dv1 = dvT; g.tau1 = dvT / acc; g.inst.arrN = an;
+            if (raised) raisedLog = fmt("  push raised to %.2f m/s in %d steps with timed burns (%s limit binds)\n", dvT * 1e6, raised,
+                                   dvT >= cfg.maxPushDv - 1e-12 ? "push" : "brake");
+        }
         g.theta = x[0]; g.beta = x[1]; g.tBrake = x[2]; g.tau2 = x[3];
         g.brakeDv = acc * g.tau2;
         g.flightTime = g.tBrake + g.tau2 - T0;
         g.coastTime = g.tBrake - (T0 + g.tau1);
         g.pushArcDeg = cut.pushArc * 180 / kPi;
         for (int j = 0; j < 4; j++) g.res[j] = cut.res[j];
-        g.vzOut = dot(cut.rd, I.arrN);
+        g.vzOut = dot(cut.rd, g.inst.arrN);
         g.brakeAtPeri = brakeA;
         {   // Gravity loss of the push: energy (2-body, Earth) right after the burn vs an instant push.
             ShipForceNear fn{ eph.hostNav() };
@@ -486,7 +547,7 @@ std::vector<GradualRoute> solveGradualRoutes(const Ephemeris& eph, const Mission
             double eps = 0.5 * dot(v, v) - muE / norm(d);
             g.pushEquivDv = sqrt(2 * (eps + muE / cfg.parkingRadius)) - vc;
         }
-        log += fmt(": brake %.1f s = %.2f m/s, cutoff at T0 + %.3f h\n", g.tau2, g.brakeDv * 1e6, g.flightTime / 3600);
+        log += fmt(": brake %.1f s = %.2f m/s, cutoff at T0 + %.3f h\n", g.tau2, g.brakeDv * 1e6, g.flightTime / 3600) + raisedLog;
         if (g.brakeDv > cfg.maxBrakeDv) { log += "  brake over the limit, dropped\n"; continue; }
         g.found = true;
         out.push_back(g);
@@ -584,9 +645,11 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
     framePos->assign(eph.numFrames, make_double3(0, 0, 0));
     double muE = G_CONST * eph.mass[cfg.earthId];
     double w = sqrt(muE / pow(cfg.parkingRadius, 3));
+    Basis D; double tiltUnused;
+    departureFrame(B, r.gradual ? r.grad.beta : r.beta, D, tiltUnused);   // the (possibly tilted) parking orbit
     for (int i = 0; i <= r.f0 && i < eph.numFrames; i++) {
         double a = (r.gradual ? r.grad.theta : r.theta) + w * (i - r.f0) * eph.dt;
-        (*framePos)[i] = eph.nav[i].p[NB_EARTH] + cfg.parkingRadius * (cos(a) * B.U + sin(a) * B.V);
+        (*framePos)[i] = eph.nav[i].p[NB_EARTH] + cfg.parkingRadius * (cos(a) * D.U + sin(a) * D.V);
     }
     size_t k = 0;
     for (int i = r.f0 + 1; i < eph.numFrames; i++) {

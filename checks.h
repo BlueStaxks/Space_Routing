@@ -7,6 +7,7 @@ int checkKepler(const Ephemeris& eph, const MissionConfig& cfg, std::string& rep
 int checkRoundTrip(const Ephemeris& eph, const MissionConfig& cfg, std::string& report);
 int checkPlanes(const Ephemeris& eph, const MissionConfig& cfg, std::string& report);
 int checkLambert(std::string& report);
+int checkHorizonsAt(const Ephemeris& eph, const std::string& bodyFile, const std::string& horizonsFile, std::string& report);
 int checkTargetArrival(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report);
 int checkMatcher(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report);
 int checkForceSplit(const Ephemeris& eph, const MissionConfig& cfg, std::string& report);
