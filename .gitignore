@@ -1,0 +1,8 @@
+# Build output and IDE state
+x64/
+.vs/
+CudaRuntime1/
+*.user
+# Large data and run outputs (kept on disk, never deleted)
+*.bin
+out/

@@ -1,0 +1,2329 @@
+﻿#include <iostream>
+#include <cmath>
+#include <thread>
+#include <atomic>
+
+// This allows the Render thread to safely read the 
+// latest frame index updated by the Physics thread.
+std::atomic<int> sharedHistoryHead(0);
+std::atomic<bool> simulationRunning(true);
+
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+
+// OpenGL
+#include <GL/glew.h>
+#include <GLFW/glfw3.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
+
+// CUDA
+#include <cuda_runtime.h>
+#include <device_launch_parameters.h>
+#include <cuda_gl_interop.h>
+
+// --------------------------------------------------------
+// SIMULATION CONSTANTS: THE SOLAR SYSTEM
+// --------------------------------------------------------
+#define NUM_BODIES 29 // Sun + 8 Planets
+#define HISTORY_FRAMES 100000
+#define G_CONST 6.674e-5
+#define C_SPEED 299.792458
+#define TRAIL_LENGTH 2000
+// --- GLOBAL CONFIGURATION ---
+const int TOTAL_SIMS = 67108864;
+const int BATCH_SIZE = 4096 * 256;
+const int SWARM_SIZE = 128;
+const int SURVIVOR_CAP = TOTAL_SIMS; // Increase this to 500k or whatever you prefer
+std::atomic<long long> totalSteps(0); // Track total simulation progress
+
+// --------------------------------------------------------
+// CAMERA SYSTEM
+// --------------------------------------------------------
+float camDistance = 400000.0f; // Zoomed WAY out to see the inner solar system
+float camYaw = 0.0f;
+float camPitch = 0.5f;
+glm::vec3 camTarget = glm::vec3(0.0f, 0.0f, 0.0f);
+
+float lastX = 512, lastY = 384;
+bool firstMouse = true;
+
+void mouse_callback(GLFWwindow* window, double xpos, double ypos) {
+    if (firstMouse) { lastX = xpos; lastY = ypos; firstMouse = false; }
+    float xoffset = xpos - lastX;
+    float yoffset = lastY - ypos;
+    lastX = xpos; lastY = ypos;
+
+    float sensitivity = 0.005f;
+    camYaw -= xoffset * sensitivity;
+    camPitch += yoffset * sensitivity;
+
+    if (camPitch > 1.5f) camPitch = 1.5f;
+    if (camPitch < -1.5f) camPitch = -1.5f;
+}
+
+void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
+    // Dynamic zoom speed: fast when far, slow when near
+    float zoomSpeed = camDistance * 0.1f;
+    camDistance -= yoffset * zoomSpeed;
+
+    if (camDistance < 10.0f) camDistance = 10.0f;
+    if (camDistance > 10000000.0f) camDistance = 10000000.0f;
+}
+
+// --------------------------------------------------------
+// PLANET SHADERS (With Planet ID and Visual Scaling)
+// --------------------------------------------------------
+const char* vertexShaderSource = R"(
+    #version 330 core
+    layout (location = 0) in vec4 aPos; 
+    out float vRadius; 
+    out float vPlanetID;
+    
+    uniform float overrideID; // NEW: Allows manual color overrides
+    
+    void main() {
+        gl_Position = vec4(aPos.xyz, 1.0);
+        vRadius = aPos.w;
+        // If override is >= 0, use it. Otherwise use the standard VertexID
+        vPlanetID = (overrideID >= 0.0) ? overrideID : float(gl_VertexID); 
+    }
+)";
+
+const char* geometryShaderSource = R"(
+    #version 330 core
+    layout (points) in;
+    layout (triangle_strip, max_vertices = 4) out;
+
+    in float vRadius[];
+    in float vPlanetID[];
+    
+    out vec2 UV; 
+    out float fragPlanetID; 
+
+    uniform mat4 view;
+    uniform mat4 projection;
+
+    void main() {
+        vec4 viewPos = view * gl_in[0].gl_Position;
+        fragPlanetID = vPlanetID[0];
+        
+        // TRUE SCALE: Use the actual radius passed from the physics engine
+        float r = vRadius[0]; 
+        
+        gl_Position = projection * (viewPos + vec4(-r, r, 0.0, 0.0));
+        UV = vec2(-1.0, 1.0);
+        EmitVertex();
+        
+        gl_Position = projection * (viewPos + vec4(-r, -r, 0.0, 0.0));
+        UV = vec2(-1.0, -1.0);
+        EmitVertex();
+        
+        gl_Position = projection * (viewPos + vec4(r, r, 0.0, 0.0));
+        UV = vec2(1.0, 1.0);
+        EmitVertex();
+        
+        gl_Position = projection * (viewPos + vec4(r, -r, 0.0, 0.0));
+        UV = vec2(1.0, -1.0);
+        EmitVertex();
+        
+        EndPrimitive();
+    }
+)";
+
+const char* fragmentShaderSource = R"(
+    #version 330 core
+    in vec2 UV; 
+    in float fragPlanetID;
+    out vec4 FragColor;
+    
+    void main() {
+        float r2 = dot(UV, UV);
+        if (r2 > 1.0) discard;
+        
+        float z = sqrt(max(1.0 - r2, 0.0));
+        vec3 normal = normalize(vec3(UV.x, UV.y, z));
+        vec3 lightDir = normalize(vec3(1.0, 1.0, 1.0)); 
+        
+        int id = int(fragPlanetID + 0.5);
+        vec3 baseColor;
+        
+        // NASA Planet Colors
+        if (id == 0) baseColor = vec3(1.0, 0.9, 0.2);      // Sun (Yellow)
+        else if (id == 1) baseColor = vec3(0.6, 0.6, 0.6); // Mercury (Gray)
+        else if (id == 2) baseColor = vec3(0.9, 0.8, 0.5); // Venus (Pale Yellow)
+        else if (id == 3) baseColor = vec3(0.2, 0.5, 1.0); // Earth (Blue)
+        else if (id == 4) baseColor = vec3(0.8, 0.3, 0.1); // Mars (Red)
+        else if (id == 5) baseColor = vec3(0.8, 0.6, 0.4); // Jupiter (Orange)
+        else if (id == 6) baseColor = vec3(0.9, 0.8, 0.6); // Saturn (Pale Gold)
+        else if (id == 7) baseColor = vec3(0.5, 0.8, 0.9); // Uranus (Light Blue)
+        else if (id == 8) baseColor = vec3(0.1, 0.2, 0.8); // Neptune (Dark Blue)
+        else if (id >= 9) baseColor = vec3(0.7, 0.7, 0.7); // Moon (Silver/Gray)
+        
+        float diffuse = max(dot(normal, lightDir), 0.0);
+        float ambient = 0.15;
+        
+        // Make the Sun glow instead of receiving shadows
+        if (id == 0) { diffuse = 1.0; ambient = 1.0; }
+        
+        FragColor = vec4(baseColor * (diffuse + ambient), 1.0);
+    }
+)";
+
+// --------------------------------------------------------
+// TRAIL SHADERS
+// --------------------------------------------------------
+const char* trailVertexShaderSource = R"(
+    #version 330 core
+    layout (location = 0) in vec4 aPos; // xyz = Relative Position, w = bodyId
+    
+    uniform mat4 view;
+    uniform mat4 projection;
+    uniform vec3 trailAnchorPos; // Current Absolute Position of Focus Planet
+    
+    out float bodyId;
+
+    void main() {
+        // Reconstruct world position: Current Anchor + Historical Relative Vector
+        vec3 worldPos = aPos.xyz + trailAnchorPos;
+        
+        gl_Position = projection * view * vec4(worldPos, 1.0);
+        gl_PointSize = 2.0; 
+        bodyId = aPos.w;
+    }
+)";
+
+const char* trailFragmentShaderSource = R"(
+    #version 330 core
+    in float bodyId;
+    out vec4 FragColor;
+    void main() {
+        int id = int(bodyId + 0.5);
+        vec3 color;
+        if (id == 0) color = vec3(1.0, 0.9, 0.2); 
+        else if (id == 1) color = vec3(0.6, 0.6, 0.6); 
+        else if (id == 2) color = vec3(0.9, 0.8, 0.5); 
+        else if (id == 3) color = vec3(0.2, 0.5, 1.0); 
+        else if (id == 4) color = vec3(0.8, 0.3, 0.1); 
+        else if (id == 5) color = vec3(0.8, 0.6, 0.4); 
+        else if (id == 6) color = vec3(0.9, 0.8, 0.6); 
+        else if (id == 7) color = vec3(0.5, 0.8, 0.9); 
+        else if (id == 8) color = vec3(0.1, 0.2, 0.8);
+        else if (id == 9) color = vec3(0.7, 0.7, 0.7); 
+        
+        FragColor = vec4(color, 0.6); // 60% opacity for trails
+    }
+)";
+
+// --------------------------------------------------------
+// CUDA KERNELS - 1.5PN Predictor-Corrector Symplectic Integrator
+// --------------------------------------------------------
+
+__global__ void physicsKernel(double3* pos, double3* vel, double* mass, double3* spin, double3* history, int historyHead, int numBodies, double dt, int subSteps) {
+    int i = threadIdx.x;
+
+    // Safety check (assuming exactly 1 block of NUM_BODIES threads)
+    if (i >= NUM_BODIES) return;
+
+    // SoA Shared Memory Allocation
+    __shared__ double s_posX[NUM_BODIES]; __shared__ double s_posY[NUM_BODIES]; __shared__ double s_posZ[NUM_BODIES];
+    __shared__ double s_velX[NUM_BODIES]; __shared__ double s_velY[NUM_BODIES]; __shared__ double s_velZ[NUM_BODIES];
+    __shared__ double s_spinX[NUM_BODIES]; __shared__ double s_spinY[NUM_BODIES]; __shared__ double s_spinZ[NUM_BODIES];
+    __shared__ double s_mass[NUM_BODIES];
+
+    // Load global state into shared memory
+    s_posX[i] = pos[i].x; s_posY[i] = pos[i].y; s_posZ[i] = pos[i].z;
+    s_velX[i] = vel[i].x; s_velY[i] = vel[i].y; s_velZ[i] = vel[i].z;
+    s_spinX[i] = spin[i].x; s_spinY[i] = spin[i].y; s_spinZ[i] = spin[i].z;
+    s_mass[i] = mass[i];
+    __syncthreads();
+
+    double c2 = C_SPEED * C_SPEED;
+
+    for (int step = 0; step < subSteps; step++) {
+
+        // ==========================================
+        // STEP 1: Calculate Acceleration (a_n)
+        // ==========================================
+        double3 accel = make_double3(0.0, 0.0, 0.0);
+
+#pragma unroll
+        for (int j = 0; j < NUM_BODIES; j++) {
+            if (i == j) continue;
+
+            double dx = s_posX[j] - s_posX[i];
+            double dy = s_posY[j] - s_posY[i];
+            double dz = s_posZ[j] - s_posZ[i];
+
+            double distSqr = dx * dx + dy * dy + dz * dz + 1e-6;
+            // FIXED: Enforce double-precision inverse square root
+            double invDist = 1.0 / sqrt(distSqr);
+            double r = distSqr * invDist;
+
+            double3 dv = make_double3(s_velX[i] - s_velX[j], s_velY[i] - s_velY[j], s_velZ[i] - s_velZ[j]);
+
+            double v2 = dv.x * dv.x + dv.y * dv.y + dv.z * dv.z;
+            double dot_dx_dv = dx * dv.x + dy * dv.y + dz * dv.z;
+
+            double GM = G_CONST * s_mass[j];
+            double newtonian_scalar = GM / (distSqr * r);
+
+            // --- 1PN GR Correction ---
+            double term1 = (4.0 * GM / r) - v2;
+            double term2 = 4.0 * dot_dx_dv;
+            double a_PN_x = (term1 * dx + term2 * dv.x) / c2;
+            double a_PN_y = (term1 * dy + term2 * dv.y) / c2;
+            double a_PN_z = (term1 * dz + term2 * dv.z) / c2;
+
+            accel.x += newtonian_scalar * (dx + a_PN_x);
+            accel.y += newtonian_scalar * (dy + a_PN_y);
+            accel.z += newtonian_scalar * (dz + a_PN_z);
+
+            // --- 1.5PN Lense-Thirring (Frame-Dragging) ---
+            double Sx = s_spinX[j]; double Sy = s_spinY[j]; double Sz = s_spinZ[j];
+            if (Sx != 0.0 || Sy != 0.0 || Sz != 0.0) {
+                double dot_R_S = dx * Sx + dy * Sy + dz * Sz;
+
+                double3 v_cross_R = make_double3(dv.y * dz - dv.z * dy, dv.z * dx - dv.x * dz, dv.x * dy - dv.y * dx);
+                double3 v_cross_S = make_double3(dv.y * Sz - dv.z * Sy, dv.z * Sx - dv.x * Sz, dv.x * Sy - dv.y * Sx);
+
+                double LT_scalar = (2.0 * G_CONST) / (c2 * r * distSqr);
+                double term3 = 3.0 * dot_R_S / distSqr;
+
+                accel.x += LT_scalar * (term3 * v_cross_R.x + v_cross_S.x);
+                accel.y += LT_scalar * (term3 * v_cross_R.y + v_cross_S.y);
+                accel.z += LT_scalar * (term3 * v_cross_R.z + v_cross_S.z);
+            }
+        }
+
+        // ==========================================
+        // STEP 2 & 3: Position, Half-Velocity, & Predictor
+        // ==========================================
+        // Store half-velocity in fast local thread registers
+        double3 v_half = make_double3(
+            s_velX[i] + 0.5 * accel.x * dt,
+            s_velY[i] + 0.5 * accel.y * dt,
+            s_velZ[i] + 0.5 * accel.z * dt
+        );
+
+        // Update shared position to full step (r_n+1)
+        s_posX[i] += s_velX[i] * dt + 0.5 * accel.x * dt * dt;
+        s_posY[i] += s_velY[i] * dt + 0.5 * accel.y * dt * dt;
+        s_posZ[i] += s_velZ[i] * dt + 0.5 * accel.z * dt * dt;
+
+        // FIXED: Calculate predicted full-step velocity and overwrite shared memory
+        // so every thread 'j' has access to it for the Step 4 recalculation
+        s_velX[i] = v_half.x + 0.5 * accel.x * dt;
+        s_velY[i] = v_half.y + 0.5 * accel.y * dt;
+        s_velZ[i] = v_half.z + 0.5 * accel.z * dt;
+
+        // Synchronize so all threads can see the predicted velocities
+        __syncthreads();
+
+        // ==========================================
+        // STEP 4: Recalculate Acceleration (a_n+1)
+        // ==========================================
+        // NOTE: s_vel now contains the PREDICTED full-step velocities.
+        double3 accelNext = make_double3(0.0, 0.0, 0.0);
+
+#pragma unroll
+        for (int j = 0; j < NUM_BODIES; j++) {
+            if (i == j) continue;
+
+            double dx = s_posX[j] - s_posX[i];
+            double dy = s_posY[j] - s_posY[i];
+            double dz = s_posZ[j] - s_posZ[i];
+
+            double distSqr = dx * dx + dy * dy + dz * dz + 1e-6;
+            // FIXED: Enforce double-precision
+            double invDist = 1.0 / sqrt(distSqr);
+            double r = distSqr * invDist;
+
+            // dv now perfectly represents the relative PREDICTED full-step velocity
+            double3 dv = make_double3(s_velX[i] - s_velX[j], s_velY[i] - s_velY[j], s_velZ[i] - s_velZ[j]);
+
+            double v2 = dv.x * dv.x + dv.y * dv.y + dv.z * dv.z;
+            double dot_dx_dv = dx * dv.x + dy * dv.y + dz * dv.z;
+
+            double GM = G_CONST * s_mass[j];
+            double newtonian_scalar = GM / (distSqr * r);
+
+            // --- 1PN GR Correction ---
+            double term1 = (4.0 * GM / r) - v2;
+            double term2 = 4.0 * dot_dx_dv;
+            double a_PN_x = (term1 * dx + term2 * dv.x) / c2;
+            double a_PN_y = (term1 * dy + term2 * dv.y) / c2;
+            double a_PN_z = (term1 * dz + term2 * dv.z) / c2;
+
+            accelNext.x += newtonian_scalar * (dx + a_PN_x);
+            accelNext.y += newtonian_scalar * (dy + a_PN_y);
+            accelNext.z += newtonian_scalar * (dz + a_PN_z);
+
+            // --- 1.5PN Lense-Thirring ---
+            double Sx = s_spinX[j]; double Sy = s_spinY[j]; double Sz = s_spinZ[j];
+            if (Sx != 0.0 || Sy != 0.0 || Sz != 0.0) {
+                double dot_R_S = dx * Sx + dy * Sy + dz * Sz;
+
+                double3 v_cross_R = make_double3(dv.y * dz - dv.z * dy, dv.z * dx - dv.x * dz, dv.x * dy - dv.y * dx);
+                double3 v_cross_S = make_double3(dv.y * Sz - dv.z * Sy, dv.z * Sx - dv.x * Sz, dv.x * Sy - dv.y * Sx);
+
+                double LT_scalar = (2.0 * G_CONST) / (c2 * r * distSqr);
+                double term3 = 3.0 * dot_R_S / distSqr;
+
+                accelNext.x += LT_scalar * (term3 * v_cross_R.x + v_cross_S.x);
+                accelNext.y += LT_scalar * (term3 * v_cross_R.y + v_cross_S.y);
+                accelNext.z += LT_scalar * (term3 * v_cross_R.z + v_cross_S.z);
+            }
+        }
+
+        // ==========================================
+        // STEP 5: Complete Velocity Corrector
+        // ==========================================
+        // FIXED: Pull v_half from registers and apply the final corrected acceleration
+        s_velX[i] = v_half.x + 0.5 * accelNext.x * dt;
+        s_velY[i] = v_half.y + 0.5 * accelNext.y * dt;
+        s_velZ[i] = v_half.z + 0.5 * accelNext.z * dt;
+
+        int currentWriteIdx = (historyHead + step) % HISTORY_FRAMES;
+        history[i * HISTORY_FRAMES + currentWriteIdx] = make_double3(s_posX[i], s_posY[i], s_posZ[i]);
+
+        __syncthreads();
+    }
+
+    // Write final integrated state back to global memory
+    pos[i] = make_double3(s_posX[i], s_posY[i], s_posZ[i]);
+    vel[i] = make_double3(s_velX[i], s_velY[i], s_velZ[i]);
+}
+
+__global__ void observationKernel(float4* vbo, double3* history, double* radius, int currentFrame, int numBodies, double dt, double3 camPos) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= numBodies) return;
+
+    // Start with an initial guess: 0 delay
+    double lightTravelTime = 0.0;
+    double3 observedPos;
+
+    // Iteratively refine the light travel time
+    // 3 iterations is the standard for high-precision space sims (e.g., Celestia/Elite)
+    for (int iter = 0; iter < 3; iter++) {
+        int framesBack = (int)(lightTravelTime / dt);
+        if (framesBack >= HISTORY_FRAMES) framesBack = HISTORY_FRAMES - 1;
+
+        int targetFrame = currentFrame - framesBack;
+        if (targetFrame < 0) targetFrame += HISTORY_FRAMES;
+
+        // Get the position of the planet at that specific past frame
+        observedPos = history[i * HISTORY_FRAMES + targetFrame];
+
+        // Calculate the distance from that PAST position to the CURRENT camera
+        double dx = observedPos.x - camPos.x;
+        double dy = observedPos.y - camPos.y;
+        double dz = observedPos.z - camPos.z;
+        double distToCam = sqrt(dx * dx + dy * dy + dz * dz);
+
+        // Update the travel time for the next iteration
+        lightTravelTime = distToCam / C_SPEED;
+    }
+
+    // Final observed position sent to OpenGL
+    vbo[i] = make_float4((float)observedPos.x, (float)observedPos.y, (float)observedPos.z, (float)radius[i]);
+}
+
+__global__ void updateSwarmVboKernel(float4* swarmVbo, double3* swarmHistory, const double3* history, int totalFrames, int pointsPerPath, int trailFocusID) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= 128) return;
+
+    int vboOffset = tid * pointsPerPath;
+    int ptIdx = 0;
+
+    // --- NEW: COLOR ASSIGNMENT ---
+    // tid % 8 gives 0-7. We add 1 to get 1-8 (Mercury through Neptune colors).
+    // We avoid 0 (Sun) because its shader glows bright yellow and hides the other dots!
+    float colorID = (float)((tid % 8) + 1);
+
+    for (int f = 0; f < totalFrames; f += 100) {
+        double3 p = swarmHistory[tid * totalFrames + f];
+
+        double3 focusPos = make_double3(0.0, 0.0, 0.0);
+        if (trailFocusID >= 0 && trailFocusID < 29) {
+            focusPos = history[trailFocusID * HISTORY_FRAMES + f];
+        }
+
+        // Pass the colorID instead of the hardcoded 4.0f
+        swarmVbo[vboOffset + ptIdx] = make_float4((float)(p.x - focusPos.x), (float)(p.y - focusPos.y), (float)(p.z - focusPos.z), colorID);
+        ptIdx++;
+    }
+}
+
+__global__ void updateTrailKernel(float4* trailVbo, double3* history, int currentFrame, int trailHead, int numBodies, int maxTrailLength, int trailFocusID) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= numBodies) return;
+
+    // 1. Get the target planet's position at this frame
+    double3 myPos = history[i * HISTORY_FRAMES + currentFrame];
+
+    // 2. Get the Focus Planet's position at this EXACT SAME frame
+    double3 focusPos = make_double3(0.0, 0.0, 0.0);
+    if (trailFocusID >= 0 && trailFocusID < numBodies) {
+        focusPos = history[trailFocusID * HISTORY_FRAMES + currentFrame];
+    }
+
+    // 3. Calculate and store the RELATIVE position (Planet - FocusPlanet)
+    float relX = (float)(myPos.x - focusPos.x);
+    float relY = (float)(myPos.y - focusPos.y);
+    float relZ = (float)(myPos.z - focusPos.z);
+
+    trailVbo[i * maxTrailLength + trailHead] = make_float4(relX, relY, relZ, (float)i);
+}
+
+__global__ void updateShipTrailKernel(float4* shipTrailVbo, double3* shipHistory, double3* planetHistory, int currentFrame, int trailHead, int maxTrailLength, int trailFocusID) {
+    // 1. Get Ship Position
+    double3 myPos = shipHistory[currentFrame];
+
+    // 2. Get Focus Planet Position
+    double3 focusPos = make_double3(0.0, 0.0, 0.0);
+    if (trailFocusID >= 0) {
+        focusPos = planetHistory[trailFocusID * HISTORY_FRAMES + currentFrame];
+    }
+
+    // 3. Calculate Relative Position
+    float relX = (float)(myPos.x - focusPos.x);
+    float relY = (float)(myPos.y - focusPos.y);
+    float relZ = (float)(myPos.z - focusPos.z);
+
+    // 4. Store in trail buffer (Body ID 4.0f makes it Mars-Red so it stands out!)
+    shipTrailVbo[trailHead] = make_float4(relX, relY, relZ, 4.0f);
+}
+
+// --- PHASE 1: TRANS-LUNAR INJECTION (TLI) SEARCH ---
+__global__ void phase1TLI_Kernel(
+    const double3* history, const double* radius, int totalFrames, double dt,
+    double3 initialPos, double3 initialVel, double engineAccel,
+    double3 planeU, double3 planeV,
+    double minPosAngle, double maxPosAngle, // <--- NEW: Search Bounds
+    double minVelAngle, double maxVelAngle, // <--- NEW: Search Bounds
+    int* survivorCount, double* survivorPitch, double* survivorYaw,
+    double3* swarmHistory, int batchOffset
+) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    int globalTid = batchOffset + tid;
+    if (globalTid >= TOTAL_SIMS) return;
+
+    int p_idx = globalTid % 8192;
+    int y_idx = globalTid / 8192;
+
+    // Pitch becomes Position on the Ring. Yaw becomes velocity direction in the plane.
+    double posAngle = minPosAngle + (maxPosAngle - minPosAngle) * ((double)p_idx / 8191.0);
+    double velAngle = minVelAngle + (maxVelAngle - minVelAngle) * ((double)y_idx / 8191.0);
+    double R_parking = 6.556;
+    double3 relPos = make_double3(
+        R_parking * (cos(posAngle) * planeU.x + sin(posAngle) * planeV.x),
+        R_parking * (cos(posAngle) * planeU.y + sin(posAngle) * planeV.y),
+        R_parking * (cos(posAngle) * planeU.z + sin(posAngle) * planeV.z)
+    );
+    double3 pos = make_double3(initialPos.x + relPos.x, initialPos.y + relPos.y, initialPos.z + relPos.z);
+
+    double3 burnDir = make_double3(
+        cos(velAngle) * planeU.x + sin(velAngle) * planeV.x,
+        cos(velAngle) * planeU.y + sin(velAngle) * planeV.y,
+        cos(velAngle) * planeU.z + sin(velAngle) * planeV.z
+    );
+
+    double3 vel = initialVel;
+    vel.x += burnDir.x * 0.007797;
+    vel.y += burnDir.y * 0.007797;
+    vel.z += burnDir.z * 0.007797;
+
+    double min_dM = 1e9;
+    bool crashed = false;
+
+    int swarmIndex = -1;
+    int baseStep = BATCH_SIZE / SWARM_SIZE;
+    int p_offset = (tid / baseStep) * 64;
+
+    if (tid % baseStep == p_offset && (tid / baseStep) < SWARM_SIZE) {
+        swarmIndex = tid / baseStep;
+    }
+
+    for (int frame = 0; frame < totalFrames; frame++) {
+        double3 earthPos = history[3 * HISTORY_FRAMES + frame];
+        double3 moonPos = history[9 * HISTORY_FRAMES + frame];
+
+        double dxE = earthPos.x - pos.x; double dyE = earthPos.y - pos.y; double dzE = earthPos.z - pos.z;
+        double dxM = moonPos.x - pos.x;  double dyM = moonPos.y - pos.y;  double dzM = moonPos.z - pos.z;
+        double dM = sqrt(dxM * dxM + dyM * dyM + dzM * dzM);
+
+        if (dM < min_dM) min_dM = dM;
+
+        if (swarmIndex >= 0 && swarmIndex < SWARM_SIZE) {
+            swarmHistory[swarmIndex * totalFrames + frame] = pos;
+        }
+
+        if (sqrt(dxE * dxE + dyE * dyE + dzE * dzE) < 6.371) {
+            crashed = true;
+            if (swarmIndex >= 0) {
+                for (int pad = frame; pad < totalFrames; pad++) swarmHistory[swarmIndex * totalFrames + pad] = make_double3(nan(""), nan(""), nan(""));
+            }
+            break;
+        }
+
+        double elapsedSeconds = frame * dt;
+        double3 currentThrust = make_double3(0.0, 0.0, 0.0);
+
+        if (elapsedSeconds <= 300.0) {
+            currentThrust = make_double3(burnDir.x * engineAccel, burnDir.y * engineAccel, burnDir.z * engineAccel);
+        }
+
+        double rE_inv = rsqrt(dxE * dxE + dyE * dyE + dzE * dzE + 1e-6);
+        double fE = (G_CONST * 5.972167) * (rE_inv * rE_inv * rE_inv);
+        double rM_inv = rsqrt(dxM * dxM + dyM * dyM + dzM * dzM + 1e-6);
+        double fM = (G_CONST * 0.07346) * (rM_inv * rM_inv * rM_inv);
+
+        vel.x += (fE * dxE + fM * dxM + currentThrust.x) * dt;
+        vel.y += (fE * dyE + fM * dyM + currentThrust.y) * dt;
+        vel.z += (fE * dzE + fM * dzM + currentThrust.z) * dt;
+        pos.x += vel.x * dt; pos.y += vel.y * dt; pos.z += vel.z * dt;
+
+        bool pruned = false;
+        if (frame == 31) {
+            double v2 = vel.x * vel.x + vel.y * vel.y + vel.z * vel.z;
+            double rE = sqrt(dxE * dxE + dyE * dyE + dzE * dzE);
+            double mu_E = G_CONST * 5.972167;
+            double specific_energy = (v2 / 2.0) - (mu_E / rE);
+
+            if (specific_energy < 0.0) {
+                double apogee_estimate = (-mu_E / specific_energy) - rE;
+                if (apogee_estimate < 300.0) pruned = true;
+            }
+        }
+        else if (frame > 31 && dM > 66.0) {
+            double rE = sqrt(dxE * dxE + dyE * dyE + dzE * dzE);
+            double r_dot_v = (-dxE * vel.x) + (-dyE * vel.y) + (-dzE * vel.z);
+            if (r_dot_v < 0.0 && rE > 50.0) pruned = true;
+        }
+
+        if (pruned) {
+            crashed = true;
+            if (swarmIndex >= 0) {
+                for (int pad = frame + 1; pad < totalFrames; pad++) {
+                    swarmHistory[swarmIndex * totalFrames + pad] = make_double3(nan(""), nan(""), nan(""));
+                }
+            }
+            break;
+        }
+    }
+
+    if (!crashed && min_dM < 66.0) {
+        int idx = atomicAdd(survivorCount, 1);
+        if (idx < SURVIVOR_CAP) {
+            survivorPitch[idx] = posAngle; // Store mapped parameter!
+            survivorYaw[idx] = velAngle;
+        }
+    }
+}
+
+// --- PHASE 2: LUNAR ORBIT INSERTION (LOI) DYNAMIC BUBBLES ---
+__global__ void phase2LOI_Kernel(
+    const double3* history, int totalFrames, double dt,
+    double3 initialPos, double3 initialVel, double engineAccel,
+    int numSurvivors, int threadsPerSurvivor,
+    const double* survivorPitch, const double* survivorYaw,
+    double* bestMissDist, double* bestPitch, double* bestYaw,
+    int* bestBurnFrame, double* bestBurnDirPitch, double* bestBurnDirYaw,
+    int batchOffset // <--- NEW PARAMETER
+) {
+    // Add the offset to the global ID
+    int globalTid = batchOffset + blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (globalTid >= numSurvivors * threadsPerSurvivor) return;
+
+    // Map the global thread ID back to a specific survivor and a local task
+    int survivorIdx = globalTid / threadsPerSurvivor;
+    int localTid = globalTid % threadsPerSurvivor;
+
+    // --- DYNAMIC BUBBLE CONSTRUCTION ---
+    // We lock the bubble to a high-density 512-direction sphere
+    int NUM_DIRS = 512;
+    int dirIdx = localTid % NUM_DIRS;
+    int shellIdx = localTid / NUM_DIRS;
+    int totalShells = threadsPerSurvivor / NUM_DIRS;
+
+    // Failsafe just in case you somehow get hundreds of thousands of survivors
+    if (totalShells == 0) { totalShells = 1; NUM_DIRS = threadsPerSurvivor; }
+
+    // Denser spherical distribution mapping (16 vertical slices, 32 horizontal)
+    int numPitch = 16;
+    int numYaw = NUM_DIRS / numPitch;
+    double bPitch = -1.5708 + 3.14159 * ((dirIdx % numPitch) / (double)max(1, numPitch - 1));
+    double bYaw = 6.28318 * ((dirIdx / numPitch) / (double)max(1, numYaw));
+    double3 burnDir = make_double3(cos(bPitch) * sin(bYaw), sin(bPitch), cos(bPitch) * cos(bYaw));
+
+    // Phase 1 Flight Data
+    double basePitch = survivorPitch[survivorIdx];
+    double baseYaw = survivorYaw[survivorIdx];
+    double3 thrustDir = make_double3(cos(basePitch) * sin(baseYaw), sin(basePitch), cos(basePitch) * cos(baseYaw));
+
+    double3 pos = initialPos;
+    double3 vel = initialVel;
+    bool crashed = false;
+
+    double TARGET_RADIUS = 1.837;
+    double TARGET_SPEED = sqrt((G_CONST * 0.07346) / TARGET_RADIUS);
+
+    double finalFitness = 1e9;
+    int localBurnStartFrame = -1;
+
+    // --- HIGH-RESOLUTION ALTITUDE TRIGGERS ---
+    // Because we have dozens/hundreds of shells now, we can check a huge sweep of altitudes.
+    // Start deploying bubbles at 10.0 Mm out, down to 1.8 Mm (grazing the surface)
+    double triggerDistance = 10.0 - (shellIdx * (8.2 / max(1, totalShells - 1)));
+
+    int pushBudget = 50;
+    double randomPushPower = engineAccel;//0.00005;
+    int postBurnCounter = -1;
+
+    for (int frame = 0; frame < totalFrames; frame++) {
+        double3 earthPos = history[3 * HISTORY_FRAMES + frame];
+        double3 moonPos = history[9 * HISTORY_FRAMES + frame];
+
+        double3 moonPrevPos = (frame > 0) ? history[9 * HISTORY_FRAMES + frame - 1] : moonPos;
+        double3 moonVel = make_double3((moonPos.x - moonPrevPos.x) / dt, (moonPos.y - moonPrevPos.y) / dt, (moonPos.z - moonPrevPos.z) / dt);
+
+        double dxE = earthPos.x - pos.x; double dyE = earthPos.y - pos.y; double dzE = earthPos.z - pos.z;
+        double dxM = moonPos.x - pos.x;  double dyM = moonPos.y - pos.y;  double dzM = moonPos.z - pos.z;
+        double dM = sqrt(dxM * dxM + dyM * dyM + dzM * dzM);
+
+        if (dM < 1.737) { crashed = true; break; }
+
+        double3 currentThrust = make_double3(0.0, 0.0, 0.0);
+
+        if (frame * dt <= 300.0) {
+            currentThrust = make_double3(thrustDir.x * engineAccel, thrustDir.y * engineAccel, thrustDir.z * engineAccel);
+        }
+
+        // 1. Handling the Burn (WITH DYNAMIC ENGINE CUTOFF)
+        if (dM <= triggerDistance && pushBudget > 0) {
+            currentThrust = make_double3(burnDir.x * randomPushPower, burnDir.y * randomPushPower, burnDir.z * randomPushPower);
+            pushBudget--;
+            if (localBurnStartFrame == -1) localBurnStartFrame = frame;
+
+            // --- ONBOARD GUIDANCE COMPUTER ---
+            // Calculate instantaneous orbit parameters while burning
+            double3 v_rel = make_double3(vel.x - moonVel.x, vel.y - moonVel.y, vel.z - moonVel.z);
+            double v_rel_mag = sqrt(v_rel.x * v_rel.x + v_rel.y * v_rel.y + v_rel.z * v_rel.z);
+            double p_dot_v = (dxM * v_rel.x + dyM * v_rel.y + dzM * v_rel.z);
+
+            double radiusError = abs(dM - TARGET_RADIUS);
+            double speedError = abs(v_rel_mag - TARGET_SPEED);
+            double orthoError = abs(p_dot_v) / (dM * v_rel_mag);
+
+            // Calculate instantaneous fitness
+            double currentFitness = (radiusError * 1000.0) + (speedError * 20000.0) + (orthoError * 5000.0);
+
+            // If we hit the "Goldilocks" zone early, CUT THE ENGINES!
+            // A score under 150 means we are extremely close to a perfect circular orbit.
+            if (currentFitness < 150.0) {
+                pushBudget = 0; // Trigger MECO early
+            }
+
+            // If engines are cut (either early or we ran out of fuel), start the stability clock
+            if (pushBudget == 0) postBurnCounter = 0;
+        }
+
+        // 2. Stability Clock
+        if (postBurnCounter >= 0) postBurnCounter++;
+
+        // 3. THE JUDGE (Only triggers 500 frames AFTER the engine cutoff)
+        if (postBurnCounter == 500) {
+            double3 v_rel = make_double3(vel.x - moonVel.x, vel.y - moonVel.y, vel.z - moonVel.z);
+            double v_rel_mag = sqrt(v_rel.x * v_rel.x + v_rel.y * v_rel.y + v_rel.z * v_rel.z);
+            double p_dot_v = (dxM * v_rel.x + dyM * v_rel.y + dzM * v_rel.z);
+
+            double radiusError = abs(dM - TARGET_RADIUS);
+            double speedError = abs(v_rel_mag - TARGET_SPEED);
+            double orthoError = abs(p_dot_v) / (dM * v_rel_mag);
+
+            finalFitness = (radiusError * 1000.0) + (speedError * 20000.0) + (orthoError * 5000.0);
+            break;
+        }
+
+        double rE_inv = rsqrt(dxE * dxE + dyE * dyE + dzE * dzE + 1e-6);
+        double fE = (G_CONST * 5.972167) * (rE_inv * rE_inv * rE_inv);
+        double rM_inv = rsqrt(dxM * dxM + dyM * dyM + dzM * dzM + 1e-6);
+        double fM = (G_CONST * 0.07346) * (rM_inv * rM_inv * rM_inv);
+
+        vel.x += (fE * dxE + fM * dxM + currentThrust.x) * dt;
+        vel.y += (fE * dyE + fM * dyM + currentThrust.y) * dt;
+        vel.z += (fE * dzE + fM * dzM + currentThrust.z) * dt;
+        pos.x += vel.x * dt; pos.y += vel.y * dt; pos.z += vel.z * dt;
+    }
+
+    bestMissDist[globalTid] = crashed ? 1e9 : finalFitness;
+    bestPitch[globalTid] = basePitch;
+    bestYaw[globalTid] = baseYaw;
+    bestBurnFrame[globalTid] = localBurnStartFrame;
+    bestBurnDirPitch[globalTid] = bPitch;
+    bestBurnDirYaw[globalTid] = bYaw;
+}
+
+// --- PREVIEW: GENERATE SURVIVOR SWARM ---
+__global__ void generateSurvivorPreview_Kernel(
+    const double3* history, int totalFrames, double dt,
+    double3 initialPos, double3 initialVel, double engineAccel,
+    double3 planeU, double3 planeV, // <--- ADDED BASIS
+    int numSurvivors, const double* survivorPitch, const double* survivorYaw,
+    double3* swarmHistory
+) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= 128 || tid >= numSurvivors) return;
+
+    int s_idx = (numSurvivors / 128) * tid;
+    if (s_idx >= numSurvivors) s_idx = numSurvivors - 1;
+
+    double posAngle = survivorPitch[s_idx];
+    double velAngle = survivorYaw[s_idx];
+
+    double R_parking = 6.556;
+    double3 relPos = make_double3(
+        R_parking * (cos(posAngle) * planeU.x + sin(posAngle) * planeV.x),
+        R_parking * (cos(posAngle) * planeU.y + sin(posAngle) * planeV.y),
+        R_parking * (cos(posAngle) * planeU.z + sin(posAngle) * planeV.z)
+    );
+    double3 pos = make_double3(initialPos.x + relPos.x, initialPos.y + relPos.y, initialPos.z + relPos.z);
+
+    double3 burnDir = make_double3(
+        cos(velAngle) * planeU.x + sin(velAngle) * planeV.x,
+        cos(velAngle) * planeU.y + sin(velAngle) * planeV.y,
+        cos(velAngle) * planeU.z + sin(velAngle) * planeV.z
+    );
+
+    double3 vel = initialVel;
+    vel.x += burnDir.x * 0.007797;
+    vel.y += burnDir.y * 0.007797;
+    vel.z += burnDir.z * 0.007797;
+
+    bool crashed = false;
+
+    for (int frame = 0; frame < totalFrames; frame++) {
+        if (crashed) {
+            swarmHistory[tid * totalFrames + frame] = make_double3(nan(""), nan(""), nan(""));
+            continue;
+        }
+
+        swarmHistory[tid * totalFrames + frame] = pos;
+
+        double3 earthPos = history[3 * HISTORY_FRAMES + frame];
+        double3 moonPos = history[9 * HISTORY_FRAMES + frame];
+
+        double dxE = earthPos.x - pos.x; double dyE = earthPos.y - pos.y; double dzE = earthPos.z - pos.z;
+        double dxM = moonPos.x - pos.x;  double dyM = moonPos.y - pos.y;  double dzM = moonPos.z - pos.z;
+
+        if (sqrt(dxE * dxE + dyE * dyE + dzE * dzE) < 6.371) {
+            crashed = true; continue;
+        }
+
+        double3 currentThrust = make_double3(0.0, 0.0, 0.0);
+        if (frame * dt <= 300.0) {
+            currentThrust = make_double3(burnDir.x * engineAccel, burnDir.y * engineAccel, burnDir.z * engineAccel);
+        }
+
+        double rE_inv = rsqrt(dxE * dxE + dyE * dyE + dzE * dzE + 1e-6);
+        double fE = (G_CONST * 5.972167) * (rE_inv * rE_inv * rE_inv);
+        double rM_inv = rsqrt(dxM * dxM + dyM * dyM + dzM * dzM + 1e-6);
+        double fM = (G_CONST * 0.07346) * (rM_inv * rM_inv * rM_inv);
+
+        vel.x += (fE * dxE + fM * dxM + currentThrust.x) * dt;
+        vel.y += (fE * dyE + fM * dyM + currentThrust.y) * dt;
+        vel.z += (fE * dzE + fM * dzM + currentThrust.z) * dt;
+        pos.x += vel.x * dt; pos.y += vel.y * dt; pos.z += vel.z * dt;
+    }
+}
+
+// --- WINNING TRAJECTORY GENERATOR KERNEL ---
+__global__ void generateShipHistoryKernel(
+    const double3* history, double3* shipHistory, int totalFrames, double dt,
+    double3 initialPos, double3 initialVel, double engineAccel,
+    double3 planeU, double3 planeV, // <--- ADDED BASIS
+    double posAngle, double velAngle, int burnFrame, double burnDirPitch, double burnDirYaw
+) {
+    if (threadIdx.x != 0 || blockIdx.x != 0) return;
+
+    double R_parking = 6.556;
+    double3 relPos = make_double3(
+        R_parking * (cos(posAngle) * planeU.x + sin(posAngle) * planeV.x),
+        R_parking * (cos(posAngle) * planeU.y + sin(posAngle) * planeV.y),
+        R_parking * (cos(posAngle) * planeU.z + sin(posAngle) * planeV.z)
+    );
+    double3 pos = make_double3(initialPos.x + relPos.x, initialPos.y + relPos.y, initialPos.z + relPos.z);
+
+    double3 burnDir = make_double3(
+        cos(velAngle) * planeU.x + sin(velAngle) * planeV.x,
+        cos(velAngle) * planeU.y + sin(velAngle) * planeV.y,
+        cos(velAngle) * planeU.z + sin(velAngle) * planeV.z
+    );
+
+    double3 vel = initialVel;
+    vel.x += burnDir.x * 0.007797;
+    vel.y += burnDir.y * 0.007797;
+    vel.z += burnDir.z * 0.007797;
+
+    double3 bDir = make_double3(cos(burnDirPitch) * sin(burnDirYaw), sin(burnDirPitch), cos(burnDirPitch) * cos(burnDirYaw));
+    bool crashed = false;
+    int pushBudget = 50;
+    double randomPushPower = engineAccel;
+
+    for (int frame = 0; frame < totalFrames; frame++) {
+        if (!crashed) {
+            double3 earthPos = history[3 * HISTORY_FRAMES + frame];
+            double3 moonPos = history[9 * HISTORY_FRAMES + frame];
+            double dxE = earthPos.x - pos.x; double dyE = earthPos.y - pos.y; double dzE = earthPos.z - pos.z;
+            double dxM = moonPos.x - pos.x;  double dyM = moonPos.y - pos.y;  double dzM = moonPos.z - pos.z;
+            double dM = sqrt(dxM * dxM + dyM * dyM + dzM * dzM);
+
+            double3 currentThrust = make_double3(0.0, 0.0, 0.0);
+
+            if (frame * dt <= 300.0) {
+                currentThrust = make_double3(burnDir.x * engineAccel, burnDir.y * engineAccel, burnDir.z * engineAccel);
+            }
+            else if (burnFrame != -1 && frame >= burnFrame && pushBudget > 0) {
+                currentThrust = make_double3(bDir.x * randomPushPower, bDir.y * randomPushPower, bDir.z * randomPushPower);
+                pushBudget--;
+            }
+
+            double rE_inv = rsqrt(dxE * dxE + dyE * dyE + dzE * dzE + 1e-6);
+            double fE = (G_CONST * 5.972167) * (rE_inv * rE_inv * rE_inv);
+            double rM_inv = rsqrt(dxM * dxM + dyM * dyM + dzM * dzM + 1e-6);
+            double fM = (G_CONST * 0.07346) * (rM_inv * rM_inv * rM_inv);
+
+            vel.x += (fE * dxE + fM * dxM + currentThrust.x) * dt;
+            vel.y += (fE * dyE + fM * dyM + currentThrust.y) * dt;
+            vel.z += (fE * dzE + fM * dzM + currentThrust.z) * dt;
+            pos.x += vel.x * dt; pos.y += vel.y * dt; pos.z += vel.z * dt;
+
+            if (dM < 1.737) crashed = true;
+        }
+        shipHistory[frame] = pos;
+    }
+}
+
+void physicsWorker(double3* d_pos, double3* d_vel, double* d_mass, double3* d_spin, double3* d_history,
+    int numBodies, double dt, int stepsPerFrame) {
+
+    int localHistoryHead = 0;
+    while (simulationRunning) {
+        // Launch the kernel, now passing d_spin for General Relativity
+        physicsKernel << <1, numBodies >> > (d_pos, d_vel, d_mass, d_spin, d_history,
+            localHistoryHead, numBodies, dt, stepsPerFrame);
+
+        localHistoryHead = (localHistoryHead + stepsPerFrame) % HISTORY_FRAMES;
+        sharedHistoryHead.store(localHistoryHead);
+
+        // Track time progress
+        totalSteps.fetch_add(stepsPerFrame);
+
+        cudaDeviceSynchronize();
+    }
+}
+
+#include <iomanip>
+#include <sstream>
+#include <fstream>
+
+inline bool fileExists(const std::string& name) {
+    std::ifstream f(name.c_str());
+    return f.good();
+}
+
+void exportEphemeris(double3* d_history, int numBodies, int totalFrames, const char* filename) {
+    std::cout << "Downloading 1 Week of Ephemeris Data from GPU..." << std::endl;
+
+    // 1. Allocate CPU memory
+    size_t bytes = numBodies * HISTORY_FRAMES * sizeof(double3);
+    double3* h_history = new double3[numBodies * HISTORY_FRAMES];
+
+    // 2. Copy from GPU
+    cudaMemcpy(h_history, d_history, bytes, cudaMemcpyDeviceToHost);
+
+    // 3. Unroll the circular buffer into a linear timeline (from frame 0 to totalFrames)
+    // We assume the simulation started at totalSteps = 0 and ran linearly.
+    size_t exportBytes = numBodies * totalFrames * sizeof(double3);
+    double3* linearHistory = new double3[numBodies * totalFrames];
+
+    for (int b = 0; b < numBodies; b++) {
+        for (int f = 0; f < totalFrames; f++) {
+            // If your simulation just started, the historyHead logic means 
+            // frame 'f' is actually at index 'f' in the buffer.
+            linearHistory[b * totalFrames + f] = h_history[b * HISTORY_FRAMES + f];
+        }
+    }
+
+    // 4. Write to Binary File
+    std::ofstream outFile(filename, std::ios::out | std::ios::binary);
+    if (outFile.is_open()) {
+        // Write a small header: NumBodies, TotalFrames
+        outFile.write(reinterpret_cast<char*>(&numBodies), sizeof(int));
+        outFile.write(reinterpret_cast<char*>(&totalFrames), sizeof(int));
+        // Write the data
+        outFile.write(reinterpret_cast<char*>(linearHistory), exportBytes);
+        outFile.close();
+        std::cout << "Ephemeris saved to " << filename << " (" << exportBytes / 1024 / 1024 << " MB)\n";
+    }
+
+    delete[] h_history;
+    delete[] linearHistory;
+}
+
+// NASA Ground Truth for Jan 1, 2026 (Now scaled to Kilometers to match your Sim)
+double3 nasa2026[9] = {
+    {0.009e3, 0.0001e3, -0.005e3},      // 0: Sun
+    {37.158e3, -1.724e3, 36.315e3},     // 1: Mercury
+    {-105.748e3, 5.624e3, 20.306e3},    // 2: Venus
+    {-27.140e3, -0.024e3, 145.051e3},   // 3: Earth
+    {-136.273e3, 7.228e3, 187.355e3},   // 4: Mars
+    {-168.140e3, 2.110e3, 757.251e3},   // 5: Jupiter
+    {1184.250e3, -41.250e3, -818.140e3},// 6: Saturn
+    {2715.310e3, -28.110e3, 1242.140e3},// 7: Uranus
+    {4441.250e3, -95.140e3, -542.310e3} // 8: Neptune
+};
+
+const char* planetNames[9] = { "Sun", "Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune" };
+bool errorChecked = false;
+const double SECONDS_TO_2026 = 820540800.0; // Seconds from Jan 1 2000 to Jan 1 2026
+
+struct NavState {
+    GLFWwindow* window;
+    bool isNavMode = true;
+    std::atomic<bool> searchComplete{ false };
+    std::atomic<int> currentSearchBatch{ 0 };
+    double playbackFrame = 0.0;
+    double playbackSpeed = 0.1;
+    int ephemerisFrames = 60480;
+
+    double dt = 10.0;
+    int stepsPerFrame = 50;
+    int lastRenderedBatch = 0;
+    std::thread physThread; // Moves the thread handle into the state
+    std::thread searchThread;
+    std::atomic<double> globalBestFitness{ 1e12 };
+    // -----------------
+
+    double3 initialPos, initialVel;
+    double3 planeU, planeV;
+    double engineAccel = 0.0000105;
+    int bestId = -1;
+    double bestPitch = 0, bestYaw = 0;
+    int bestFlipFrame = 0;
+    int bestBurnFrame = -1;
+    double bestBurnDirPitch = 0;
+    double bestBurnDirYaw = 0;
+
+    int focusCameraID = 3;
+    int trailFocusID = 3;
+    bool hasExported = false;
+    int trailCounter = 0;
+    int trailHead = 0;
+
+    int validTrailPoints = 0;
+    // NEW: Flags for Saving/Loading
+    bool hasSavedShip = false;
+    bool hasLoadedShip = false;
+    bool playbackSavedMode = false;
+
+    // --- NEW: Phase Toggles and State ---
+    bool isSearchingPhase1 = false;
+    bool isSearchingPhase2 = false;
+    bool phase1Complete = false;
+    bool phase2Complete = false;
+    std::thread phase2Thread; // Need a second thread handle
+
+    int survivorCount = 0; // <--- NEW: Tracks how many paths survived Phase 1
+};
+
+struct GPUResources {
+    // Planets & Physics
+    double3* d_history = nullptr, * d_pos = nullptr, * d_vel = nullptr, * d_spin = nullptr;
+    double* d_mass = nullptr, * d_radius = nullptr;
+
+    // Search Results
+    double* d_bestMissDist = nullptr, * d_bestPitch = nullptr, * d_bestYaw = nullptr;
+    int* d_bestFrames = nullptr, * d_bestFlipFrame = nullptr;
+    double3* d_swarmHistory = nullptr, * d_shipHistory = nullptr; // <--- THE FIX
+
+    // OpenGL Interop
+    cudaGraphicsResource* cudaVboResource = nullptr, * cudaTrailVboResource = nullptr, * cudaShipTrailVboResource = nullptr;
+    cudaGraphicsResource* cudaSwarmVboResource = nullptr, * cudaShipVboResource = nullptr;
+    GLuint VAO = 0, VBO = 0, trailVAO = 0, trailVBO = 0, shipVAO = 0, shipVBO = 0, shipTrailVAO = 0, shipTrailVBO = 0;
+    GLuint swarmVAO = 0, swarmVBO = 0;
+
+    int* d_survivorCount = nullptr;
+    double* d_survivorPitch = nullptr;
+    double* d_survivorYaw = nullptr;
+
+    // Phase 2 Outputs
+    int* d_bestBurnFrame = nullptr;
+    double* d_bestBurnDirPitch = nullptr;
+    double* d_bestBurnDirYaw = nullptr;
+};
+
+// --- ADD THESE FORWARD DECLARATIONS HERE ---
+void searchWorkerPhase1(NavState* state, GPUResources* res, double dt);
+void searchWorkerPhase2(NavState* state, GPUResources* res, double dt);
+void exportSurvivors(GPUResources& res, const std::string& filename);
+void loadSurvivors(const std::string& filename, GPUResources& res, NavState& s);
+void loadShipTrajectory(const std::string& filename, GPUResources& res, NavState& s);
+void exportShipTrajectory(double3* d_shipHistory, int totalFrames, const std::string& filename);
+// --
+
+void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res) {
+    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) glfwSetWindowShouldClose(window, true);
+
+    // Camera Focus
+    if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS) s.focusCameraID = 3;  // Earth
+    if (glfwGetKey(window, GLFW_KEY_M) == GLFW_PRESS) s.focusCameraID = 9;  // Moon
+    if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) s.focusCameraID = 99; // Ship
+
+    // Trail Focus
+    if (glfwGetKey(window, GLFW_KEY_T) == GLFW_PRESS && s.trailFocusID != 3) {
+        s.trailFocusID = 3;
+        s.validTrailPoints = 0;
+        s.trailHead = 0;
+    }
+    if (glfwGetKey(window, GLFW_KEY_Y) == GLFW_PRESS && s.trailFocusID != 0) {
+        s.trailFocusID = 0;
+        s.validTrailPoints = 0;
+        s.trailHead = 0;
+    }
+
+    // Phase Execution Triggers
+    if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS) {
+        if (!s.isSearchingPhase1 && !s.phase1Complete) {
+            s.isSearchingPhase1 = true; // Set pre-emptively
+            s.searchThread = std::thread(searchWorkerPhase1, &s, &res, s.dt);
+        }
+    }
+
+    if (glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS) {
+        if (s.phase1Complete && !s.isSearchingPhase2 && !s.phase2Complete) {
+            s.isSearchingPhase2 = true; // Set pre-emptively to prevent multi-threading crash
+            s.phase2Thread = std::thread(searchWorkerPhase2, &s, &res, s.dt);
+        }
+    }
+
+    // Speed
+    if (glfwGetKey(window, GLFW_KEY_RIGHT_BRACKET) == GLFW_PRESS) s.playbackSpeed += 0.005;
+    if (glfwGetKey(window, GLFW_KEY_LEFT_BRACKET) == GLFW_PRESS)  s.playbackSpeed -= 0.005;
+    s.playbackSpeed = std::max(0.001, std::min(5.0, s.playbackSpeed));
+}
+
+void findWinnerOnCPU(NavState& s, GPUResources& res) {
+    int totalToSearch = s.currentSearchBatch.load();
+    if (totalToSearch > TOTAL_SIMS) totalToSearch = TOTAL_SIMS;
+
+    double* h_fitness = new double[totalToSearch];
+    cudaMemcpy(h_fitness, res.d_bestMissDist, totalToSearch * sizeof(double), cudaMemcpyDeviceToHost);
+
+    double bestScore = 1e12;
+    s.bestId = -1;
+
+    for (int i = 0; i < totalToSearch; i++) {
+        if (h_fitness[i] < bestScore) {
+            bestScore = h_fitness[i];
+            s.bestId = i;
+        }
+    }
+
+    if (s.bestId != -1 && bestScore < 10000.0) {
+        cudaMemcpy(&s.bestPitch, &res.d_bestPitch[s.bestId], sizeof(double), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&s.bestYaw, &res.d_bestYaw[s.bestId], sizeof(double), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&s.bestBurnFrame, &res.d_bestBurnFrame[s.bestId], sizeof(int), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&s.bestBurnDirPitch, &res.d_bestBurnDirPitch[s.bestId], sizeof(double), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&s.bestBurnDirYaw, &res.d_bestBurnDirYaw[s.bestId], sizeof(double), cudaMemcpyDeviceToHost);
+
+        printf("\nWINNER FOUND: ORBIT ACHIEVED!\n");
+        printf("ID %d | Fitness: %.3f\n", s.bestId, bestScore);
+        printf("TLI Params: Pitch %.3f, Yaw %.3f\n", s.bestPitch, s.bestYaw);
+        printf("LOI Params: Frame %d, Pitch %.3f, Yaw %.3f\n", s.bestBurnFrame, s.bestBurnDirPitch, s.bestBurnDirYaw);
+    }
+    else {
+        printf("\nSEARCH COMPLETE: ALL PATHS PRUNED OR FAILED.\n");
+    }
+    delete[] h_fitness;
+}
+
+void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& view, GLuint planetShader, GLuint trailShader, glm::vec3 trailAnchor) {
+
+    // Check if we are sitting at the Phase 2 loading screen
+    bool isStagingPhase2 = s.phase1Complete && !s.isSearchingPhase2 && !s.phase2Complete;
+
+    // --- 1. THE SWARM (PHASE 1 ANIMATED PLAYBACK) ---
+    if (s.isSearchingPhase1 || isStagingPhase2) {
+        glUseProgram(trailShader);
+
+        glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
+        glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
+        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
+
+        glBindVertexArray(res.swarmVAO);
+
+        int drawCount = SWARM_SIZE;
+        if (isStagingPhase2) {
+            drawCount = (s.survivorCount < SWARM_SIZE) ? s.survivorCount : SWARM_SIZE;
+        }
+
+        // --- FIXED: THE PLAYBACK LOGIC ---
+        // Adjust for the 100-frame memory saving stride used in setupOpenGLBuffers
+        int pointsPerPath = (s.ephemerisFrames - 1) / 100 + 1;
+        int framesToDraw = (int)(s.playbackFrame / 100.0);
+
+        // Safety bounds for OpenGL
+        if (framesToDraw < 2) framesToDraw = 2;
+        if (framesToDraw > pointsPerPath) framesToDraw = pointsPerPath;
+
+        for (int i = 0; i < drawCount; i++) {
+            // 1. Draw the growing trail behind the ship up to the current time
+            glDrawArrays(GL_LINE_STRIP, i * pointsPerPath, framesToDraw);
+
+            // 2. Draw the "Ship" (a single bright dot at the leading edge of the trail)
+            glDrawArrays(GL_POINTS, (i * pointsPerPath) + framesToDraw - 1, 1);
+        }
+    }
+
+    // --- 2. THE PLANETS ---
+    glUseProgram(planetShader);
+    glUniformMatrix4fv(glGetUniformLocation(planetShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
+    glUniformMatrix4fv(glGetUniformLocation(planetShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
+
+    glUniform1f(glGetUniformLocation(planetShader, "overrideID"), -1.0f); // Default behavior
+    glBindVertexArray(res.VAO);
+    glDrawArrays(GL_POINTS, 0, NUM_BODIES);
+
+    // --- 3. THE WINNING SHIP ---
+    if (s.isNavMode && s.searchComplete) {
+        glUseProgram(planetShader);
+
+        glUniform1f(glGetUniformLocation(planetShader, "overrideID"), 4.0f); // ID 4 = Mars = Red/Orange
+        glBindVertexArray(res.shipVAO);
+        glDrawArrays(GL_POINTS, 0, 1);
+    }
+
+    // --- 4. PLANET TRAILS ---
+    glUseProgram(trailShader);
+    glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
+    glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
+    glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
+
+    glBindVertexArray(res.trailVAO);
+    for (int i = 0; i < NUM_BODIES; i++) {
+        int offset = i * TRAIL_LENGTH;
+
+        if (s.validTrailPoints < TRAIL_LENGTH) {
+            if (s.validTrailPoints > 1) { // Need at least 2 points to draw a line
+                glDrawArrays(GL_POINTS, offset, s.validTrailPoints);
+            }
+        }
+        else {
+            // Buffer is full, wrap around normally
+            glDrawArrays(GL_POINTS, offset + s.trailHead, TRAIL_LENGTH - s.trailHead);
+            glDrawArrays(GL_POINTS, offset, s.trailHead);
+        }
+    }
+
+    // --- 5. SHIP TRAIL ---
+    if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr) {
+        glBindVertexArray(res.shipTrailVAO);
+
+        if (s.validTrailPoints < TRAIL_LENGTH) {
+            if (s.validTrailPoints > 1) {
+                glDrawArrays(GL_POINTS, 0, s.validTrailPoints);
+            }
+        }
+        else {
+            glDrawArrays(GL_POINTS, s.trailHead, TRAIL_LENGTH - s.trailHead);
+            glDrawArrays(GL_POINTS, 0, s.trailHead);
+        }
+    }
+}
+
+void initNavBuffers(GPUResources& res, int totalSims, int swarmSize, int frames) {
+    cudaMalloc(&res.d_bestMissDist, totalSims * sizeof(double));
+    cudaMalloc(&res.d_bestPitch, totalSims * sizeof(double));
+    cudaMalloc(&res.d_bestYaw, totalSims * sizeof(double));
+    cudaMalloc(&res.d_swarmHistory, swarmSize * frames * sizeof(double3));
+
+    // --- NEW: Phase 1 Survivor Buffers (Cap at 100,000 for memory safety) ---
+    cudaMalloc(&res.d_survivorCount, sizeof(int));
+    cudaMalloc(&res.d_survivorPitch, SURVIVOR_CAP * sizeof(double));
+    cudaMalloc(&res.d_survivorYaw, SURVIVOR_CAP * sizeof(double));
+
+    // --- NEW: Phase 2 Output Buffers ---
+    cudaMalloc(&res.d_bestBurnFrame, totalSims * sizeof(int));
+    cudaMalloc(&res.d_bestBurnDirPitch, totalSims * sizeof(double));
+    cudaMalloc(&res.d_bestBurnDirYaw, totalSims * sizeof(double));
+
+    // Initial fill for distances
+    double* h_initDist = new double[totalSims];
+    std::fill_n(h_initDist, totalSims, 1e12);
+    cudaMemcpy(res.d_bestMissDist, h_initDist, totalSims * sizeof(double), cudaMemcpyHostToDevice);
+    delete[] h_initDist;
+}
+
+void exportSurvivors(GPUResources& res, const std::string& filename) {
+    int totalFound = 0;
+    // 1. Fetch the actual atomic counter from the GPU
+    cudaMemcpy(&totalFound, res.d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
+
+    if (totalFound <= 0) {
+        printf("ERROR: No survivors found to save!\n");
+        return;
+    }
+
+    // 2. Determine exactly how many we can save based on our buffer capacity
+    int countToSave = (totalFound > SURVIVOR_CAP) ? SURVIVOR_CAP : totalFound;
+
+    if (totalFound > SURVIVOR_CAP) {
+        printf("WARNING: Found %d survivors, but buffer is capped at %d. Saving first %d.\n",
+            totalFound, SURVIVOR_CAP, SURVIVOR_CAP);
+    }
+
+    printf("Saving %d survivors to %s...\n", countToSave, filename.c_str());
+
+    // 3. Allocate temporary host memory for the transfer
+    double* h_pitch = new double[countToSave];
+    double* h_yaw = new double[countToSave];
+
+    // 4. Copy the valid data back from the GPU
+    // We only copy 'countToSave' entries to avoid out-of-bounds reads
+    cudaMemcpy(h_pitch, res.d_survivorPitch, countToSave * sizeof(double), cudaMemcpyDeviceToHost);
+    cudaMemcpy(h_yaw, res.d_survivorYaw, countToSave * sizeof(double), cudaMemcpyDeviceToHost);
+
+    // 5. Write to Binary File
+    std::ofstream outFile(filename, std::ios::out | std::ios::binary);
+    if (outFile.is_open()) {
+        // Write the count first so the loader knows how much to read
+        outFile.write(reinterpret_cast<char*>(&countToSave), sizeof(int));
+
+        // Write the data arrays
+        outFile.write(reinterpret_cast<char*>(h_pitch), countToSave * sizeof(double));
+        outFile.write(reinterpret_cast<char*>(h_yaw), countToSave * sizeof(double));
+
+        outFile.close();
+        printf("SUCCESS: Phase 1 Survivors saved successfully.\n");
+    }
+    else {
+        printf("CRITICAL ERROR: Could not open %s for writing!\n", filename.c_str());
+    }
+
+    // 6. Free temporary host memory
+    delete[] h_pitch;
+    delete[] h_yaw;
+}
+
+void loadSurvivors(const std::string& filename, GPUResources& res, NavState& state) {
+    std::ifstream inFile(filename, std::ios::in | std::ios::binary);
+    if (inFile.is_open()) {
+        int count = 0;
+        inFile.read(reinterpret_cast<char*>(&count), sizeof(int));
+
+        // --- NEW: Save the count to our global state ---
+        state.survivorCount = count;
+
+        printf("Loaded %d survivors from %s\n", count, filename.c_str());
+
+        // Allocate host memory
+        double* h_pitch = new double[count];
+        double* h_yaw = new double[count];
+
+        // Read data
+        inFile.read(reinterpret_cast<char*>(h_pitch), count * sizeof(double));
+        inFile.read(reinterpret_cast<char*>(h_yaw), count * sizeof(double));
+
+        // Copy to GPU
+        cudaMemcpy(res.d_survivorCount, &count, sizeof(int), cudaMemcpyHostToDevice);
+        cudaMemcpy(res.d_survivorPitch, h_pitch, count * sizeof(double), cudaMemcpyHostToDevice);
+        cudaMemcpy(res.d_survivorYaw, h_yaw, count * sizeof(double), cudaMemcpyHostToDevice);
+
+        delete[] h_pitch; delete[] h_yaw;
+        inFile.close();
+    }
+    else {
+        printf("ERROR: Could not load %s\n", filename.c_str());
+    }
+}
+
+void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
+    state->isSearchingPhase1 = true;
+    int threadsPerBlock = 256;
+    int blocks = (BATCH_SIZE + threadsPerBlock - 1) / threadsPerBlock;
+
+    int leadFrame = 25920;
+    if (leadFrame >= state->ephemerisFrames) leadFrame = state->ephemerisFrames - 1;
+
+    // Calculate Coplanar Basis (U and V)
+    double3 earthStart, moonStart, earthFuture, moonFuture;
+    cudaMemcpy(&earthStart, &res->d_history[3 * HISTORY_FRAMES + 0], sizeof(double3), cudaMemcpyDeviceToHost);
+    cudaMemcpy(&moonStart, &res->d_history[9 * HISTORY_FRAMES + 0], sizeof(double3), cudaMemcpyDeviceToHost);
+    cudaMemcpy(&earthFuture, &res->d_history[3 * HISTORY_FRAMES + leadFrame], sizeof(double3), cudaMemcpyDeviceToHost);
+    cudaMemcpy(&moonFuture, &res->d_history[9 * HISTORY_FRAMES + leadFrame], sizeof(double3), cudaMemcpyDeviceToHost);
+
+    double3 r1 = make_double3(moonStart.x - earthStart.x, moonStart.y - earthStart.y, moonStart.z - earthStart.z);
+    double3 r2 = make_double3(moonFuture.x - earthFuture.x, moonFuture.y - earthFuture.y, moonFuture.z - earthFuture.z);
+
+    double3 n = make_double3(r1.y * r2.z - r1.z * r2.y, r1.z * r2.x - r1.x * r2.z, r1.x * r2.y - r1.y * r2.x);
+    double n_mag = sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+    n.x /= n_mag; n.y /= n_mag; n.z /= n_mag;
+
+    double r1_mag = sqrt(r1.x * r1.x + r1.y * r1.y + r1.z * r1.z);
+    state->planeU = make_double3(r1.x / r1_mag, r1.y / r1_mag, r1.z / r1_mag);
+    state->planeV = make_double3(
+        n.y * state->planeU.z - n.z * state->planeU.y,
+        n.z * state->planeU.x - n.x * state->planeU.z,
+        n.x * state->planeU.y - n.y * state->planeU.x
+    );
+
+    // ==========================================
+    // PASS 1: COARSE SEARCH (Full 360 Degrees)
+    // ==========================================
+    printf("\n--- EXECUTING PHASE 1A: COARSE TLI SEARCH ---\n");
+    state->currentSearchBatch = 0;
+    int zero = 0;
+    cudaMemcpy(res->d_survivorCount, &zero, sizeof(int), cudaMemcpyHostToDevice);
+
+    while (state->currentSearchBatch.load() < TOTAL_SIMS && !glfwWindowShouldClose(state->window)) {
+        phase1TLI_Kernel << <blocks, threadsPerBlock >> > (
+            res->d_history, res->d_radius, state->ephemerisFrames, dt,
+            state->initialPos, state->initialVel, state->engineAccel,
+            state->planeU, state->planeV,
+            0.0, 6.28318530718, // Full 360 for Pos
+            0.0, 6.28318530718, // Full 360 for Vel
+            res->d_survivorCount, res->d_survivorPitch, res->d_survivorYaw,
+            res->d_swarmHistory, state->currentSearchBatch.load()
+            );
+        cudaDeviceSynchronize();
+        state->currentSearchBatch.fetch_add(BATCH_SIZE);
+
+        int h_survivors = 0;
+        cudaMemcpy(&h_survivors, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
+        printf("\r[COARSE %03.1f%%] Intersectors: %d", (float)state->currentSearchBatch.load() * 100.0f / TOTAL_SIMS, h_survivors);
+        fflush(stdout);
+    }
+    printf("\n");
+
+    // ==========================================
+    // WINDOW ANALYSIS
+    // ==========================================
+    int coarseCount = 0;
+    cudaMemcpy(&coarseCount, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
+
+    if (coarseCount == 0) {
+        printf("ERROR: Coarse search failed to find any intersectors. Cannot refine.\n");
+        state->isSearchingPhase1 = false;
+        return;
+    }
+
+    // Pull the coarse survivors to CPU to find the bounding box
+    double* h_pitch = new double[coarseCount];
+    double* h_yaw = new double[coarseCount];
+    cudaMemcpy(h_pitch, res->d_survivorPitch, coarseCount * sizeof(double), cudaMemcpyDeviceToHost);
+    cudaMemcpy(h_yaw, res->d_survivorYaw, coarseCount * sizeof(double), cudaMemcpyDeviceToHost);
+
+    double minP = 1e9, maxP = -1e9, minY = 1e9, maxY = -1e9;
+    for (int i = 0; i < coarseCount; i++) {
+        if (h_pitch[i] < minP) minP = h_pitch[i];
+        if (h_pitch[i] > maxP) maxP = h_pitch[i];
+        if (h_yaw[i] < minY) minY = h_yaw[i];
+        if (h_yaw[i] > maxY) maxY = h_yaw[i];
+    }
+    delete[] h_pitch; delete[] h_yaw;
+
+    // Add a tiny 1% buffer around the edges so we don't clip the window
+    double pBuffer = (maxP - minP) * 0.05 + 0.001;
+    double yBuffer = (maxY - minY) * 0.05 + 0.001;
+    minP -= pBuffer; maxP += pBuffer;
+    minY -= yBuffer; maxY += yBuffer;
+
+    printf("Launch Window Identified!\n Pos Angle: %.4f to %.4f rad\n Vel Angle: %.4f to %.4f rad\n", minP, maxP, minY, maxY);
+
+    // ==========================================
+    // PASS 2: HIGH-RESOLUTION REFINEMENT
+    // ==========================================
+    printf("\n--- EXECUTING PHASE 1B: HIGH-RES REFINEMENT ---\n");
+    state->currentSearchBatch = 0;
+    cudaMemcpy(res->d_survivorCount, &zero, sizeof(int), cudaMemcpyHostToDevice); // Reset counter!
+
+    while (state->currentSearchBatch.load() < TOTAL_SIMS && !glfwWindowShouldClose(state->window)) {
+        phase1TLI_Kernel << <blocks, threadsPerBlock >> > (
+            res->d_history, res->d_radius, state->ephemerisFrames, dt,
+            state->initialPos, state->initialVel, state->engineAccel,
+            state->planeU, state->planeV,
+            minP, maxP, // <--- FOCUSED BOUNDS
+            minY, maxY, // <--- FOCUSED BOUNDS
+            res->d_survivorCount, res->d_survivorPitch, res->d_survivorYaw,
+            res->d_swarmHistory, state->currentSearchBatch.load()
+            );
+        cudaDeviceSynchronize();
+        state->currentSearchBatch.fetch_add(BATCH_SIZE);
+
+        int h_survivors = 0;
+        cudaMemcpy(&h_survivors, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
+        printf("\r[FINE %03.1f%%] Intersectors: %d", (float)state->currentSearchBatch.load() * 100.0f / TOTAL_SIMS, h_survivors);
+        fflush(stdout);
+    }
+    printf("\n");
+
+    // Save and Finish
+    exportSurvivors(*res, "phase1_survivors.bin");
+    cudaMemcpy(&state->survivorCount, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
+    state->isSearchingPhase1 = false;
+    state->phase1Complete = true;
+}
+
+void searchWorkerPhase2(NavState* state, GPUResources* res, double dt) {
+    int numSurvivors = 0;
+    cudaMemcpy(&numSurvivors, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
+
+    if (numSurvivors <= 0) {
+        printf("ERROR: No survivors found. Cannot run Phase 2.\n");
+        return;
+    }
+
+    state->isSearchingPhase2 = true;
+    if (numSurvivors > SURVIVOR_CAP) numSurvivors = SURVIVOR_CAP;
+
+    int threadsPerSurvivor = TOTAL_SIMS / numSurvivors;
+    int actualTotalSims = numSurvivors * threadsPerSurvivor;
+
+    printf("\n--- EXECUTING PHASE 2: ORBIT BOUNDARY SPHERES (%d Survivors) ---\n", numSurvivors);
+    printf("Allocating %d dynamic threads per survivor (Total Threads: %d)\n", threadsPerSurvivor, actualTotalSims);
+
+    // Clear output buffer with max distances
+    double* h_initDist = new double[actualTotalSims];
+    std::fill_n(h_initDist, actualTotalSims, 1e12);
+    cudaMemcpy(res->d_bestMissDist, h_initDist, actualTotalSims * sizeof(double), cudaMemcpyHostToDevice);
+    delete[] h_initDist;
+
+    int phase2ThreadsPerBlock = 256;
+    state->currentSearchBatch = 0; // Reset batch counter for Phase 2
+
+    // --- BATCH PROCESSING LOOP ---
+    while (state->currentSearchBatch.load() < actualTotalSims) {
+
+        int currentOffset = state->currentSearchBatch.load();
+        int remaining = actualTotalSims - currentOffset;
+
+        // Don't launch more than the remaining threads, or more than BATCH_SIZE
+        int launchSize = (remaining > BATCH_SIZE) ? BATCH_SIZE : remaining;
+        int phase2Blocks = (launchSize + phase2ThreadsPerBlock - 1) / phase2ThreadsPerBlock;
+
+        phase2LOI_Kernel << <phase2Blocks, phase2ThreadsPerBlock >> > (
+            res->d_history, state->ephemerisFrames, dt,
+            state->initialPos, state->initialVel, state->engineAccel,
+            numSurvivors, threadsPerSurvivor,
+            res->d_survivorPitch, res->d_survivorYaw,
+            res->d_bestMissDist, res->d_bestPitch, res->d_bestYaw,
+            res->d_bestBurnFrame, res->d_bestBurnDirPitch, res->d_bestBurnDirYaw,
+            currentOffset // <--- Pass the chunk offset
+            );
+
+        cudaDeviceSynchronize();
+
+        // Safety check to stop if the GPU crashes
+        cudaError_t err = cudaGetLastError();
+        if (err != cudaSuccess) {
+            printf("\n[FATAL CUDA ERROR IN PHASE 2]: %s\n", cudaGetErrorString(err));
+            break;
+        }
+
+        state->currentSearchBatch.fetch_add(launchSize);
+
+        // Terminal Progress Update using '\r' to overwrite the same line
+        float progress = (float)state->currentSearchBatch.load() * 100.0f / actualTotalSims;
+        printf("\r[PHASE 2 %03.1f%%] Processing Spheres...", progress);
+        fflush(stdout); // Force the terminal to print immediately
+    }
+
+    printf("\n"); // Move to a new line when 100% is reached
+
+    // Ensure the CPU evaluation logic knows exactly how many sims to check
+    state->currentSearchBatch = actualTotalSims;
+    state->isSearchingPhase2 = false;
+    state->phase2Complete = true;
+    state->searchComplete = true;
+}
+
+void loadAndUnpackEphemeris(const std::string& filename, GPUResources& res, NavState& s) {
+    std::ifstream inFile(filename, std::ios::in | std::ios::binary);
+
+    if (!inFile.is_open()) {
+        printf("CRITICAL ERROR: Could not find %s! Run in normal mode first.\n", filename.c_str());
+        exit(-1); // Or handle more gracefully
+    }
+
+    int fileBodies, fileFrames;
+    inFile.read(reinterpret_cast<char*>(&fileBodies), sizeof(int));
+    inFile.read(reinterpret_cast<char*>(&fileFrames), sizeof(int));
+
+    // Update the NavState so the rest of the app knows how long the playback is
+    s.ephemerisFrames = fileFrames;
+
+    // 1. Read the raw, packed data from disk
+    size_t dataBytes = fileBodies * fileFrames * sizeof(double3);
+    double3* h_packed = new double3[fileBodies * fileFrames];
+    inFile.read(reinterpret_cast<char*>(h_packed), dataBytes);
+    inFile.close();
+
+    // 2. Prepare a temporary CPU buffer for the padded layout (stride = HISTORY_FRAMES)
+    // HISTORY_FRAMES is likely your global 100,000 constant
+    size_t unpackedSize = NUM_BODIES * HISTORY_FRAMES * sizeof(double3);
+    double3* h_unpacked = new double3[NUM_BODIES * HISTORY_FRAMES];
+    memset(h_unpacked, 0, unpackedSize);
+
+    // 3. Perform the stride mapping (The Unpacking)
+    for (int b = 0; b < fileBodies; b++) {
+        for (int f = 0; f < fileFrames; f++) {
+            // Source index (Packed): Body * FileLength + currentFrame
+            // Dest index (Padded): Body * HISTORY_FRAMES + currentFrame
+            h_unpacked[b * HISTORY_FRAMES + f] = h_packed[b * fileFrames + f];
+        }
+    }
+
+    // 4. Send the unpacked data to the GPU History buffer
+    cudaMemcpy(res.d_history, h_unpacked, unpackedSize, cudaMemcpyHostToDevice);
+
+    // Cleanup
+    delete[] h_packed;
+    delete[] h_unpacked;
+
+    printf("SUCCESS: Loaded %d frames into GPU padded buffer.\n", fileFrames);
+}
+
+__global__ void updateShipVboKernel(float4* shipVbo, double3* shipHistory, int currentFrame) {
+    double3 p = shipHistory[currentFrame];
+
+    // The 4th component (.w) is the RADIUS. 
+    // 0.2f makes it 200 km wide (much smaller and more manageable on screen!)
+    shipVbo[0] = make_float4((float)p.x, (float)p.y, (float)p.z, 0.2f);
+}
+
+void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, double dt, double3 camPosCUDA) {
+    // 1. Update Planet Positions for the shader
+    float4* d_vbo_pos;
+    size_t num_bytes;
+    cudaGraphicsMapResources(1, &res.cudaVboResource, 0);
+    cudaGraphicsResourceGetMappedPointer((void**)&d_vbo_pos, &num_bytes, res.cudaVboResource);
+
+    observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, res.d_history, res.d_radius, renderFrame, NUM_BODIES, dt, camPosCUDA);
+
+    cudaGraphicsUnmapResources(1, &res.cudaVboResource, 0);
+
+    // 2. Update Trails
+    // REMOVE the static ints here, use the ones from NavState!
+    if (s.trailCounter++ % 2 == 0) {
+        float4* d_trail_vbo_pos;
+        size_t trail_bytes;
+
+        cudaGraphicsMapResources(1, &res.cudaTrailVboResource, 0);
+        cudaGraphicsResourceGetMappedPointer((void**)&d_trail_vbo_pos, &trail_bytes, res.cudaTrailVboResource);
+        updateTrailKernel << <1, NUM_BODIES >> > (d_trail_vbo_pos, res.d_history, renderFrame, s.trailHead, NUM_BODIES, TRAIL_LENGTH, s.trailFocusID);
+        cudaGraphicsUnmapResources(1, &res.cudaTrailVboResource, 0);
+
+        // Ship Trail
+        if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr) {
+            float4* d_ship_trail_vbo_pos;
+            cudaGraphicsMapResources(1, &res.cudaShipTrailVboResource, 0);
+            cudaGraphicsResourceGetMappedPointer((void**)&d_ship_trail_vbo_pos, &trail_bytes, res.cudaShipTrailVboResource);
+            updateShipTrailKernel << <1, 1 >> > (d_ship_trail_vbo_pos, res.d_shipHistory, res.d_history, renderFrame, s.trailHead, TRAIL_LENGTH, s.trailFocusID);
+            cudaGraphicsUnmapResources(1, &res.cudaShipTrailVboResource, 0);
+        }
+
+        // NEW: Fill the buffer up to its maximum capacity
+        if (s.validTrailPoints < TRAIL_LENGTH) {
+            s.validTrailPoints++;
+        }
+
+        // Advance the head inside the state
+        s.trailHead = (s.trailHead + 1) % TRAIL_LENGTH;
+    }
+
+    // 3. Update the Ship Dot (Add this inside updateVisualBuffers)
+    if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr) {
+        float4* d_ship_vbo_pos;
+        size_t bytes;
+        cudaGraphicsMapResources(1, &res.cudaShipVboResource, 0);
+        cudaGraphicsResourceGetMappedPointer((void**)&d_ship_vbo_pos, &bytes, res.cudaShipVboResource);
+
+        updateShipVboKernel << <1, 1 >> > (d_ship_vbo_pos, res.d_shipHistory, renderFrame);
+
+        cudaGraphicsUnmapResources(1, &res.cudaShipVboResource, 0);
+    }
+}
+
+void exportShipTrajectory(double3* d_shipHistory, int totalFrames, const std::string& filename) {
+    if (d_shipHistory == nullptr) {
+        printf("ERROR: No ship trajectory to save!\n");
+        return;
+    }
+    printf("Saving Ship Trajectory to %s...\n", filename.c_str());
+
+    // Allocate CPU memory and copy from GPU
+    size_t bytes = totalFrames * sizeof(double3);
+    double3* h_shipHistory = new double3[totalFrames];
+    cudaMemcpy(h_shipHistory, d_shipHistory, bytes, cudaMemcpyDeviceToHost);
+
+    // Write to Binary File
+    std::ofstream outFile(filename, std::ios::out | std::ios::binary);
+    if (outFile.is_open()) {
+        outFile.write(reinterpret_cast<char*>(&totalFrames), sizeof(int));
+        outFile.write(reinterpret_cast<char*>(h_shipHistory), bytes);
+        outFile.close();
+        printf("Ship Trajectory saved successfully (%.2f MB).\n", (float)bytes / 1024.0f / 1024.0f);
+    }
+    delete[] h_shipHistory;
+}
+
+void loadShipTrajectory(const std::string& filename, GPUResources& res, NavState& s) {
+    std::ifstream inFile(filename, std::ios::in | std::ios::binary);
+    if (!inFile.is_open()) {
+        printf("ERROR: Could not find %s\n", filename.c_str());
+        return;
+    }
+
+    int fileFrames;
+    inFile.read(reinterpret_cast<char*>(&fileFrames), sizeof(int));
+
+    // Allocate CPU memory and read from disk
+    size_t bytes = fileFrames * sizeof(double3);
+    double3* h_shipHistory = new double3[fileFrames];
+    inFile.read(reinterpret_cast<char*>(h_shipHistory), bytes);
+    inFile.close();
+
+    // Ensure GPU memory exists, then copy to GPU
+    if (res.d_shipHistory == nullptr) {
+        cudaMalloc(&res.d_shipHistory, bytes);
+    }
+    cudaMemcpy(res.d_shipHistory, h_shipHistory, bytes, cudaMemcpyHostToDevice);
+    delete[] h_shipHistory;
+
+    // Trick the navigation computer into thinking it already finished a search
+    s.searchComplete = true;
+    s.currentSearchBatch = TOTAL_SIMS;
+    s.bestId = 999; // Arbitrary ID so the camera target logic works
+
+    printf("SUCCESS: Loaded Ship Trajectory from disk.\n");
+}
+
+void setupOpenGLBuffers(GPUResources& res) {
+    // 1. PLANETS
+    glGenVertexArrays(1, &res.VAO);
+    glGenBuffers(1, &res.VBO);
+    glBindVertexArray(res.VAO);
+    glBindBuffer(GL_ARRAY_BUFFER, res.VBO);
+    glBufferData(GL_ARRAY_BUFFER, NUM_BODIES * sizeof(float4), NULL, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)0);
+    glEnableVertexAttribArray(0);
+    cudaGraphicsGLRegisterBuffer(&res.cudaVboResource, res.VBO, cudaGraphicsMapFlagsNone);
+
+    // 2. PLANET TRAILS
+    glGenVertexArrays(1, &res.trailVAO);
+    glGenBuffers(1, &res.trailVBO);
+    glBindVertexArray(res.trailVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, res.trailVBO);
+    float4* h_trails = new float4[NUM_BODIES * TRAIL_LENGTH];
+    for (int i = 0; i < NUM_BODIES * TRAIL_LENGTH; i++) h_trails[i] = make_float4(nanf(""), nanf(""), nanf(""), 0.0f);
+    glBufferData(GL_ARRAY_BUFFER, NUM_BODIES * TRAIL_LENGTH * sizeof(float4), h_trails, GL_DYNAMIC_DRAW);
+    delete[] h_trails;
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)0);
+    glEnableVertexAttribArray(0);
+    cudaGraphicsGLRegisterBuffer(&res.cudaTrailVboResource, res.trailVBO, cudaGraphicsMapFlagsNone);
+
+    // 3. SPACESHIP DOT
+    glGenVertexArrays(1, &res.shipVAO);
+    glGenBuffers(1, &res.shipVBO);
+    glBindVertexArray(res.shipVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, res.shipVBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(float) * 4, NULL, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    cudaGraphicsGLRegisterBuffer(&res.cudaShipVboResource, res.shipVBO, cudaGraphicsMapFlagsNone);
+
+    // 4. SPACESHIP TRAIL
+    glGenVertexArrays(1, &res.shipTrailVAO);
+    glGenBuffers(1, &res.shipTrailVBO);
+    glBindVertexArray(res.shipTrailVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, res.shipTrailVBO);
+    float4* h_ship_trails = new float4[TRAIL_LENGTH];
+    for (int i = 0; i < TRAIL_LENGTH; i++) h_ship_trails[i] = make_float4(nanf(""), nanf(""), nanf(""), 0.0f);
+    glBufferData(GL_ARRAY_BUFFER, TRAIL_LENGTH * sizeof(float4), h_ship_trails, GL_DYNAMIC_DRAW);
+    delete[] h_ship_trails;
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)0);
+    glEnableVertexAttribArray(0);
+    cudaGraphicsGLRegisterBuffer(&res.cudaShipTrailVboResource, res.shipTrailVBO, cudaGraphicsMapFlagsNone);
+
+    // 5. THE SWARM
+    glGenVertexArrays(1, &res.swarmVAO);
+    glGenBuffers(1, &res.swarmVBO);
+    glBindVertexArray(res.swarmVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, res.swarmVBO);
+
+    // We skip every 100 frames to save memory and match your original logic
+    int pointsPerPath = (60480 - 1) / 100 + 1; // Assumes ephemerisFrames is ~60480
+    glBufferData(GL_ARRAY_BUFFER, SWARM_SIZE * pointsPerPath * sizeof(float4), NULL, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)0);
+    glEnableVertexAttribArray(0);
+
+    cudaGraphicsGLRegisterBuffer(&res.cudaSwarmVboResource, res.swarmVBO, cudaGraphicsMapFlagsNone);
+}
+
+void checkAutoSave(GPUResources& res, NavState& s) {
+    if (s.hasExported) return;
+
+    double currentSimSeconds = (double)totalSteps.load() * 10.0; // Using dt=10
+    const double SECONDS_IN_WEEK = 604800.0;
+
+    if (currentSimSeconds >= SECONDS_IN_WEEK) {
+        printf("\n--- AUTO-SAVE: 1 WEEK COMPLETE ---\n");
+        exportEphemeris(res.d_history, NUM_BODIES, 60480, "ephemeris.bin");
+        s.hasExported = true;
+    }
+}
+
+glm::vec3 calculateCameraPos(glm::vec3 target, float dist, float pitch, float yaw) {
+    glm::vec3 pos;
+    pos.x = target.x + dist * cos(pitch) * sin(yaw);
+    pos.y = target.y + dist * sin(pitch);
+    pos.z = target.z + dist * cos(pitch) * cos(yaw);
+    return pos;
+}
+
+// --------------------------------------------------------
+// MAIN APPLICATION
+// --------------------------------------------------------
+int main() {
+    glfwInit();
+    GLFWwindow* window = glfwCreateWindow(4 * 500, 3 * 500, "Full Solar System Orbit", NULL, NULL);
+    glfwMakeContextCurrent(window);
+    glfwSetCursorPosCallback(window, mouse_callback);
+    glfwSetScrollCallback(window, scroll_callback);
+    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+
+    glewExperimental = GL_TRUE;
+    glewInit();
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_PROGRAM_POINT_SIZE);
+
+    // --- 1. PLANET SHADERS ---
+    GLuint vertexShader = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vertexShader, 1, &vertexShaderSource, NULL);
+    glCompileShader(vertexShader);
+    GLuint geometryShader = glCreateShader(GL_GEOMETRY_SHADER);
+    glShaderSource(geometryShader, 1, &geometryShaderSource, NULL);
+    glCompileShader(geometryShader);
+    GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(fragmentShader, 1, &fragmentShaderSource, NULL);
+    glCompileShader(fragmentShader);
+    GLuint shaderProgram = glCreateProgram();
+    glAttachShader(shaderProgram, vertexShader);
+    glAttachShader(shaderProgram, geometryShader);
+    glAttachShader(shaderProgram, fragmentShader);
+    glLinkProgram(shaderProgram);
+
+    // --- 2. TRAIL SHADERS ---
+    GLuint tVertexShader = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(tVertexShader, 1, &trailVertexShaderSource, NULL);
+    glCompileShader(tVertexShader);
+    GLuint tFragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(tFragmentShader, 1, &trailFragmentShaderSource, NULL);
+    glCompileShader(tFragmentShader);
+    GLuint trailShaderProgram = glCreateProgram();
+    glAttachShader(trailShaderProgram, tVertexShader);
+    glAttachShader(trailShaderProgram, tFragmentShader);
+    glLinkProgram(trailShaderProgram);
+
+    // --- TRUE SCALE INITIALIZATION (NASA JPL DE440 - J2000.0 EPOCH) ---
+        // Mass in 10^24 kg (NASA Planetary Fact Sheet)
+    // Mass in 10^24 kg
+    double h_mass[NUM_BODIES] = {
+        1988500.0, 0.330103, 4.86731, 5.972167, 0.641691, 1898.125, 568.317, 86.8103, 102.410, // Sun + Planets
+        0.07346,                                 // 9: Moon (Earth)
+        1.0659e-8, 1.4762e-9,                    // 10-11: Phobos, Deimos (Mars)
+        0.089319, 0.04800, 0.14819, 0.10759,     // 12-15: Io, Europa, Ganymede, Callisto (Jupiter)
+        0.13452, 0.002306, 0.001805, 0.001095, 0.000617, 0.000108, 0.0000375, // 16-22: Titan, Rhea, Iapetus, Dione, Tethys, Enceladus, Mimas (Saturn)
+        0.0034, 0.00301, 0.00117, 0.00135, 0.0000659, // 23-27: Titania, Oberon, Umbriel, Ariel, Miranda (Uranus)
+        0.0214                                   // 28: Triton (Neptune)
+    };
+
+    // Radius in Mm
+    double h_radius[NUM_BODIES] = {
+        695.700, 2.4397, 6.0518, 6.3710, 3.3895, 69.911, 58.232, 25.362, 24.622, // Sun + Planets
+        1.7374,                                  // Moon
+        0.0111, 0.0062,                          // Phobos, Deimos
+        1.8216, 1.5608, 2.6341, 2.4103,          // Galileans
+        2.5747, 0.7638, 0.7345, 0.5614, 0.5311, 0.2521, 0.1982, // Saturnian
+        0.7884, 0.7614, 0.5847, 0.5789, 0.2358,  // Uranian
+        1.3534                                   // Triton
+    };
+
+    // --- ROTATION PERIODS (In Days) ---
+    // Note: Negative values indicate retrograde rotation (spin opposite to orbit)
+    double h_rot_period_days[NUM_BODIES] = {
+        25.38, 58.65, -243.02, 0.997, 1.026, 0.413, 0.445, -0.718, 0.671, // Sun + Planets
+        27.32,                                   // Moon
+        0.318, 1.263,                            // Phobos, Deimos
+        1.769, 3.551, 7.155, 16.69,              // Galileans
+        15.95, 4.518, 79.33, 2.737, 1.888, 1.370, 0.942, // Saturnian
+        8.706, 13.46, 4.144, 2.520, 1.413,       // Uranian
+        -5.877                                   // Triton
+    };
+
+    // --- CALCULATE ANGULAR MOMENTUM (SPIN VECTORS) ---
+    double3 h_spin[NUM_BODIES];
+    for (int i = 0; i < NUM_BODIES; i++) {
+        double T_sec = h_rot_period_days[i] * 86400.0;
+        // S = (2/5) * M * R^2 * (2*pi / T)
+        double S_val = 0.4 * h_mass[i] * h_radius[i] * h_radius[i] * (2.0 * 3.14159265358979323846 / T_sec);
+
+        // We assign this to the Y-axis (OpenGL's "Up") to match NASA's Z-axis.
+        h_spin[i] = make_double3(0.0, S_val, 0.0);
+    }
+
+    double3 h_pos[NUM_BODIES];
+    double3 h_vel[NUM_BODIES];
+
+    // Heliocentric J2000 State Vectors (Mapped: X, Z, Y -> OpenGL X, Y, Z)
+    // 0: Sun
+    h_pos[0] = make_double3(0.0, 0.0, 0.0);
+    h_vel[0] = make_double3(0.0, 0.0, 0.0);
+
+    // 1: Mercury
+    h_pos[1] = make_double3(-25.62447565355755e3, -4.068468205562711e3, -42.34091673898144e3);
+    h_vel[1] = make_double3(0.037751965610815754, -0.005085350702157147, -0.015401309852277028);
+
+    // 2: Venus
+    h_pos[2] = make_double3(-107.5055375535515e3, 6.117144933909774e3, -3.451076412199086e3);
+    h_vel[2] = make_double3(0.001111685955620922, -0.000305844898132801, -0.03487373981896791);
+
+    // 3: Earth
+    h_pos[3] = make_double3(-25.21091186847066e3, 0.0220268593306138e3, 144.9279120391311e3);
+    h_vel[3] = make_double3(-0.0298396509490013, 0.0000021617255760, -0.0051996307223616);
+
+    // 4: Mars
+    h_pos[4] = make_double3(207.9961427181057e3, -5.246305608759557e3, -7.007412140417647e3);
+    h_vel[4] = make_double3(0.0012953267568551, 0.0006277636605036, 0.0253813876003714);
+
+    // 5: Jupiter
+    h_pos[5] = make_double3(597.1959454152565e3, -15.04900609337574e3, 440.5368367924765e3);
+    h_vel[5] = make_double3(-0.0078170792376993, 0.0001799738012625, 0.0106263590504786);
+
+    // 6: Saturn
+    h_pos[6] = make_double3(958.5567364175317e3, -39.51563859666018e3, 979.8441995817293e3);
+    h_vel[6] = make_double3(-0.0070763991275988, 0.0003050800600494, 0.0066530635206307);
+
+    // 7: Uranus
+    h_pos[7] = make_double3(2137.684074219468e3, -32.39884501257404e3, -1952.135967923366e3);
+    h_vel[7] = make_double3(0.0046554804342269, -0.0000388713788737, 0.0048604987050549);
+
+    // 8: Neptune
+    h_pos[8] = make_double3(2511.874136952865e3, 25.41344265691932e3, -3716.913045330366e3);
+    h_vel[8] = make_double3(0.0044673893322106, -0.0001018898150493, 0.0031109033481285);
+
+    // --- MOON INITIALIZATION (Relative to Parent Planets - Corrected Mm Scaling) ---
+
+    // EARTH: Moon (384,400 km -> 384.4 Mm)
+    h_pos[9] = make_double3(h_pos[3].x + 384.4, h_pos[3].y, h_pos[3].z);
+    h_vel[9] = make_double3(h_vel[3].x, h_vel[3].y, h_vel[3].z + 0.001022);
+
+    // MARS: Phobos (10), Deimos (11)
+    h_pos[10] = make_double3(h_pos[4].x + 9.377, h_pos[4].y, h_pos[4].z);
+    h_vel[10] = make_double3(h_vel[4].x, h_vel[4].y, h_vel[4].z + 0.00213);
+    h_pos[11] = make_double3(h_pos[4].x + 23.460, h_pos[4].y, h_pos[4].z);
+    h_vel[11] = make_double3(h_vel[4].x, h_vel[4].y, h_vel[4].z + 0.00135);
+
+    // JUPITER: Io (12), Europa (13), Ganymede (14), Callisto (15)
+    h_pos[12] = make_double3(h_pos[5].x + 421.7, h_pos[5].y, h_pos[5].z);
+    h_vel[12] = make_double3(h_vel[5].x, h_vel[5].y, h_vel[5].z + 0.01733);
+    h_pos[13] = make_double3(h_pos[5].x + 671.1, h_pos[5].y, h_pos[5].z);
+    h_vel[13] = make_double3(h_vel[5].x, h_vel[5].y, h_vel[5].z + 0.01374);
+    h_pos[14] = make_double3(h_pos[5].x + 1070.4, h_pos[5].y, h_pos[5].z);
+    h_vel[14] = make_double3(h_vel[5].x, h_vel[5].y, h_vel[5].z + 0.01088);
+    h_pos[15] = make_double3(h_pos[5].x + 1882.7, h_pos[5].y, h_pos[5].z);
+    h_vel[15] = make_double3(h_vel[5].x, h_vel[5].y, h_vel[5].z + 0.00820);
+
+    // SATURN: Titan (16), Rhea (17), Iapetus (18), Dione (19), Tethys (20), Enceladus (21), Mimas (22)
+    h_pos[16] = make_double3(h_pos[6].x + 1221.8, h_pos[6].y, h_pos[6].z);
+    h_vel[16] = make_double3(h_vel[6].x, h_vel[6].y, h_vel[6].z + 0.00557);
+    h_pos[17] = make_double3(h_pos[6].x + 527.1, h_pos[6].y, h_pos[6].z);
+    h_vel[17] = make_double3(h_vel[6].x, h_vel[6].y, h_vel[6].z + 0.00848);
+    h_pos[18] = make_double3(h_pos[6].x + 3560.8, h_pos[6].y, h_pos[6].z);
+    h_vel[18] = make_double3(h_vel[6].x, h_vel[6].y, h_vel[6].z + 0.00326);
+    h_pos[19] = make_double3(h_pos[6].x + 377.4, h_pos[6].y, h_pos[6].z);
+    h_vel[19] = make_double3(h_vel[6].x, h_vel[6].y, h_vel[6].z + 0.01003);
+    h_pos[20] = make_double3(h_pos[6].x + 294.6, h_pos[6].y, h_pos[6].z);
+    h_vel[20] = make_double3(h_vel[6].x, h_vel[6].y, h_vel[6].z + 0.01135);
+    h_pos[21] = make_double3(h_pos[6].x + 237.9, h_pos[6].y, h_pos[6].z);
+    h_vel[21] = make_double3(h_vel[6].x, h_vel[6].y, h_vel[6].z + 0.01263);
+    h_pos[22] = make_double3(h_pos[6].x + 185.5, h_pos[6].y, h_pos[6].z);
+    h_vel[22] = make_double3(h_vel[6].x, h_vel[6].y, h_vel[6].z + 0.01428);
+
+    // URANUS: Titania (23), Oberon (24), Umbriel (25), Ariel (26), Miranda (27)
+    h_pos[23] = make_double3(h_pos[7].x + 435.9, h_pos[7].y, h_pos[7].z);
+    h_vel[23] = make_double3(h_vel[7].x, h_vel[7].y, h_vel[7].z + 0.00364);
+    h_pos[24] = make_double3(h_pos[7].x + 583.5, h_pos[7].y, h_pos[7].z);
+    h_vel[24] = make_double3(h_vel[7].x, h_vel[7].y, h_vel[7].z + 0.00315);
+    h_pos[25] = make_double3(h_pos[7].x + 266.0, h_pos[7].y, h_pos[7].z);
+    h_vel[25] = make_double3(h_vel[7].x, h_vel[7].y, h_vel[7].z + 0.00467);
+    h_pos[26] = make_double3(h_pos[7].x + 191.0, h_pos[7].y, h_pos[7].z);
+    h_vel[26] = make_double3(h_vel[7].x, h_vel[7].y, h_vel[7].z + 0.00551);
+    h_pos[27] = make_double3(h_pos[7].x + 129.4, h_pos[7].y, h_pos[7].z);
+    h_vel[27] = make_double3(h_vel[7].x, h_vel[7].y, h_vel[7].z + 0.00666);
+
+    // NEPTUNE: Triton (28) - RETROGRADE
+    h_pos[28] = make_double3(h_pos[8].x + 354.7, h_pos[8].y, h_pos[8].z);
+    h_vel[28] = make_double3(h_vel[8].x, h_vel[8].y, h_vel[8].z - 0.00439);
+
+    // --- RECALCULATE MOMENTUM BALANCE (Sun's wobble must account for moons too) ---
+    double3 netMomentum = make_double3(0.0, 0.0, 0.0);
+    for (int i = 1; i < NUM_BODIES; i++) {
+        netMomentum.x += h_mass[i] * h_vel[i].x;
+        netMomentum.y += h_mass[i] * h_vel[i].y;
+        netMomentum.z += h_mass[i] * h_vel[i].z;
+    }
+    h_vel[0].x = -netMomentum.x / h_mass[0];
+    h_vel[0].y = -netMomentum.y / h_mass[0];
+    h_vel[0].z = -netMomentum.z / h_mass[0];
+
+    // 1. Instantiate state and resource containers
+    NavState navState;
+    GPUResources resources;
+    navState.window = window; // Store it here!
+
+    // 2. Global Physics Memory Allocation (Required for both modes)
+    cudaMalloc(&resources.d_mass, NUM_BODIES * sizeof(double));
+    cudaMalloc(&resources.d_radius, NUM_BODIES * sizeof(double));
+    cudaMalloc(&resources.d_pos, NUM_BODIES * sizeof(double3));
+    cudaMalloc(&resources.d_vel, NUM_BODIES * sizeof(double3));
+    cudaMalloc(&resources.d_history, NUM_BODIES * HISTORY_FRAMES * sizeof(double3));
+    cudaMalloc(&resources.d_spin, NUM_BODIES * sizeof(double3));
+
+    // Copy initial data to GPU
+    cudaMemcpy(resources.d_mass, h_mass, NUM_BODIES * sizeof(double), cudaMemcpyHostToDevice);
+    cudaMemcpy(resources.d_radius, h_radius, NUM_BODIES * sizeof(double), cudaMemcpyHostToDevice);
+    cudaMemcpy(resources.d_pos, h_pos, NUM_BODIES * sizeof(double3), cudaMemcpyHostToDevice);
+    cudaMemcpy(resources.d_vel, h_vel, NUM_BODIES * sizeof(double3), cudaMemcpyHostToDevice);
+    cudaMemcpy(resources.d_spin, h_spin, NUM_BODIES * sizeof(double3), cudaMemcpyHostToDevice);
+
+    // 3. OpenGL Buffer Allocation & CUDA Interop
+    // (Ensure these GLuints are members of the resources struct)
+    setupOpenGLBuffers(resources);
+
+    // 4. Navigation Search Memory Allocation
+    initNavBuffers(resources, TOTAL_SIMS, SWARM_SIZE, navState.ephemerisFrames);
+
+    // 5. Mode-Specific Setup
+    if (navState.isNavMode) {
+        printf("--- NAV COMPUTER: INITIALIZING ---\n");
+        loadAndUnpackEphemeris("ephemeris.bin", resources, navState);
+
+        // ALWAYS calculate initial Pos/Vel just in case we need to run searches
+        double3 earthStartPos, earthStartVel, earthNextPos;
+        cudaMemcpy(&earthStartPos, &resources.d_history[3 * HISTORY_FRAMES + 0], sizeof(double3), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&earthNextPos, &resources.d_history[3 * HISTORY_FRAMES + 1], sizeof(double3), cudaMemcpyDeviceToHost);
+
+        earthStartVel.x = (earthNextPos.x - earthStartPos.x) / navState.dt;
+        earthStartVel.y = (earthNextPos.y - earthStartPos.y) / navState.dt;
+        earthStartVel.z = (earthNextPos.z - earthStartPos.z) / navState.dt;
+
+        // FIXED: Set strictly to Earth Center. The GPU will add the parking orbit radius!
+        navState.initialPos = make_double3(earthStartPos.x, earthStartPos.y, earthStartPos.z);
+        navState.initialVel = make_double3(earthStartVel.x, earthStartVel.y, earthStartVel.z);
+        camDistance = 1000.0f; // Zoom in on Earth for the launch
+
+        // --- NEW: AUTO-LOAD PIPELINE ---
+        if (fileExists("ship_trajectory.bin")) {
+            printf("\n--- FOUND EXISTING PHASE 2 DATA. AUTO-LOADING PLAYBACK ---\n");
+            loadShipTrajectory("ship_trajectory.bin", resources, navState);
+            navState.focusCameraID = 99; // Snap to ship
+            navState.trailFocusID = 3;   // Trail relative to Moon
+            navState.playbackSavedMode = true;
+            navState.hasSavedShip = true;
+        }
+        else if (fileExists("phase1_survivors.bin")) {
+            printf("\n--- FOUND EXISTING PHASE 1 DATA. AUTO-LOADING SURVIVORS ---\n");
+            loadSurvivors("phase1_survivors.bin", resources, navState);
+            printf("Press '2' to begin Phase 2 LOI Search.\n");
+
+            navState.phase1Complete = true;
+
+            // --- GENERATE THE SURVIVOR PREVIEW ---
+            int previewThreads = (navState.survivorCount < SWARM_SIZE) ? navState.survivorCount : SWARM_SIZE;
+
+            generateSurvivorPreview_Kernel << <1, previewThreads >> > (
+                resources.d_history, navState.ephemerisFrames, navState.dt,
+				navState.initialPos, navState.initialVel, navState.engineAccel, navState.planeU, navState.planeV,
+                navState.survivorCount, resources.d_survivorPitch, resources.d_survivorYaw,
+                resources.d_swarmHistory
+                );
+            cudaDeviceSynchronize();
+
+            // --- FIXED: Push paths to OpenGL VBO securely via CUDA ---
+            float4* d_swarm_vbo_pos;
+            size_t bytes;
+            cudaGraphicsMapResources(1, &resources.cudaSwarmVboResource, 0);
+            cudaGraphicsResourceGetMappedPointer((void**)&d_swarm_vbo_pos, &bytes, resources.cudaSwarmVboResource);
+
+            int pointsPerPath = (navState.ephemerisFrames - 1) / 100 + 1;
+            updateSwarmVboKernel << <1, SWARM_SIZE >> > (d_swarm_vbo_pos, resources.d_swarmHistory, resources.d_history, navState.ephemerisFrames, pointsPerPath, navState.trailFocusID);
+
+            cudaGraphicsUnmapResources(1, &resources.cudaSwarmVboResource, 0);
+
+            navState.validTrailPoints = 0;
+            navState.trailHead = 0;
+        }
+        else {
+            printf("\n--- READY FOR PHASE 1. Press '1' to begin TLI Search. ---\n");
+        }
+    }
+    else {
+        printf("--- STARTING LIVE PHYSICS MODE ---\n");
+        // We use navState.physThread and navState.dt
+        navState.physThread = std::thread(physicsWorker,
+            resources.d_pos,
+            resources.d_vel,
+            resources.d_mass,
+            resources.d_spin,
+            resources.d_history,
+            NUM_BODIES,
+            navState.dt,
+            navState.stepsPerFrame
+        );
+    }
+
+
+    // -------------------------------------------------------------------------------------------
+    // --- MAIN RENDER LOOP (Handles Both Modes) ---
+    // -------------------------------------------------------------------------------------------
+    // Variables for Auto-Saving Ephemeris
+    bool hasExported = false;
+    const double SECONDS_IN_WEEK = 7.0 * 24.0 * 60.0 * 60.0; // 604,800 seconds
+    int focusCameraID = 3; // 3 = Earth, 9 = Moon, 99 = Spaceship
+    double lastFrameTime = glfwGetTime();
+
+    // --- GPU BYPASS CACHE VARIABLES ---
+    // These allow the camera to fly around smoothly without waiting for the GPU
+    glm::vec3 cachedCamTarget(0.0f);
+    glm::vec3 cachedTrailAnchor(0.0f);
+    bool firstFrame = true;
+
+    while (!glfwWindowShouldClose(window)) {
+        // Task 1: Inputs & Logic
+        handleInputs(window, navState, resources);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        if (!navState.isNavMode) checkAutoSave(resources, navState);
+
+        // --- SAVE / LOAD SHIP TRAJECTORY ---
+        // Press 'O' to Output (Save) after a successful search
+        if (glfwGetKey(window, GLFW_KEY_O) == GLFW_PRESS && navState.searchComplete && !navState.hasSavedShip) {
+            exportShipTrajectory(resources.d_shipHistory, navState.ephemerisFrames, "ship_trajectory.bin");
+            navState.hasSavedShip = true;
+        }
+
+        // Press 'I' to Input (Load) to skip the search entirely
+        if (glfwGetKey(window, GLFW_KEY_I) == GLFW_PRESS && !navState.searchComplete && !navState.hasLoadedShip) {
+            loadShipTrajectory("ship_trajectory.bin", resources, navState);
+            navState.hasLoadedShip = true;
+        }
+
+
+        // ==========================================
+        // Task 2: Time Management
+        // ==========================================
+        double currentFrameTime = glfwGetTime();
+        double deltaTime = currentFrameTime - lastFrameTime;
+        lastFrameTime = currentFrameTime;
+
+        if (!navState.isNavMode && sharedHistoryHead.load() == 0) {
+            glfwSwapBuffers(window);
+            glfwPollEvents();
+            continue;
+        }
+
+        int renderFrame = 0;
+        if (navState.isNavMode) {
+            renderFrame = (int)navState.playbackFrame;
+
+            // Allow time to play if search is fully complete OR if we are previewing Phase 1
+            bool isPreviewingPhase1 = navState.phase1Complete && !navState.isSearchingPhase2 && !navState.phase2Complete;
+
+            if (navState.searchComplete || isPreviewingPhase1) {
+                navState.playbackFrame += (navState.playbackSpeed * 60.0) * deltaTime;
+                if (navState.playbackFrame >= navState.ephemerisFrames)
+                    navState.playbackFrame = 0;
+            }
+        }
+        else {
+            renderFrame = (sharedHistoryHead.load() - 1 + HISTORY_FRAMES) % HISTORY_FRAMES;
+        }
+
+        // --- LIVE TELEMETRY UPDATE ---
+        if (navState.isNavMode && navState.searchComplete) {
+            std::stringstream ss;
+            ss << "NAV COMPUTER | Frame: " << (int)navState.playbackFrame
+                << " | Speed: " << std::fixed << std::setprecision(3) << navState.playbackSpeed << "x";
+            glfwSetWindowTitle(window, ss.str().c_str());
+        }
+
+        // ==========================================
+        // Task 4: Navigation Search Sync & Finalization
+        // ==========================================
+        if (navState.isNavMode && !navState.playbackSavedMode) {
+            int currentBatch = navState.currentSearchBatch.load();
+
+            // 1. Title bar and VBO updates during search
+            if (currentBatch > navState.lastRenderedBatch) {
+
+                // Only update the swarm geometry if Phase 1 is actively running
+                if (navState.isSearchingPhase1 && currentBatch <= TOTAL_SIMS) {
+                    float4* d_swarm_vbo_pos;
+                    size_t bytes;
+                    cudaGraphicsMapResources(1, &resources.cudaSwarmVboResource, 0);
+                    cudaGraphicsResourceGetMappedPointer((void**)&d_swarm_vbo_pos, &bytes, resources.cudaSwarmVboResource);
+
+                    int pointsPerPath = (navState.ephemerisFrames - 1) / 100 + 1;
+                    updateSwarmVboKernel << <1, SWARM_SIZE >> > (d_swarm_vbo_pos, resources.d_swarmHistory, resources.d_history, navState.ephemerisFrames, pointsPerPath, navState.trailFocusID);
+
+                    cudaGraphicsUnmapResources(1, &resources.cudaSwarmVboResource, 0);
+                }
+
+                // Smoothly update Title UI depending on which phase is running
+                int maxSims = TOTAL_SIMS;
+                if (navState.isSearchingPhase2 && navState.survivorCount > 0) {
+                    maxSims = navState.survivorCount * (TOTAL_SIMS / navState.survivorCount);
+                }
+
+                std::stringstream ss;
+                ss << "NAV COMPUTER | SEARCHING: " << (int)((float)currentBatch * 100.0f / maxSims) << "%";
+                glfwSetWindowTitle(window, ss.str().c_str());
+
+                navState.lastRenderedBatch = currentBatch;
+            }
+
+            // 2. Did the background thread finish the ENTIRE search? Evaluate the winner!
+            if (navState.searchComplete && navState.bestId == -1) {
+                findWinnerOnCPU(navState, resources);
+
+                // Generate the winning path for the camera to follow
+                cudaMalloc(&resources.d_shipHistory, navState.ephemerisFrames * sizeof(double3));
+                generateShipHistoryKernel << <1, 1 >> > (
+                    resources.d_history, resources.d_shipHistory, navState.ephemerisFrames, navState.dt,
+					navState.initialPos, navState.initialVel, navState.engineAccel, navState.planeU, navState.planeV,
+                    navState.bestPitch, navState.bestYaw,
+                    navState.bestBurnFrame, navState.bestBurnDirPitch, navState.bestBurnDirYaw
+                    );
+
+                // Wait for the path to actually be built before the camera looks at it!
+                cudaDeviceSynchronize();
+
+                glfwSetWindowTitle(window, "NAV COMPUTER | SEARCH COMPLETE");
+
+                // --- NEW: AUTO-SAVE PHASE 2 ---
+                exportShipTrajectory(resources.d_shipHistory, navState.ephemerisFrames, "ship_trajectory.bin");
+                navState.hasSavedShip = true;
+
+                // Snap camera to the newly found ship!
+                navState.focusCameraID = 99;
+                navState.trailFocusID = 9;
+            }
+        }
+
+        // --- Task 3, 5, 6 Setup: GPU BYPASS LOGIC ---
+        // We only ask the GPU for updates if:
+        // 1. We are in Live Physics Mode
+        // 2. The Search is 100% Complete
+        // 3. It's the very first frame
+        bool shouldUpdateGPU = !navState.isNavMode || navState.searchComplete || firstFrame;
+
+        if (shouldUpdateGPU) {
+            // Task 3: Fetch Camera Target
+            double3 h_targetPos;
+            int actualTargetID = navState.focusCameraID;
+            
+            if (actualTargetID == 99 && (!navState.searchComplete || resources.d_shipHistory == nullptr)) {
+                actualTargetID = 3;
+            }
+
+            if (actualTargetID == 99) {
+                cudaMemcpy(&h_targetPos, &resources.d_shipHistory[renderFrame], sizeof(double3), cudaMemcpyDeviceToHost);
+            }
+            else {
+                cudaMemcpy(&h_targetPos, &resources.d_history[actualTargetID * HISTORY_FRAMES + renderFrame], sizeof(double3), cudaMemcpyDeviceToHost);
+            }
+            cachedCamTarget = glm::vec3((float)h_targetPos.x, (float)h_targetPos.y, (float)h_targetPos.z);
+
+            // Task 5: GPU Updates (Physics -> Visuals)
+            double3 camPosCUDA = make_double3(cachedCamTarget.x, cachedCamTarget.y, cachedCamTarget.z);
+            updateVisualBuffers(resources, navState, renderFrame, navState.dt, camPosCUDA); 
+
+            // Fetch Trail Anchor
+            double3 h_anchorPos;
+            cudaMemcpy(&h_anchorPos, &resources.d_history[navState.trailFocusID * HISTORY_FRAMES + renderFrame], sizeof(double3), cudaMemcpyDeviceToHost);
+            cachedTrailAnchor = glm::vec3((float)h_anchorPos.x, (float)h_anchorPos.y, (float)h_anchorPos.z);
+
+            firstFrame = false;
+        }
+
+        // CPU-Side Camera Math (Using Cached Variables)
+        glm::vec3 cameraPos = calculateCameraPos(cachedCamTarget, camDistance, camPitch, camYaw);
+        glm::mat4 projection = glm::perspective(glm::radians(45.0f), 1024.0f / 768.0f, 0.1f, 100000000.0f);
+        glm::mat4 view = glm::lookAt(cameraPos, cachedCamTarget, glm::vec3(0.0f, 1.0f, 0.0f));
+
+        // Task 6: Rendering
+        glUseProgram(trailShaderProgram);
+        glUniform3fv(glGetUniformLocation(trailShaderProgram, "trailAnchorPos"), 1, glm::value_ptr(cachedTrailAnchor));
+        renderScene(navState, resources, projection, view, shaderProgram, trailShaderProgram, cachedTrailAnchor);
+
+        glfwSwapBuffers(window);
+        glfwPollEvents();
+    }
+
+    // --- CLEAN SHUTDOWN ---
+    if (!navState.isNavMode) {
+        simulationRunning = false;
+        if (navState.physThread.joinable()) navState.physThread.join();
+    }
+    else {
+        if (navState.searchThread.joinable()) navState.searchThread.join();
+        if (navState.phase2Thread.joinable()) navState.phase2Thread.join(); // <--- ADD THIS LINE
+    }
+
+    // Free CUDA Resources
+    cudaFree(resources.d_mass);
+    cudaFree(resources.d_radius);
+    cudaFree(resources.d_pos);
+    cudaFree(resources.d_vel);
+    cudaFree(resources.d_history);
+    cudaFree(resources.d_spin);
+    cudaFree(resources.d_bestMissDist);
+    cudaFree(resources.d_bestPitch);
+    cudaFree(resources.d_bestYaw);
+    cudaFree(resources.d_bestFrames);
+    cudaFree(resources.d_bestFlipFrame);
+    cudaFree(resources.d_swarmHistory);
+    if (resources.d_shipHistory) cudaFree(resources.d_shipHistory);
+
+    // Free OpenGL Resources
+    glDeleteVertexArrays(1, &resources.VAO);
+    glDeleteBuffers(1, &resources.VBO);
+    glDeleteVertexArrays(1, &resources.trailVAO);
+    glDeleteBuffers(1, &resources.trailVBO);
+    glDeleteVertexArrays(1, &resources.shipVAO);
+    glDeleteBuffers(1, &resources.shipVBO);
+    glDeleteVertexArrays(1, &resources.shipTrailVAO);
+    glDeleteBuffers(1, &resources.shipTrailVBO);
+    glDeleteVertexArrays(1, &resources.swarmVAO);
+    glDeleteBuffers(1, &resources.swarmVBO);
+
+    glfwTerminate();
+    return 0;
+}

@@ -1,0 +1,559 @@
+#include <iostream>
+#include <cmath>
+
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+
+// OpenGL
+#include <GL/glew.h>
+#include <GLFW/glfw3.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
+
+// CUDA
+#include <cuda_runtime.h>
+#include <device_launch_parameters.h>
+#include <cuda_gl_interop.h>
+
+// --------------------------------------------------------
+// SIMULATION CONSTANTS: THE SOLAR SYSTEM
+// --------------------------------------------------------
+#define NUM_BODIES 9 // Sun + 8 Planets
+#define HISTORY_FRAMES 100000
+#define G_CONST 6.674e-5
+#define C_SPEED 299.792458
+#define TRAIL_LENGTH 2000 
+
+// --------------------------------------------------------
+// CAMERA SYSTEM
+// --------------------------------------------------------
+float camDistance = 400000.0f; // Zoomed WAY out to see the inner solar system
+float camYaw = 0.0f;
+float camPitch = 0.5f;
+glm::vec3 camTarget = glm::vec3(0.0f, 0.0f, 0.0f);
+
+float lastX = 512, lastY = 384;
+bool firstMouse = true;
+
+void mouse_callback(GLFWwindow* window, double xpos, double ypos) {
+    if (firstMouse) { lastX = xpos; lastY = ypos; firstMouse = false; }
+    float xoffset = xpos - lastX;
+    float yoffset = lastY - ypos;
+    lastX = xpos; lastY = ypos;
+
+    float sensitivity = 0.005f;
+    camYaw -= xoffset * sensitivity;
+    camPitch += yoffset * sensitivity;
+
+    if (camPitch > 1.5f) camPitch = 1.5f;
+    if (camPitch < -1.5f) camPitch = -1.5f;
+}
+
+void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
+    // Massive zoom speed for Solar System distances
+    camDistance -= yoffset * 50000.0f;
+    if (camDistance < 100.0f) camDistance = 100.0f;
+    if (camDistance > 10000000.0f) camDistance = 10000000.0f;
+}
+
+// --------------------------------------------------------
+// PLANET SHADERS (With Planet ID and Visual Scaling)
+// --------------------------------------------------------
+const char* vertexShaderSource = R"(
+    #version 330 core
+    layout (location = 0) in vec4 aPos; 
+    out float vRadius; 
+    out float vPlanetID;
+    void main() {
+        gl_Position = vec4(aPos.xyz, 1.0);
+        vRadius = aPos.w;
+        vPlanetID = float(gl_VertexID); // Automatically assigns 0 to Sun, 1 to Mercury, etc.
+    }
+)";
+
+const char* geometryShaderSource = R"(
+    #version 330 core
+    layout (points) in;
+    layout (triangle_strip, max_vertices = 4) out;
+
+    in float vRadius[];
+    in float vPlanetID[];
+    
+    out vec2 UV; 
+    out float fragPlanetID; 
+
+    uniform mat4 view;
+    uniform mat4 projection;
+
+    void main() {
+        vec4 viewPos = view * gl_in[0].gl_Position;
+        fragPlanetID = vPlanetID[0];
+        
+        // VISUAL SCALING: The physics engine uses real radius, but we draw them massive so they don't vanish
+        float r;
+        if (fragPlanetID < 0.5) {
+            r = 15000.0; // The Sun
+        } else {
+            r = 3000.0;  // All other planets
+        }
+        
+        gl_Position = projection * (viewPos + vec4(-r, r, 0.0, 0.0));
+        UV = vec2(-1.0, 1.0);
+        EmitVertex();
+        
+        gl_Position = projection * (viewPos + vec4(-r, -r, 0.0, 0.0));
+        UV = vec2(-1.0, -1.0);
+        EmitVertex();
+        
+        gl_Position = projection * (viewPos + vec4(r, r, 0.0, 0.0));
+        UV = vec2(1.0, 1.0);
+        EmitVertex();
+        
+        gl_Position = projection * (viewPos + vec4(r, -r, 0.0, 0.0));
+        UV = vec2(1.0, -1.0);
+        EmitVertex();
+        
+        EndPrimitive();
+    }
+)";
+
+const char* fragmentShaderSource = R"(
+    #version 330 core
+    in vec2 UV; 
+    in float fragPlanetID;
+    out vec4 FragColor;
+    
+    void main() {
+        float r2 = dot(UV, UV);
+        if (r2 > 1.0) discard;
+        
+        float z = sqrt(max(1.0 - r2, 0.0));
+        vec3 normal = normalize(vec3(UV.x, UV.y, z));
+        vec3 lightDir = normalize(vec3(1.0, 1.0, 1.0)); 
+        
+        int id = int(fragPlanetID + 0.5);
+        vec3 baseColor;
+        
+        // NASA Planet Colors
+        if (id == 0) baseColor = vec3(1.0, 0.9, 0.2);      // Sun (Yellow)
+        else if (id == 1) baseColor = vec3(0.6, 0.6, 0.6); // Mercury (Gray)
+        else if (id == 2) baseColor = vec3(0.9, 0.8, 0.5); // Venus (Pale Yellow)
+        else if (id == 3) baseColor = vec3(0.2, 0.5, 1.0); // Earth (Blue)
+        else if (id == 4) baseColor = vec3(0.8, 0.3, 0.1); // Mars (Red)
+        else if (id == 5) baseColor = vec3(0.8, 0.6, 0.4); // Jupiter (Orange)
+        else if (id == 6) baseColor = vec3(0.9, 0.8, 0.6); // Saturn (Pale Gold)
+        else if (id == 7) baseColor = vec3(0.5, 0.8, 0.9); // Uranus (Light Blue)
+        else if (id == 8) baseColor = vec3(0.1, 0.2, 0.8); // Neptune (Dark Blue)
+        
+        float diffuse = max(dot(normal, lightDir), 0.0);
+        float ambient = 0.15;
+        
+        // Make the Sun glow instead of receiving shadows
+        if (id == 0) { diffuse = 1.0; ambient = 1.0; }
+        
+        FragColor = vec4(baseColor * (diffuse + ambient), 1.0);
+    }
+)";
+
+// --------------------------------------------------------
+// TRAIL SHADERS
+// --------------------------------------------------------
+const char* trailVertexShaderSource = R"(
+    #version 330 core
+    layout (location = 0) in vec4 aPos; 
+    uniform mat4 view;
+    uniform mat4 projection;
+    out float bodyId;
+    void main() {
+        gl_Position = projection * view * vec4(aPos.xyz, 1.0);
+        gl_PointSize = 2.0; 
+        bodyId = aPos.w;
+    }
+)";
+
+const char* trailFragmentShaderSource = R"(
+    #version 330 core
+    in float bodyId;
+    out vec4 FragColor;
+    void main() {
+        int id = int(bodyId + 0.5);
+        vec3 color;
+        if (id == 0) color = vec3(1.0, 0.9, 0.2); 
+        else if (id == 1) color = vec3(0.6, 0.6, 0.6); 
+        else if (id == 2) color = vec3(0.9, 0.8, 0.5); 
+        else if (id == 3) color = vec3(0.2, 0.5, 1.0); 
+        else if (id == 4) color = vec3(0.8, 0.3, 0.1); 
+        else if (id == 5) color = vec3(0.8, 0.6, 0.4); 
+        else if (id == 6) color = vec3(0.9, 0.8, 0.6); 
+        else if (id == 7) color = vec3(0.5, 0.8, 0.9); 
+        else if (id == 8) color = vec3(0.1, 0.2, 0.8); 
+        
+        FragColor = vec4(color, 0.6); // 60% opacity for trails
+    }
+)";
+
+// --------------------------------------------------------
+// CUDA KERNELS
+// --------------------------------------------------------
+__global__ void physicsKernel(double3* pos, double3* vel, double* mass, double3* history, int historyHead, int numBodies, double dt, int subSteps) {
+    int i = threadIdx.x;
+    if (i >= numBodies) return;
+
+    // 1. Create shared memory for positions
+    // This is shared across all 9 threads and is VERY fast
+    __shared__ double3 s_pos[NUM_BODIES];
+    __shared__ double s_mass[NUM_BODIES];
+
+    // 2. Load initial state from Global to Shared
+    s_pos[i] = pos[i];
+    s_mass[i] = mass[i];
+    double3 myVel = vel[i];
+    __syncthreads();
+
+    for (int step = 0; step < subSteps; step++) {
+        double3 accel = make_double3(0.0, 0.0, 0.0);
+
+        // 3. Gravity calculation now pulls from Shared Memory
+#pragma unroll // Hint to compiler to flatten the loop
+        for (int j = 0; j < NUM_BODIES; j++) {
+            if (i == j) continue;
+
+            double3 otherPos = s_pos[j];
+            double dx = otherPos.x - s_pos[i].x;
+            double dy = otherPos.y - s_pos[i].y;
+            double dz = otherPos.z - s_pos[i].z;
+            double distSqr = dx * dx + dy * dy + dz * dz + 1e-6;
+            double invDist = rsqrt(distSqr); // Faster than 1/sqrt
+
+            double f_over_m = (G_CONST * s_mass[j]) / distSqr;
+            accel.x += f_over_m * dx * invDist;
+            accel.y += f_over_m * dy * invDist;
+            accel.z += f_over_m * dz * invDist;
+        }
+
+        // 4. Integrate Physics in registers
+        myVel.x += accel.x * dt;
+        myVel.y += accel.y * dt;
+        myVel.z += accel.z * dt;
+
+        s_pos[i].x += myVel.x * dt;
+        s_pos[i].y += myVel.y * dt;
+        s_pos[i].z += myVel.z * dt;
+
+        // 5. Update history (Global Memory)
+        // Note: Global writes are asynchronous, so we don't wait for them
+        int currentWriteIdx = (historyHead + step) % HISTORY_FRAMES;
+        history[i * HISTORY_FRAMES + currentWriteIdx] = s_pos[i];
+
+        // 6. This sync is now MUCH faster because it's only syncing Shared Memory
+        __syncthreads();
+    }
+
+    // 7. Write final state back to Global Memory for next frame
+    pos[i] = s_pos[i];
+    vel[i] = myVel;
+}
+
+__global__ void observationKernel(float4* vbo, double3* history, double* radius, int currentFrame, int numBodies, double dt, double3 camPos) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= numBodies) return;
+
+    double3 currentPos = history[i * HISTORY_FRAMES + currentFrame];
+    double dx = currentPos.x - camPos.x;
+    double dy = currentPos.y - camPos.y;
+    double dz = currentPos.z - camPos.z;
+    double distToCam = sqrt(dx * dx + dy * dy + dz * dz);
+
+    double lightTravelTime = distToCam / C_SPEED;
+    int framesBack = (int)(lightTravelTime / dt);
+    if (framesBack >= HISTORY_FRAMES) framesBack = HISTORY_FRAMES - 1;
+
+    int targetFrame = currentFrame - framesBack;
+    if (targetFrame < 0) targetFrame += HISTORY_FRAMES;
+
+    double3 observedPos = history[i * HISTORY_FRAMES + targetFrame];
+    vbo[i] = make_float4((float)observedPos.x, (float)observedPos.y, (float)observedPos.z, (float)radius[i]);
+}
+
+__global__ void updateTrailKernel(float4* trailVbo, double3* history, int currentFrame, int trailHead, int numBodies, int maxTrailLength) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= numBodies) return;
+    double3 pos = history[i * HISTORY_FRAMES + currentFrame];
+    trailVbo[i * maxTrailLength + trailHead] = make_float4((float)pos.x, (float)pos.y, (float)pos.z, (float)i);
+}
+
+// --------------------------------------------------------
+// MAIN APPLICATION
+// --------------------------------------------------------
+int main() {
+    glfwInit();
+    GLFWwindow* window = glfwCreateWindow(1024 * 2, 768 * 2, "Full Solar System Orbit", NULL, NULL);
+    glfwMakeContextCurrent(window);
+    glfwSetCursorPosCallback(window, mouse_callback);
+    glfwSetScrollCallback(window, scroll_callback);
+    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+
+    glewExperimental = GL_TRUE;
+    glewInit();
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_PROGRAM_POINT_SIZE);
+
+    // --- 1. PLANET SHADERS ---
+    GLuint vertexShader = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vertexShader, 1, &vertexShaderSource, NULL);
+    glCompileShader(vertexShader);
+    GLuint geometryShader = glCreateShader(GL_GEOMETRY_SHADER);
+    glShaderSource(geometryShader, 1, &geometryShaderSource, NULL);
+    glCompileShader(geometryShader);
+    GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(fragmentShader, 1, &fragmentShaderSource, NULL);
+    glCompileShader(fragmentShader);
+    GLuint shaderProgram = glCreateProgram();
+    glAttachShader(shaderProgram, vertexShader);
+    glAttachShader(shaderProgram, geometryShader);
+    glAttachShader(shaderProgram, fragmentShader);
+    glLinkProgram(shaderProgram);
+
+    // --- 2. TRAIL SHADERS ---
+    GLuint tVertexShader = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(tVertexShader, 1, &trailVertexShaderSource, NULL);
+    glCompileShader(tVertexShader);
+    GLuint tFragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(tFragmentShader, 1, &trailFragmentShaderSource, NULL);
+    glCompileShader(tFragmentShader);
+    GLuint trailShaderProgram = glCreateProgram();
+    glAttachShader(trailShaderProgram, tVertexShader);
+    glAttachShader(trailShaderProgram, tFragmentShader);
+    glLinkProgram(trailShaderProgram);
+
+    // --- TRUE SCALE INITIALIZATION (NASA JPL DE440 - J2000.0 EPOCH) ---
+        // Mass in 10^24 kg (NASA Planetary Fact Sheet)
+    double h_mass[NUM_BODIES] = {
+        1988500.0,       // 0: Sun
+        0.330103,        // 1: Mercury
+        4.86731,         // 2: Venus
+        5.972167,        // 3: Earth
+        0.641691,        // 4: Mars
+        1898.125,        // 5: Jupiter
+        568.317,         // 6: Saturn
+        86.8103,         // 7: Uranus
+        102.410          // 8: Neptune
+    };
+
+    // Radius in Megameters (Mm)
+    double h_radius[NUM_BODIES] = {
+        695.700,         // Sun
+        2.4397,          // Mercury
+        6.0518,          // Venus
+        6.3710,          // Earth
+        3.3895,          // Mars
+        69.911,          // Jupiter
+        58.232,          // Saturn
+        25.362,          // Uranus
+        24.622           // Neptune
+    };
+
+    double3 h_pos[NUM_BODIES];
+    double3 h_vel[NUM_BODIES];
+
+    // Heliocentric J2000 State Vectors (Mapped: X, Z, Y -> OpenGL X, Y, Z)
+    // 0: Sun
+    h_pos[0] = make_double3(0.0, 0.0, 0.0);
+    h_vel[0] = make_double3(0.0, 0.0, 0.0);
+
+    // 1: Mercury
+    h_pos[1] = make_double3(-25.62447565355755e3, -4.068468205562711e3, -42.34091673898144e3);
+    h_vel[1] = make_double3(0.037751965610815754, -0.005085350702157147, -0.015401309852277028);
+
+    // 2: Venus
+    h_pos[2] = make_double3(-107.5055375535515e3, 6.117144933909774e3, -3.451076412199086e3);
+    h_vel[2] = make_double3(0.001111685955620922, -0.000305844898132801, -0.03487373981896791);
+
+    // 3: Earth
+    h_pos[3] = make_double3(-25.21091186847066e3, 0.0220268593306138e3, 144.9279120391311e3);
+    h_vel[3] = make_double3(-0.0298396509490013, 0.0000021617255760, -0.0051996307223616);
+
+    // 4: Mars
+    h_pos[4] = make_double3(207.9961427181057e3, -5.246305608759557e3, -7.007412140417647e3);
+    h_vel[4] = make_double3(0.0012953267568551, 0.0006277636605036, 0.0253813876003714);
+
+    // 5: Jupiter
+    h_pos[5] = make_double3(597.1959454152565e3, -15.04900609337574e3, 440.5368367924765e3);
+    h_vel[5] = make_double3(-0.0078170792376993, 0.0001799738012625, 0.0106263590504786);
+
+    // 6: Saturn
+    h_pos[6] = make_double3(958.5567364175317e3, -39.51563859666018e3, 979.8441995817293e3);
+    h_vel[6] = make_double3(-0.0070763991275988, 0.0003050800600494, 0.0066530635206307);
+
+    // 7: Uranus
+    h_pos[7] = make_double3(2137.684074219468e3, -32.39884501257404e3, -1952.135967923366e3);
+    h_vel[7] = make_double3(0.0046554804342269, -0.0000388713788737, 0.0048604987050549);
+
+    // 8: Neptune
+    h_pos[8] = make_double3(2511.874136952865e3, 25.41344265691932e3, -3716.913045330366e3);
+    h_vel[8] = make_double3(0.0044673893322106, -0.0001018898150493, 0.0031109033481285);
+
+    // --- CRITICAL: MOMENTUM BALANCING (Center of Mass Fix) ---
+    // Since NASA gives heliocentric data, but we want the Sun to be physically 
+    // correct (it wobbles based on the planets), we must give the Sun an 
+    // initial velocity so the total system momentum is zero.
+    double3 netMomentum = make_double3(0.0, 0.0, 0.0);
+    for (int i = 1; i < NUM_BODIES; i++) {
+        netMomentum.x += h_mass[i] * h_vel[i].x;
+        netMomentum.y += h_mass[i] * h_vel[i].y;
+        netMomentum.z += h_mass[i] * h_vel[i].z;
+    }
+    h_vel[0].x = -netMomentum.x / h_mass[0];
+    h_vel[0].y = -netMomentum.y / h_mass[0];
+    h_vel[0].z = -netMomentum.z / h_mass[0];
+
+    // --- ALLOCATE CUDA MEMORY ---
+    double* d_mass, * d_radius;
+    double3* d_pos, * d_vel, * d_history;
+    cudaMalloc(&d_mass, NUM_BODIES * sizeof(double));
+    cudaMalloc(&d_radius, NUM_BODIES * sizeof(double));
+    cudaMalloc(&d_pos, NUM_BODIES * sizeof(double3));
+    cudaMalloc(&d_vel, NUM_BODIES * sizeof(double3));
+    cudaMalloc(&d_history, NUM_BODIES * HISTORY_FRAMES * sizeof(double3));
+
+    cudaMemcpy(d_mass, h_mass, NUM_BODIES * sizeof(double), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_radius, h_radius, NUM_BODIES * sizeof(double), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_pos, h_pos, NUM_BODIES * sizeof(double3), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_vel, h_vel, NUM_BODIES * sizeof(double3), cudaMemcpyHostToDevice);
+
+    // --- ALLOCATE OPENGL PLANET VBO ---
+    GLuint VBO, VAO;
+    glGenVertexArrays(1, &VAO);
+    glGenBuffers(1, &VBO);
+    glBindVertexArray(VAO);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    glBufferData(GL_ARRAY_BUFFER, NUM_BODIES * sizeof(float4), NULL, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)0);
+    glEnableVertexAttribArray(0);
+
+    struct cudaGraphicsResource* cudaVboResource;
+    cudaGraphicsGLRegisterBuffer(&cudaVboResource, VBO, cudaGraphicsMapFlagsNone);
+
+    // --- ALLOCATE OPENGL TRAIL VBO ---
+    GLuint trailVBO, trailVAO;
+    glGenVertexArrays(1, &trailVAO);
+    glGenBuffers(1, &trailVBO);
+    glBindVertexArray(trailVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, trailVBO);
+
+    float4* h_trails = new float4[NUM_BODIES * TRAIL_LENGTH];
+    for (int i = 0; i < NUM_BODIES * TRAIL_LENGTH; i++) h_trails[i] = make_float4(nanf(""), nanf(""), nanf(""), 0.0f);
+    glBufferData(GL_ARRAY_BUFFER, NUM_BODIES * TRAIL_LENGTH * sizeof(float4), h_trails, GL_DYNAMIC_DRAW);
+    delete[] h_trails;
+
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)0);
+    glEnableVertexAttribArray(0);
+
+    struct cudaGraphicsResource* cudaTrailVboResource;
+    cudaGraphicsGLRegisterBuffer(&cudaTrailVboResource, trailVBO, cudaGraphicsMapFlagsNone);
+
+    // --- LOOP VARIABLES ---
+    int historyHead = 0;
+
+    // INCREASED TIME SPEED: Simulating 10,000 seconds per frame so planets visibly move
+    double dt = 1.0;
+    int stepsPerFrame = 5000;
+
+    int trailCounter = 0;
+    int trailHead = 0;
+
+    while (!glfwWindowShouldClose(window)) {
+        if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+            glfwSetWindowShouldClose(window, true);
+
+        // Pure black space for better visibility of trails and planets
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        // ---------------------------------------------------------
+        // 1. PHYSICS (All sub-steps handled in one GPU call)
+        // ---------------------------------------------------------
+
+        // Launch 1 block with NUM_BODIES threads
+        physicsKernel << <1, NUM_BODIES >> > (d_pos, d_vel, d_mass, d_history, historyHead, NUM_BODIES, dt, stepsPerFrame);
+
+        // Advance the CPU-side head by the amount of steps we just took
+        historyHead = (historyHead + stepsPerFrame) % HISTORY_FRAMES;
+
+        int currentFrame = (historyHead - 1 + HISTORY_FRAMES) % HISTORY_FRAMES;
+
+        // ---------------------------------------------------------
+        // 2. CAMERA
+        // ---------------------------------------------------------
+        glm::vec3 cameraPos;
+        cameraPos.x = camTarget.x + camDistance * cos(camPitch) * sin(camYaw);
+        cameraPos.y = camTarget.y + camDistance * sin(camPitch);
+        cameraPos.z = camTarget.z + camDistance * cos(camPitch) * cos(camYaw);
+
+        // ---------------------------------------------------------
+        // 3. UPDATE PLANETS
+        // ---------------------------------------------------------
+        float4* d_vbo_pos;
+        size_t num_bytes;
+        cudaGraphicsMapResources(1, &cudaVboResource, 0);
+        cudaGraphicsResourceGetMappedPointer((void**)&d_vbo_pos, &num_bytes, cudaVboResource);
+
+        double3 camPosCUDA = make_double3(cameraPos.x, cameraPos.y, cameraPos.z);
+        observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, d_history, d_radius, currentFrame, NUM_BODIES, dt, camPosCUDA);
+
+        cudaDeviceSynchronize();
+        cudaGraphicsUnmapResources(1, &cudaVboResource, 0);
+
+        // ---------------------------------------------------------
+        // 4. UPDATE TRAILS
+        // ---------------------------------------------------------
+        if (trailCounter++ % 10 == 0) {
+            float4* d_trail_vbo_pos;
+            size_t trail_bytes;
+            cudaGraphicsMapResources(1, &cudaTrailVboResource, 0);
+            cudaGraphicsResourceGetMappedPointer((void**)&d_trail_vbo_pos, &trail_bytes, cudaTrailVboResource);
+
+            updateTrailKernel << <1, NUM_BODIES >> > (d_trail_vbo_pos, d_history, currentFrame, trailHead, NUM_BODIES, TRAIL_LENGTH);
+
+            cudaDeviceSynchronize();
+            cudaGraphicsUnmapResources(1, &cudaTrailVboResource, 0);
+            trailHead = (trailHead + 1) % TRAIL_LENGTH;
+        }
+
+        // ---------------------------------------------------------
+        // 5. RENDERING
+        // ---------------------------------------------------------
+        glm::mat4 projection = glm::perspective(glm::radians(45.0f), 1024.0f / 768.0f, 0.1f, 100000000.0f);
+        glm::mat4 view = glm::lookAt(cameraPos, camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
+
+        // --- 5A. TRAILS ---
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(trailShaderProgram);
+        glUniformMatrix4fv(glGetUniformLocation(trailShaderProgram, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
+        glUniformMatrix4fv(glGetUniformLocation(trailShaderProgram, "view"), 1, GL_FALSE, glm::value_ptr(view));
+
+        glBindVertexArray(trailVAO);
+        glDrawArrays(GL_POINTS, 0, NUM_BODIES * TRAIL_LENGTH);
+        glDisable(GL_BLEND);
+
+        // --- 5B. PLANETS ---
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(shaderProgram);
+        glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
+        glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "view"), 1, GL_FALSE, glm::value_ptr(view));
+
+        glBindVertexArray(VAO);
+        glDrawArrays(GL_POINTS, 0, NUM_BODIES);
+        glEnable(GL_DEPTH_TEST);
+
+        glfwSwapBuffers(window);
+        glfwPollEvents();
+    }
+
+    glfwTerminate();
+    return 0;
+}
