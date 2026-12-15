@@ -1,7 +1,7 @@
 // Headless commands: no window, no OpenGL. Run with the project folder as the working directory.
 #include "headless.h"
 #include "globals.h"
-#include "compute.cuh"
+#include "legacy_phase1.cuh"
 #include "data_io.h"
 
 #include <cstdio>

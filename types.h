@@ -7,6 +7,7 @@
 #include <GLFW/glfw3.h>
 #include <cuda_runtime.h>
 #include <vector_types.h>
+#include "config.h"
 
 struct NavState {
     // --- Application & UI State ---
@@ -39,7 +40,6 @@ struct NavState {
     // --- Threading Management ---
     std::thread physThread;
     std::thread searchThread;
-    std::thread phase2Thread;
 
     // --- Global Search State ---
     std::atomic<bool> searchComplete{ false };
@@ -55,9 +55,8 @@ struct NavState {
     double coarseSeconds = 0.0;     // Phase 1A wall time (for --bench)
     double fineSeconds = 0.0;       // Phase 1B wall time (for --bench)
 
-    // --- Phase 2 (LOI Search) State ---
-    bool isSearchingPhase2 = false;
-    bool phase2Complete = false;
+    // --- Mission constants ---
+    MissionConfig cfg;
 
     // --- Ship Initialization Parameters ---
     double engineAccel = 0.0000105;
@@ -65,15 +64,6 @@ struct NavState {
     double3 initialVel;
     double3 planeU;
     double3 planeV;
-
-    // --- Winning Trajectory Results ---
-    int bestId = -1;
-    double bestPitch = 0;
-    double bestYaw = 0;
-    int bestFlipFrame = 0;
-    int bestBurnFrame = -1;
-    double bestBurnDirPitch = 0;
-    double bestBurnDirYaw = 0;
 };
 
 struct GPUResources {
@@ -97,16 +87,6 @@ struct GPUResources {
     int* d_survivorCount = nullptr;
     double* d_survivorPitch = nullptr;
     double* d_survivorYaw = nullptr;
-
-    // --- Phase 2 (LOI) Output Buffers ---
-    double* d_bestMissDist = nullptr;
-    double* d_bestPitch = nullptr;
-    double* d_bestYaw = nullptr;
-    int* d_bestFrames = nullptr;
-    int* d_bestFlipFrame = nullptr;
-    int* d_bestBurnFrame = nullptr;
-    double* d_bestBurnDirPitch = nullptr;
-    double* d_bestBurnDirYaw = nullptr;
 
     // ==========================================
     // 2. HOST GRAPHICS OBJECTS (OPENGL)

@@ -161,7 +161,6 @@ void loadShipTrajectory(const std::string& filename, GPUResources& res, NavState
     // Trick the navigation computer into thinking it already finished a search
     s.searchComplete = true;
     s.currentSearchBatch = TOTAL_SIMS;
-    s.bestId = 999; // Arbitrary ID so the camera target logic works
 
     printf("SUCCESS: Loaded Ship Trajectory from disk.\n");
 }

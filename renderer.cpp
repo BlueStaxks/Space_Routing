@@ -253,7 +253,7 @@ void setupOpenGLBuffers(GPUResources& res) {
 void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& view, GLuint planetShader, GLuint trailShader, glm::vec3 trailAnchor) {
 
     // Check if we are sitting at the Phase 2 loading screen
-    bool isStagingPhase2 = s.phase1Complete && !s.isSearchingPhase2 && !s.phase2Complete;
+    bool isStagingPhase2 = s.phase1Complete; // Phase 1 survivors loaded: preview them
 
     // --- 1. THE SWARM (PHASE 1 ANIMATED PLAYBACK) ---
     if (s.isSearchingPhase1 || isStagingPhase2) {

@@ -109,7 +109,9 @@
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <CudaCompile Include="compute.cu" />
+    <CudaCompile Include="legacy_phase1.cu" />
+    <CudaCompile Include="nbody.cu" />
+    <CudaCompile Include="viz_kernels.cu" />
   </ItemGroup>
   <ItemGroup>
     <Text Include="1.5PN_sim.txt" />
@@ -118,7 +120,14 @@
     <Text Include="1PN_sim.txt" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="compute.cuh" />
+    <ClInclude Include="app.h" />
+    <ClInclude Include="config.h" />
+    <ClInclude Include="force_model.cuh" />
+    <ClInclude Include="legacy_phase1.cuh" />
+    <ClInclude Include="nbody.cuh" />
+    <ClInclude Include="propagator.cuh" />
+    <ClInclude Include="solar_system_data.h" />
+    <ClInclude Include="viz_kernels.cuh" />
     <ClInclude Include="data_io.h" />
     <ClInclude Include="globals.h" />
     <ClInclude Include="headless.h" />
@@ -126,11 +135,13 @@
     <ClInclude Include="types.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="app.cpp" />
     <ClCompile Include="data_io.cpp" />
     <ClCompile Include="headless.cpp" />
-    <ClCompile Include="glabals.cpp" />
+    <ClCompile Include="globals.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="renderer.cpp" />
+    <ClCompile Include="solar_system_data.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
