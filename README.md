@@ -188,7 +188,7 @@ what is shown (see above).
 
   Each is flown from the push to its first perilune. At most 240 are drawn.
 - **Lighting:** planets and moons are lit from the Sun as drawn, with a faint night side; the Sun is unlit at full brightness.
-- **Ship:** a 30 km marker, not to scale. When the camera follows the ship (S), the marker shrinks to 2% of the camera distance, so the burn and the orbit stay visible however close you zoom.
+- **Ship:** a small white diamond of fixed size on screen (6 pixels from centre to corner), never mistaken for a body.
 
 Playback runs on the wall clock: speed N means N simulated seconds per real second.
 Positions are interpolated between the 10 s frames, so 1x moves smoothly. The
@@ -200,11 +200,11 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 | scroll | zoom, 10% of the height above the surface per notch: from 1 km above Earth or the Moon (500 m from the ship) out to 10 million Mm |
 | E / M / A / U / S | camera follows Earth / Moon / Mars / Sun / ship (the title shows which, and how far) |
 | T / Y | Moon trip: trails relative to Earth / Sun |
-| V | Mars trip: drawing frame persistent / Sun / Earth / Mars (see below) |
+| V | Mars trip: drawing frame Sun (default) / Earth / Mars (see below) |
 | [ / ] | slower / faster: 1, 2, 5, 10, 20, 50 ... 500000 x real time |
 | R | jump to 1x real time, and back |
 | Space | pause / resume |
-| H | coarse swarm paths: dim (default) / hidden / full brightness |
+| H | coarse swarm paths: dim (default) / hidden / full brightness (Mars trip: full also shows every backward path, see below) |
 | F | fine-tune paths (green) on / off |
 | L | light delay on (default) / off (see below) |
 | B | body markers on / off: a ring of fixed size marks the Sun, a planet or the Moon when it is under 3 pixels across (`s.viewMarkers`) |
@@ -215,21 +215,22 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 The title bar shows the time on screen in KST and the speed as a multiple of real time
 (for example 5000x). On a Mars trip it gives the flight in days and the drawing frame.
 
-**Drawing frame (Mars trip).** By default (`s.viewFrame = "persistent"`) nothing ever switches.
-Each line is cut where it crosses a sphere of influence (Earth's, 924,000 km; Mars's, 577,000 km).
-The cruise pieces are drawn around the Sun. A piece inside Earth's or Mars's sphere is drawn around
-that planet and attached to it at the current time, held between the moments that line entered and
-left the sphere: while the ship is inside a sphere, its piece (parking orbit, push arc, escape; or
-approach, brake arc, the 300 km ring) moves with the planet; before the ship arrives the Mars piece
-waits where Mars will be when the ship enters, and after the ship has left Earth the departure piece
-stays where Earth was when it left. So the route is always one connected line. Where a line enters
-or leaves a sphere it bends, because the speed relative to the planet differs from the speed around
-the Sun. Faint rings mark Earth where it was when the ship left and Mars where it will be when the
-ship arrives. Planet trails are around the Sun; the ship trail is off (the route shows the path).
-The route is drawn up to a day after the brake (the ring then repeats). The camera keys only choose
-what the camera follows. V switches to drawing everything around the Sun, Earth or Mars (around a
-planet, swarm paths beyond three spheres of influence fade out) and back, gliding over 1.5 s.
-`s.viewFrame` sets it at start.
+**Drawing frame (Mars trip).** By default (`s.viewFrame = "sun"`) every line is drawn around the
+Sun: each point is the object's position at that point's own time minus the Sun's position at that
+time, placed at the Sun. The lines are fixed; nothing depends on the camera or the playback time,
+and nothing switches by itself. Only the bodies, the ship and the markers move. Near Earth and Mars
+the parking orbit, the push, the brake and the 300 km orbits appear as a stretched wave along the
+planet's path, which is what they are around the Sun. Faint rings mark Earth at launch and Mars at
+the brake, the two ends of the route. The backward swarm (orange) starts from Mars on many dates; by
+default only the paths arriving within a day of the route's arrival are drawn, the rest lie along
+Mars's path and show with H at full brightness. V switches to drawing everything around Earth or
+Mars instead (the same rule with that planet in place of the Sun; swarm paths beyond three spheres
+of influence fade out) and back, gliding over 1.5 s. `s.viewFrame` sets it at start.
+
+**Markers.** The ship is a small white diamond of fixed size, on its route line. A body drawn
+smaller than 3 pixels across gets a hollow ring of fixed size (B): Sun yellow, Mercury grey, Venus
+pale yellow, Earth blue, Mars red, Jupiter tan, Saturn gold, Uranus cyan, Neptune deep blue, Moon
+light grey. The launch ghost is dim blue and the arrival ghost dim orange.
 
 **True scale.** Every body is drawn as a ray-cast sphere with its real mean radius
 from the body file, in the same unit as the positions (Mm). Spheres have true depth,

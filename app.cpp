@@ -229,23 +229,11 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
     return true;
 }
 
-// Fills the swarm VBO with the paths. key >= 0: every point relative to that body at the point's own
-// time, attached to it now. key -2 (persistent): each path is cut into pieces by the sphere of influence
-// the point is in at its own time (Earth, the target, else the Sun); a piece is drawn relative to its
-// body and attached to it at the current time clamped to the piece's time span (set each frame from
-// pieceT0 / pieceT1), so pieces join wherever the ship crosses a sphere. The piece that ends repeats
-// the first point of the next one in its own frame, and nothing is drawn across. prevKey (glide): the
-// key being left; the third part holds, per vertex, where the old mode drew it minus where the new
-// one does (at nowSec), and in w the old mode's fade factor.
-static int drawBodyAt(const FullEphem& E, const NavState& s, int key, double3 p, double t) {
-    if (key >= 0) return key;
-    double3 b, v;
-    fullSample(E, 3, t, b, v);
-    if (norm(p - b) < 924.0) return 3;
-    fullSample(E, s.cfg.targetId, t, b, v);
-    if (norm(p - b) < s.cfg.targetSphereRadius) return s.cfg.targetId;
-    return 0;
-}
+// Fills the swarm VBO with the paths: every point relative to the frame body (key) at the point's own
+// time, placed at that body as drawn now. The geometry depends on nothing else (not the camera, not
+// the playback time). prevKey (glide after V): the key being left; the third part holds, per vertex,
+// where the old frame drew it minus where the new one does (at nowSec), and in w the old fade factor.
+static int drawBodyAt(const FullEphem&, const NavState&, int key, double3, double) { return key; }
 struct PathRun { int body; double t0, t1; };
 static void pathRuns(const FullEphem& E, const NavState& s, int key, const std::vector<double3>& P,
                      const std::vector<double>& tc, const std::vector<int>& js, std::vector<int>& runOf, std::vector<PathRun>& runs) {
@@ -258,7 +246,7 @@ static void pathRuns(const FullEphem& E, const NavState& s, int key, const std::
         } else runs.back().t1 = tc[m];
         runOf[m] = (int)runs.size() - 1;
     }
-    if (key >= 0 && !runs.empty()) { runs[0].t0 = -1e30; runs[0].t1 = 1e30; }
+    if (!runs.empty()) { runs[0].t0 = -1e30; runs[0].t1 = 1e30; }
 }
 static double fadeRadius(const NavState& s, int key) {
     if (s.cfg.targetId == s.cfg.moonId) return 0;
@@ -285,9 +273,7 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
     for (int i = 0; i < n; i++) {
         const auto& P = r.pos[i]; const auto& T = r.t[i];
         int c = (int)P.size();
-        // Persistent: a few spare slots for the repeated points at frame changes.
-        int spare = key == -2 && c > SWARM_POINTS - 8 ? 8 : 0;
-        int stride = std::max(1, (c + SWARM_POINTS - spare - 1) / (SWARM_POINTS - spare));
+        int stride = std::max(1, (c + SWARM_POINTS - 1) / SWARM_POINTS);
         float color = r.kind[i] == 0 ? 41.0f : r.kind[i] == 1 ? 42.0f : r.kind[i] == 2 ? 43.0f : r.kind[i] == 4 ? 44.0f
                     : r.kind[i] == 5 ? 45.0f : r.kind[i] == 6 ? 46.0f : 40.0f;
         js.clear(); tc.clear();
@@ -336,38 +322,16 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
         s.swarmCounts[i] = k;
         s.pathPieces[i][1] = (int)s.pieceFirst.size();
     }
-    // The route is saved as several paths (chunks of SWARM_POINTS points) plus the two burn arcs: give
-    // their pieces the time spans of the whole route's passages, so a passage drawn over several chunks
-    // and its burn arc are attached to the same moment (one ring around Mars, not one per chunk).
-    if (key == -2) {
-        std::vector<PathRun> rr;
-        for (int i = 0; i < n; i++) {
-            if (r.kind[i] != 2) continue;
-            for (int q = s.pathPieces[i][0]; q < s.pathPieces[i][1]; q++) {
-                if (!rr.empty() && rr.back().body == s.pieceBody[q] && s.pieceT0[q] <= rr.back().t1 + 1.0)
-                    rr.back().t1 = std::max(rr.back().t1, s.pieceT1[q]);
-                else rr.push_back({ s.pieceBody[q], s.pieceT0[q], s.pieceT1[q] });
-            }
-        }
-        for (int i = 0; i < n; i++) {
-            bool routePath = r.kind[i] == 2 || r.kind[i] == 3;
-            for (int q = s.pathPieces[i][0]; q < s.pathPieces[i][1]; q++) {
-                if (s.pieceBody[q] == 0) continue;
-                double mid = 0.5 * (s.pieceT0[q] + s.pieceT1[q]);
-                for (const PathRun& R : rr) {
-                    if (R.body != s.pieceBody[q]) continue;
-                    // Route pieces: their own passage. Swarm and fine-tune pieces near a planet: the
-                    // route's passage there, so they gather around the planet with the route (held where
-                    // the route's piece is held) instead of each waiting at its own crossing time, which
-                    // strewed short dashes along the planet's orbit.
-                    if (routePath && !(mid >= R.t0 - 1.0 && mid <= R.t1 + 1.0)) continue;
-                    s.pieceT0[q] = R.t0; s.pieceT1[q] = R.t1;
-                    break;
-                }
-            }
-        }
-    }
     s.pieceAnchor.assign(6 * s.pieceFirst.size(), 0.0f);
+    // Mars trip: a backward swarm path is drawn by default only if it arrives within a day of the
+    // route's arrival (the brake); the others lie along Mars's path at their own arrival dates. H at
+    // full brightness shows them all.
+    const double tArr = r.gradual ? r.burn2Start : r.startFrame * eph.dt + r.flightHours * 3600.0;
+    for (int i = 0; i < n; i++) {
+        bool back = r.kind[i] == 1 || r.kind[i] == 6;
+        double tEnd = r.t[i].empty() ? 0 : std::max(r.t[i].front(), r.t[i].back());
+        s.pathFar[i] = s.cfg.targetId != s.cfg.moonId && back && std::fabs(tEnd - tArr) > 86400.0;
+    }
     s.swarmPathCount = n;
     s.burnPathFirst = -1;
     s.routePathFirst = -1;
@@ -470,11 +434,11 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
     if (edge(GLFW_KEY_F11, f11Was)) toggleFullscreen(window);
     static bool lWas = false;
     if (edge(GLFW_KEY_L, lWas)) s.lightDelay = !s.lightDelay;
-    // V: drawing frame of an interplanetary trip: persistent -> Sun -> Earth -> target -> persistent.
+    // V: drawing frame of an interplanetary trip: Sun -> Earth -> target -> Sun.
     static bool vWas = false;
     if (edge(GLFW_KEY_V, vWas)) {
         if (s.cfg.targetId == s.cfg.moonId) printf("V: the Moon trip uses T / Y for its trails.\n");
-        else s.frameMode = (s.frameMode + 1) % 4;
+        else s.frameMode = s.frameMode % 3 + 1;
     }
 }
 
@@ -625,7 +589,6 @@ int runWindowed(const CliOptions& cli) {
     glm::vec3 cachedCamTarget(0.0f);
     glm::vec3 cachedTrailAnchor(0.0f);
     bool firstFrame = true;
-    double routeExitT = -1, routeEntryT = -1;   // persistent drawing: the route's sphere crossings
 
     while (!glfwWindowShouldClose(window)) {
         handleInputs(window, navState, resources, job, eph);
@@ -718,7 +681,7 @@ int runWindowed(const CliOptions& cli) {
                    << (navState.lightDelay ? " | light delay on (L)" : " | light delay off (L)") << cameraText();
                 if (interplanetary) {
                     int m = navState.frameMode;
-                    ss << " | frame " << (m == 0 ? "persistent" : m == 1 ? "Sun" : m == 2 ? "Earth" : navState.cfg.targetId == 4 ? "Mars" : "target") << " (V)";
+                    ss << " | frame " << (m == 1 ? "Sun" : m == 2 ? "Earth" : navState.cfg.targetId == 4 ? "Mars" : "target") << " (V)";
                 }
             } else {
                 ss << "NAV | " << frameDate(navState.playbackFrame)
@@ -768,20 +731,17 @@ int runWindowed(const CliOptions& cli) {
             double3 camPosCUDA = make_double3(origin.x + camRel.x, origin.y + camRel.y, origin.z + camRel.z);
             updateVisualBuffers(resources, navState, renderFrame, step, frac, navState.dt, camPosCUDA, origin);
 
-            // How the paths are drawn. Interplanetary trip, frameMode 0 (persistent, the default): each
-            // point in the frame of the body whose sphere of influence it is in at its own time, attached
-            // to that body now, so the departure travels with Earth, the arrival (approach, brake arc,
-            // orbit ring) with the target and the cruise stays around the Sun; nothing ever switches.
-            // 1 / 2 / 3: everything around the Sun / Earth / the target (V), gliding over 1.5 s on a change,
-            // and around a planet, swarm paths beyond three spheres of influence fade out. The camera keys
-            // only choose what the camera follows. The Moon trip: everything around the trail body (T / Y).
+            // How the paths are drawn. Interplanetary trip: everything around the Sun (frameMode 1, the
+            // default), or V: around Earth (2) or the target (3), gliding over 1.5 s on a change; around a
+            // planet, swarm paths beyond three spheres of influence fade out. The camera keys only choose
+            // what the camera follows. The Moon trip: everything around the trail body (T / Y).
             const bool interplanetary = navState.cfg.targetId != navState.cfg.moonId;
             const int tgt = navState.cfg.targetId;
             const double nowSec = (renderFrame + (step ? frac : 0.0)) * eph.dt;
             int key = navState.trailFocusID;
             if (interplanetary) {
-                key = navState.frameMode == 0 ? -2 : navState.frameMode == 1 ? 0 : navState.frameMode == 2 ? 3 : tgt;
-                int trailBody = key >= 0 ? key : 0;   // persistent: planet trails around the Sun
+                key = navState.frameMode == 2 ? 3 : navState.frameMode == 3 ? tgt : 0;
+                int trailBody = key;
                 if (trailBody != navState.trailFocusID) { navState.trailFocusID = trailBody; navState.validTrailPoints = 0; navState.trailHead = 0; }
             }
             if (route.loaded && route.vboFocus != key) {
@@ -789,18 +749,8 @@ int runWindowed(const CliOptions& cli) {
                 navState.glidePrev = prev;
                 navState.glideStart = currentFrameTime;
                 buildPathVbo(route, eph, resources, navState, key, prev, nowSec);
-                // The route's sphere crossings (persistent): last time in Earth's, first in the target's.
-                routeExitT = routeEntryT = -1;
-                for (int i = 0; i < navState.swarmPathCount; i++) {
-                    if (route.kind[i] != 2) continue;
-                    for (int q = navState.pathPieces[i][0]; q < navState.pathPieces[i][1]; q++) {
-                        if (key != -2) continue;
-                        if (navState.pieceBody[q] == 3) routeExitT = std::max(routeExitT, navState.pieceT1[q]);
-                        if (navState.pieceBody[q] == tgt && (routeEntryT < 0 || navState.pieceT0[q] < routeEntryT)) routeEntryT = navState.pieceT0[q];
-                    }
-                }
                 if (interplanetary)
-                    printf("Drawing frame: %s\n", key == -2 ? "persistent" : key == 0 ? "Sun" : key == 3 ? "Earth" : "target");
+                    printf("Drawing frame: %s\n", key == 0 ? "Sun" : key == 3 ? "Earth" : "target");
             }
             navState.glideK = 0;
             if (navState.glidePrev != -100) {
@@ -837,17 +787,18 @@ int runWindowed(const CliOptions& cli) {
                 auto ring = [&](double3 rel, double radius, float color) {
                     navState.rings.insert(navState.rings.end(), { (float)rel.x, (float)rel.y, (float)rel.z, (float)radius, color });
                 };
-                // Persistent: faint ghosts where the cruise line ends: Earth where it was when the ship
-                // left its sphere (once it has), the target where it will be when the ship enters its sphere.
-                if (interplanetary && navState.frameMode == 0 && route.loaded) {
+                // Faint ghosts at the ends of the route: Earth at launch and the target at the brake, in the
+                // drawing frame (body minus frame body at that time, placed at the frame body now).
+                if (interplanetary && route.loaded) {
+                    double3 fNow = lerpAt(resources.d_history + (size_t)key * resources.historyFrames);
                     auto ghost = [&](int body, double t, float color) {
-                        double3 b, v; fullSample(E, body, t, b, v);
-                        double3 rl = make_double3(b.x - origin.x, b.y - origin.y, b.z - origin.z);
+                        double3 b, f, v; fullSample(E, body, t, b, v); fullSample(E, key, t, f, v);
+                        double3 rl = make_double3(b.x - f.x + fNow.x - origin.x, b.y - f.y + fNow.y - origin.y, b.z - f.z + fNow.z - origin.z);
                         double d = glm::length(glm::dvec3(rl.x, rl.y, rl.z) - cam);
                         ring(rl, std::max(1.5 * bodies.radius[body], 9.0 * d * mmPerPx), color);
                     };
-                    if (routeExitT > 0 && nowSec > routeExitT) ghost(3, routeExitT, 47.0f);
-                    if (routeEntryT > 0 && nowSec < routeEntryT) ghost(tgt, routeEntryT, 48.0f);
+                    ghost(3, route.gradual ? route.burn1Start : route.startFrame * eph.dt, 47.0f);
+                    ghost(tgt, route.gradual ? route.burn2Start : route.startFrame * eph.dt + route.flightHours * 3600.0, 48.0f);
                 }
                 {   // body lighting: the Sun as drawn (same instant as everything else)
                     double3 b = lerpAt(resources.d_history);
@@ -860,8 +811,15 @@ int runWindowed(const CliOptions& cli) {
                         double3 rl = make_double3(b.x - origin.x, b.y - origin.y, b.z - origin.z);
                         double d = glm::length(glm::dvec3(rl.x, rl.y, rl.z) - cam);
                         if (!(d > 0) || bodies.radius[id] / (d * mmPerPx) >= 1.5) continue;
-                        ring(rl, 5.0 * d * mmPerPx, (float)id);
+                        ring(rl, 5.0 * d * mmPerPx, 50.0f + id);
                     }
+                // The ship: a small white diamond of fixed size (6 pixels from the centre to a corner).
+                if (navState.isNavMode && navState.searchComplete && resources.d_shipHistory != nullptr) {
+                    double3 b = lerpAt(resources.d_shipHistory);
+                    double3 rl = make_double3(b.x - origin.x, b.y - origin.y, b.z - origin.z);
+                    double d = std::max(glm::length(glm::dvec3(rl.x, rl.y, rl.z) - cam), 1e-9);
+                    ring(rl, 6.0 * d * mmPerPx, 60.0f);
+                }
             }
             double3 h_anchorPos = lerpAt(resources.d_history + (size_t)navState.trailFocusID * resources.historyFrames);
             double3 rel = make_double3(h_anchorPos.x - origin.x, h_anchorPos.y - origin.y, h_anchorPos.z - origin.z);

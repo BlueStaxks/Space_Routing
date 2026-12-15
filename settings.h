@@ -45,7 +45,7 @@ struct RunSettings {
     bool viewLightDelay = true;           // the picture as its light reaches the camera (L key)
     std::string viewCamera = "earth";     // earth | moon | ship
     double viewCameraDistanceMm = 900;
-    std::string viewFrame = "persistent"; // interplanetary trip: persistent | sun | earth | mars (V key)
+    std::string viewFrame = "sun";        // interplanetary trip: sun | earth | mars (V key)
     bool viewFineTune = true;             // fine-tune paths (F key)
     double viewMouseSensitivity = 0.0017; // radians of camera turn per pixel of mouse movement
     bool viewMarkers = true;              // rings marking bodies too small to see (B key)

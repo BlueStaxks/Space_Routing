@@ -53,13 +53,9 @@ struct NavState {
     int burnPathFirst = -1;          // paths from here on are engine burns, drawn on top of the bodies
     int routePathFirst = -1;         // first path that is the route (the ones before are swarm paths)
     float trailAnchorLo[3] = { 0, 0, 0 };   // rounding remainder of the anchor position (two-float paths)
-    // Interplanetary trip: how paths are drawn. V cycles 0 persistent (default), 1 Sun, 2 Earth, 3 target.
-    // Persistent: a path is cut into pieces by the sphere of influence it is in (Earth, the target, else
-    // the Sun); each piece is drawn relative to its body and attached to that body at the current time
-    // clamped to the piece's own time span. While the ship is in a sphere its piece moves with the
-    // body; before and after, it stays where the body was when the ship crossed in or out, so the route
-    // is always one connected line and nothing ever jumps. A change of mode glides over 1.5 s.
-    int frameMode = 0;
+    // Interplanetary trip: how paths are drawn. V cycles 1 Sun (default), 2 Earth, 3 target: every point
+    // relative to that body at its own time, placed at the body now. A change glides over 1.5 s.
+    int frameMode = 1;
     int drawKey = -100;               // unused (kept for layout); see ViewerRoute::vboFocus
     int glidePrev = -100;             // the key being left (-100: no glide)
     double glideStart = -1;           // wall time the glide began
@@ -70,12 +66,13 @@ struct NavState {
     std::vector<double> pieceT0, pieceT1;
     std::vector<float> pieceFade, pieceAnchor;
     // Rings facing the camera: x, y, z relative to the camera target, radius (Mm), colour id. Body
-    // markers (a body drawn smaller than 3 pixels gets a hollow ring of fixed size, B toggles) and,
-    // in persistent drawing, faint ghosts where the cruise line ends.
+    // markers (a body drawn smaller than 3 pixels gets a hollow ring of fixed size, B toggles), the ship
+    // (a white diamond of fixed size) and, on an interplanetary trip, faint ghosts at the route's ends.
     std::vector<float> rings;
     bool showMarkers = true;
     float sunRel[3] = { 0, 0, 0 };    // the Sun as drawn, relative to the camera target (body lighting)
-    int pathPieces[512][2] = {};                // per path: [first, end) into the piece lists
+    int pathPieces[512][2] = {};
+    bool pathFar[512] = {};                     // backward swarm path arriving more than a day from the route (drawn only with H full)                // per path: [first, end) into the piece lists
     float shipMarkerMm = 0.03f;      // drawn ship marker radius (Mm); shrinks when the camera follows it closely
     bool lightDelay = false;         // L: draw bodies where they appear (light travel time) instead of geometric
     int fineFirst = -1, fineEnd = -1;  // fine-tune paths in the path VBO: [fineFirst, fineEnd)

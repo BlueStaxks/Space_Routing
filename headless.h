@@ -25,7 +25,7 @@ struct CliOptions {
     double autoExit = 0;      // --auto-exit S: viewer closes itself after S seconds (and leaves the mouse alone)
     std::string screenshot;   // --screenshot FILE.png: saved just before --auto-exit closes the viewer
     int playbackFrame = -1;   // --playback-frame N: viewer starts showing frame N
-    int frameMode = -1;       // --frame persistent|sun|earth|mars: drawing frame of an interplanetary trip (-1: settings)
+    int frameMode = -1;       // --frame sun|earth|mars: drawing frame of an interplanetary trip (-1: settings)
     double camYawDeg = -1000;  // --cam-yaw DEG: camera direction around the target at start (viewer checks)
     int focus = -1;           // --focus earth|moon: camera target at start (body id)
     double camDistance = 0;   // --cam-distance MM: camera distance at start (Mm)

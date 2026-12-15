@@ -182,7 +182,16 @@ const char* trailFragmentShaderSource = R"(
         else if (id == 45) color = vec3(0.20, 0.42, 0.50);   // forward zoom levels (finer grids), brighter cyan
         else if (id == 46) color = vec3(0.50, 0.33, 0.16);   // backward zoom levels, brighter orange
         else if (id == 44) { FragColor = vec4(0.30, 0.75, 0.38, 1.0); return; }  // fine-tune paths (refine trial flights), soft green
-        else if (id == 47) { FragColor = vec4(0.15, 0.30, 0.60, 1.0); return; }  // ghost of Earth (persistent drawing)
+        else if (id == 47) { FragColor = vec4(0.15, 0.30, 0.60, 1.0); return; }  // ghost of Earth (route launch)
+        else if (id == 60) { FragColor = vec4(1.0, 1.0, 1.0, 1.0); return; }    // the ship marker
+        else if (id >= 50 && id <= 59) {                                         // body markers, opaque
+            int b = id - 50;
+            vec3 m = b == 0 ? vec3(1.0, 0.9, 0.2) : b == 1 ? vec3(0.6, 0.6, 0.6) : b == 2 ? vec3(0.95, 0.85, 0.55)
+                   : b == 3 ? vec3(0.25, 0.55, 1.0) : b == 4 ? vec3(1.0, 0.3, 0.15) : b == 5 ? vec3(0.85, 0.6, 0.35)
+                   : b == 6 ? vec3(0.9, 0.8, 0.5) : b == 7 ? vec3(0.4, 0.9, 0.9) : b == 8 ? vec3(0.3, 0.35, 1.0)
+                   : vec3(0.75, 0.75, 0.75);
+            FragColor = vec4(m, 1.0); return;
+        }
         else if (id == 48) { FragColor = vec4(0.55, 0.25, 0.10, 1.0); return; }  // ghost of the target
         else if (id == 43) { FragColor = vec4(1.0, 0.35, 0.1, 1.0); return; }  // the chosen route, bright
         
@@ -331,8 +340,9 @@ static void drawRings(const NavState& s, GLuint sh, const glm::mat4& view) {
     for (int g = 0; g < nr; g++) {
         const float* R = &s.rings[5 * g];
         glm::vec3 c(R[0], R[1], R[2]);
+        const bool diamond = R[4] == 60.0f;   // the ship: 4 corners, repeated to fill the K slots
         for (int k = 0; k < K; k++) {
-            float a = 6.2831853f * k / K;
+            float a = diamond ? 1.5707963f * (k * 4 / K) : 6.2831853f * k / K;
             glm::vec3 p = c + R[3] * (cosf(a) * right + sinf(a) * up);
             v.insert(v.end(), { p.x, p.y, p.z, R[4] });
         }
@@ -374,6 +384,7 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
                 bool fine = i >= s.fineFirst && i < s.fineEnd;
                 if (fine != (pass == 1)) continue;
                 if (fine ? !s.showFine : s.swarmMode == 1) continue;
+                if (s.pathFar[i] && s.swarmMode != 2) continue;
                 drawPathPieces(s, trailShader, i, true);
             }
         glDepthMask(GL_TRUE);
@@ -392,14 +403,7 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
     glBindVertexArray(res.VAO);
     glDrawArrays(GL_POINTS, 0, NUM_BODIES);
 
-    // --- 3. THE WINNING SHIP ---
-    if (s.isNavMode && s.searchComplete) {
-        glUseProgram(planetShader);
-
-        glUniform1f(glGetUniformLocation(planetShader, "overrideID"), 4.0f); // ID 4 = Mars = Red/Orange
-        glBindVertexArray(res.shipVAO);
-        glDrawArrays(GL_POINTS, 0, 1);
-    }
+    // --- 3. THE SHIP: a white diamond of fixed size, drawn with the rings (4b) ---
 
     // --- 3b. THE ROUTE AND ITS ENGINE BURNS, after the swarm: thick and bright. Depth-tested against the
     //         true-depth spheres, so Earth and the Moon hide only the parts really behind them. ---
@@ -452,9 +456,7 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
     glBindVertexArray(res.trailVAO);
 
     // --- 5. SHIP TRAIL ---
-    // (Persistent drawing: none; it would be around the Sun while the route near a planet is around the planet.)
-    bool persistent = s.cfg.targetId != s.cfg.moonId && s.frameMode == 0;
-    if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr && !persistent) {
+    if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr) {
         glBindVertexArray(res.shipTrailVAO);
 
         if (s.validTrailPoints < TRAIL_LENGTH) {

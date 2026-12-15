@@ -40,7 +40,7 @@ static RunSettings settings() {
     s.viewLightDelay = true;                  // the picture as its light reaches the camera: the scene at the true time minus camera distance / c (L key)
     s.viewCamera = "earth";                   // camera follows "earth", "moon", "mars", "sun" or "ship"
     s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
-    s.viewFrame = "persistent";               // Mars trip: "persistent" (departure on Earth, arrival on Mars, cruise around the Sun), or all around "sun", "earth" or "mars" (V key)
+    s.viewFrame = "sun";                      // Mars trip: every line drawn around "sun", "earth" or "mars" (V key)
     s.viewFineTune = true;                    // show the fine-tune paths (green: the refine's trial flights; F key)
     s.viewMarkers = true;                     // a ring marks the Sun, a planet or the Moon when it is smaller than 3 pixels on screen (B key)
     s.viewWindow = "maximized";               // viewer window: "maximized" (fills the screen, with title bar), "fullscreen" or "window" (F11 toggles full screen)
