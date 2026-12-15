@@ -26,32 +26,42 @@ HD inline void rk4Step(const F& f, ShipState& s, double h) {
     s.t = s.t + h;
 }
 
-// Distances to Earth and Moon (for the step rule and the crash/escape events).
-HD inline void earthMoonDistances(const NavTable& nav, const ShipState& s, double& rE, double& rM) {
+// Distances to Earth and the target (for the crash/escape events).
+HD inline void earthTargetDistances(const NavTable& nav, const ShipState& s, double& rE, double& rT) {
     NearState n = navSample(nav, s.t);
     rE = norm(s.r - n.p[NB_EARTH]);
-    rM = norm(s.r - n.p[NB_MOON]);
+    rT = norm(s.r - n.p[nav.target]);
 }
 
-// The one step-size rule. tau = min(sqrt(rE^3/GM_E), sqrt(rM^3/GM_M)); the step is the
-// largest h = m frames (m = 2*maxK, ... 4, 2, 1; 640 s down to 10 s) with h <= eta * tau,
-// shrunk so that t + h stays inside [tLo, tHi]. Returns the signed step, or 0 if not even
-// one frame fits. With m even the RK4 midpoint lands on a stored frame; the 10 s step
-// (m = 1, only close to Earth or the Moon) puts it half way and interpolates by Hermite.
+// The one step-size rule. tau = min over the Sun, Earth, Moon and target of sqrt(r^3/GM); the step
+// is the largest h = m * kStepBase (m = 2*maxK, ... 4, 2, 1) with h <= eta * tau, shrunk so that
+// t + h stays inside [tLo, tHi]; if even 10 s does not fit, the rest of the interval. Returns the
+// signed step, or 0 at the end. Moon trip (maxK 32): 640 s down to 10 s; the Sun term never binds
+// (eta * tau_Sun is about 17 h at 1 AU), so the rule is the Earth/Moon rule it always was.
+// Mars trip (maxK 512): up to 2.8 h in deep cruise. With 10 s stored frames and m even, the RK4
+// midpoint lands on a stored frame; otherwise the ephemeris is interpolated by Hermite.
+constexpr double kStepBase = 10.0;
 HD inline double chooseStep(const NavTable& nav, const ShipState& s, int dir, double eta, int maxK,
                             double tLo, double tHi) {
-    double rE, rM;
-    earthMoonDistances(nav, s, rE, rM);
-    double tauE = sqrt(rE * rE * rE / (G_CONST * nav.mass[NB_EARTH]));
-    double tauM = sqrt(rM * rM * rM / (G_CONST * nav.mass[NB_MOON]));
-    double hMax = eta * fmin(tauE, tauM);
+    NearState n = navSample(nav, s.t);
+    double tau2 = 1e300;
+    const int bodies[4] = { NB_SUN, NB_EARTH, NB_MOON, nav.target };
+    for (int k = 0; k < 4; k++) {
+        int b = bodies[k];
+        if (b >= nav.nNear || nav.mass[b] <= 0) continue;
+        double3 d = s.r - n.p[b];
+        double r2 = dot(d, d);
+        tau2 = fmin(tau2, r2 * sqrt(r2) / (G_CONST * nav.mass[b]));
+    }
+    double hMax = eta * sqrt(tau2);
     for (int m = 2 * maxK; m >= 1; m >>= 1) {
-        double h = m * nav.dt;
+        double h = m * kStepBase;
         if (h > hMax && m > 1) continue;
         double tn = s.t + dir * h;
         if (tn >= tLo - 1e-9 && tn <= tHi + 1e-9) return dir * h;
     }
-    return 0.0;
+    double rest = dir > 0 ? tHi - s.t : s.t - tLo;
+    return rest > 1e-6 ? dir * rest : 0.0;
 }
 
 // Takes rule-sized steps until exactly tTarget (a frame-aligned time). Returns false if the
@@ -114,7 +124,7 @@ enum PathStatus {
     PS_RUNNING = 0,
     PS_SPHERE = 1,        // crossed the Moon sphere (inbound forward / outbound backward)
     PS_EARTH_CRASH = 2,
-    PS_MOON_CRASH = 3,
+    PS_TARGET_CRASH = 3,
     PS_ESCAPE = 4,
     PS_END_OF_DATA = 5,
     PS_FELL_BACK = 6,     // forward path passed apogee short of the sphere and is falling back

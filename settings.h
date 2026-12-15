@@ -8,13 +8,32 @@ struct CliOptions;
 
 enum class RunMode { SIM, VIEW };
 enum class LunarDirection { BOTH, PROGRADE, RETROGRADE };
+enum class Target { MOON, MARS };
+
+// The values that belong to one destination. main.cpp fills one block per target; the chosen
+// target's block is copied into the flat fields of RunSettings by resolveTarget.
+struct TargetSettings {
+    double orbitAltKm;       // circular orbit altitude above the target, km
+    double maxPushKms;       // largest push delta-v, km/s
+    double maxBrakeKms;      // largest brake delta-v, km/s
+    double maxFlightDays;    // longest flight the search considers, days
+    double ephemerisDays;    // simulated solar system length, days; 0 = automatic (flight + 10 orbits + margin)
+    double frameStepSec;     // stored ephemeris frame step, s (a multiple of the 10 s integration step)
+};
 
 struct RunSettings {
     RunMode mode = RunMode::SIM;
     std::string pushStartKst = "2026-12-25 18:00:00";
+    Target target = Target::MOON;
+    bool runMars = false;               // MARS runs only with this set too
+    TargetSettings moon{ 100, 3.2, 5.25, 6, 7, 10 };
+    TargetSettings mars{ 300, 5.5, 5.25, 200, 0, 60 };
+    // Flat values used by the run (from the chosen target's block; the command line may override them).
     double ephemerisDays = 7;
+    double frameStepSec = 10;
+    double maxFlightDays = 6;
     double parkingAltKm = 185;
-    double lunarAltKm = 100;
+    double lunarAltKm = 100;            // the target orbit altitude (the name is kept from the Moon-only code)
     double maxPushKms = 3.2;
     double maxBrakeKms = 5.25;
     double engineAccelMs2 = 10.5;
@@ -32,6 +51,8 @@ struct RunSettings {
     MissionConfig cfg;                    // ADVANCED block (search tuning)
 };
 
+// Copies the chosen target's block into the flat fields (automatic ephemeris length included).
+RunSettings resolveTarget(const RunSettings& s);
 // Problems with the settings, one line each (empty if none).
 std::vector<std::string> validateSettings(const RunSettings& s);
 // The settings applied to a MissionConfig (orbits, limits, engine, direction).

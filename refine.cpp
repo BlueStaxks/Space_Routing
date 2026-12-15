@@ -14,7 +14,7 @@ static std::string fmt(const char* f, ...) {
 }
 
 static double moonRelDot(const NavTable& nav, const ShipState& s) {
-    double3 rho, rd; relativeTo(nav, s, NB_MOON, rho, rd);
+    double3 rho, rd; relativeTo(nav, s, nav.target, rho, rd);
     return dot(rho, rd);
 }
 
@@ -34,17 +34,17 @@ static Shot flyToPerilune(const F& f, const MissionConfig& cfg, const Basis& B, 
     Shot out;
     double tLo = s.t, tHi = std::min(tLimit, nav.tEnd());
     bool inside = false;
-    double3 rho0, rd0; relativeTo(nav, s, NB_MOON, rho0, rd0);
+    double3 rho0, rd0; relativeTo(nav, s, nav.target, rho0, rd0);
     if (states) states->push_back(s);
     while (true) {
         double h = chooseStep(nav, s, 1, cfg.stepEta, cfg.stepMaxK, tLo, tHi);
         if (h == 0.0) { out.status = PS_TIME_LIMIT; return out; }
         ShipState prev = s;
         rk4Step(f, s, h);
-        double3 rho1, rd1; relativeTo(nav, s, NB_MOON, rho1, rd1);
-        if (!inside && norm(rho0) > cfg.moonSphereRadius && norm(rho1) <= cfg.moonSphereRadius) {
+        double3 rho1, rd1; relativeTo(nav, s, nav.target, rho1, rd1);
+        if (!inside && norm(rho0) > cfg.targetSphereRadius && norm(rho1) <= cfg.targetSphereRadius) {
             inside = true;
-            double u = locateRadius(rho0, rd0, rho1, rd1, h, cfg.moonSphereRadius);
+            double u = locateRadius(rho0, rd0, rho1, rd1, h, cfg.targetSphereRadius);
             hermite(rho0, rd0, rho1, rd1, h, u, out.rhoEntry, out.vEntry);
             out.tEntry = prev.t + u * h;
         }
@@ -62,7 +62,7 @@ static Shot flyToPerilune(const F& f, const MissionConfig& cfg, const Basis& B, 
             }
             out.peri = sb;
             out.tPeri = sb.t;
-            relativeTo(nav, sb, NB_MOON, out.rho, out.rhoDot);
+            relativeTo(nav, sb, nav.target, out.rho, out.rhoDot);
             out.rp = norm(out.rho);
             out.z = dot(out.rho, B.n);
             out.hn = dot(cross(out.rho, out.rhoDot), B.n);
@@ -72,10 +72,10 @@ static Shot flyToPerilune(const F& f, const MissionConfig& cfg, const Basis& B, 
             return out;
         }
         if (states) states->push_back(s);
-        double rE, rM; earthMoonDistances(nav, s, rE, rM);
+        double rE, rM; earthTargetDistances(nav, s, rE, rM);
         if (rE < cfg.earthRadius) { out.status = PS_EARTH_CRASH; return out; }
         if (rE > cfg.escapeRadius) { out.status = PS_ESCAPE; return out; }
-        if (inside && norm(rho1) > cfg.moonSphereRadius) { out.status = PS_ESCAPE; return out; }
+        if (inside && norm(rho1) > cfg.targetSphereRadius) { out.status = PS_ESCAPE; return out; }
         rho0 = rho1; rd0 = rd1;
     }
 }
@@ -166,8 +166,8 @@ static bool residual(const Ephemeris& eph, const MissionConfig& cfg, int f0, int
     if (shotOut) *shotOut = s;
     if (!s.ok) return false;
     Basis B = searchBasis(eph, cfg, f0);
-    double mu = G_CONST * eph.mass[cfg.moonId];
-    double R = cfg.lunarOrbitRadius;
+    double mu = G_CONST * eph.mass[cfg.targetId];
+    double R = cfg.targetOrbitRadius;
     if (stage == 0) {
         double v2 = dot(s.vEntry, s.vEntry);
         double vinf2 = v2 - 2 * mu / norm(s.rhoEntry);
@@ -230,7 +230,7 @@ static bool solveFixedDv(const Ephemeris& eph, const MissionConfig& cfg, int f0,
 
 static double brakeFor(const Ephemeris& eph, const MissionConfig& cfg, int f0, const Shot& s, int dir) {
     Basis B = searchBasis(eph, cfg, f0);
-    double mu = G_CONST * eph.mass[cfg.moonId];
+    double mu = G_CONST * eph.mass[cfg.targetId];
     double3 rin = s.rho - dot(s.rho, B.n) * B.n;
     double3 tang = (double)dir * unit(cross(B.n, unit(rin)));
     double3 vc = sqrt(mu / norm(s.rho)) * tang;
@@ -323,22 +323,22 @@ static GradualCut flyGradual(const F& f, const Ephemeris& eph, const MissionConf
         if (h == 0.0) return out;
         rk4Step(f, s, h);
         if (st) st->push_back(s);
-        double rE, rM; earthMoonDistances(nav, s, rE, rM);
-        if (rE < cfg.earthRadius || rM < cfg.moonRadius || rE > cfg.escapeRadius) return out;
+        double rE, rM; earthTargetDistances(nav, s, rE, rM);
+        if (rE < cfg.earthRadius || rM < cfg.targetRadius || rE > cfg.escapeRadius) return out;
     }
     s.t = tc;
     fixedSteps(f, s, tb - tc, cfg.burnStepMax, st);                  // coast to ignition in small steps
-    ThrustForce<F> thr{ f, NB_MOON, -1.0, acc, 0.0, B.n };
+    ThrustForce<F> thr{ f, nav.target, -1.0, acc, 0.0, B.n };
     fixedSteps(thr, s, tau2, cfg.burnStepMax, st);                   // brake
-    relativeTo(nav, s, NB_MOON, out.rho, out.rd);
-    double r = norm(out.rho), mu = G_CONST * eph.mass[cfg.moonId], R = cfg.lunarOrbitRadius;
+    relativeTo(nav, s, nav.target, out.rho, out.rd);
+    double r = norm(out.rho), mu = G_CONST * eph.mass[cfg.targetId], R = cfg.targetOrbitRadius;
     out.res[0] = r - R;
     out.res[1] = dot(out.rho, out.rd) / r * kResT;
     out.res[2] = (norm(out.rd) - sqrt(mu / R)) * kResT;
     out.res[3] = dot(out.rho, B.n);
     out.hn = dot(cross(out.rho, out.rd), B.n);
     out.s = s;
-    out.ok = r > cfg.moonRadius;
+    out.ok = r > cfg.targetRadius;
     return out;
 }
 
@@ -472,7 +472,7 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
     const NavTable& nav = f.nav;
     Basis B = searchBasis(eph, cfg, r.f0);
     std::vector<ShipState> states;
-    double mu = G_CONST * eph.mass[cfg.moonId];
+    double mu = G_CONST * eph.mass[cfg.targetId];
     ShipState s;
     double tArr;   // end of the brake: perilune (instant) or cutoff (timed)
     if (r.gradual) {
@@ -495,7 +495,7 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
         double3 tang = (double)dir * unit(cross(B.n, unit(rin)));
         NearState n = navSample(nav, shot.tPeri);
         s = shot.peri;
-        double3 vNew = n.v[NB_MOON] + sqrt(mu / norm(shot.rho)) * tang;
+        double3 vNew = n.v[nav.target] + sqrt(mu / norm(shot.rho)) * tang;
         r.verifyBrakeDv = norm(vNew - s.v);
         r.verifyFlightTime = shot.tPeri - r.T0;
         r.verifyRp = shot.rp;
@@ -504,7 +504,7 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
         tArr = shot.tPeri;
     }
     // Lunar orbits with the full sum. First a partial step back onto the frame grid.
-    double period = 2 * kPi * sqrt(pow(cfg.lunarOrbitRadius, 3) / mu);
+    double period = 2 * kPi * sqrt(pow(cfg.targetOrbitRadius, 3) / mu);
     double tCheck = s.t + cfg.verifyLunarOrbits * period;
     double tNext = ceil(s.t / eph.dt) * eph.dt;
     if (tNext > s.t) { rk4Step(f, s, tNext - s.t); s.t = tNext; }
@@ -514,15 +514,15 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
     // Whole-stay statistics (reported, not part of the pass limit).
     const double tBrake = tArr, day = 86400.0;
     auto ecc = [&](const ShipState& st) {
-        double3 rho, rd; relativeTo(nav, st, NB_MOON, rho, rd);
+        double3 rho, rd; relativeTo(nav, st, nav.target, rho, rd);
         double rr = norm(rho), v2 = dot(rd, rd);
         double3 e = ((v2 - mu / rr) * rho - dot(rho, rd) * rd) * (1.0 / mu);
         return norm(e);
     };
     double sMin = 1e9, sMax = -1e9, d1Min = 1e9, d1Max = -1e9, dLMin = 1e9, dLMax = -1e9, eMax = 0;
     auto stay = [&](const ShipState& st) {
-        double3 rho, rd; relativeTo(nav, st, NB_MOON, rho, rd);
-        double alt = (norm(rho) - cfg.moonRadius) * 1000.0;
+        double3 rho, rd; relativeTo(nav, st, nav.target, rho, rd);
+        double alt = (norm(rho) - cfg.targetRadius) * 1000.0;
         sMin = std::min(sMin, alt); sMax = std::max(sMax, alt);
         if (st.t <= tBrake + day) { d1Min = std::min(d1Min, alt); d1Max = std::max(d1Max, alt); }
         if (st.t >= tEnd - day) { dLMin = std::min(dLMin, alt); dLMax = std::max(dLMax, alt); }
@@ -537,8 +537,8 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
         states.push_back(s);
         stay(s);
         if (s.t <= tCheck) {
-            double3 rho, rd; relativeTo(nav, s, NB_MOON, rho, rd);
-            double alt = (norm(rho) - cfg.moonRadius) * 1000.0;
+            double3 rho, rd; relativeTo(nav, s, nav.target, rho, rd);
+            double alt = (norm(rho) - cfg.targetRadius) * 1000.0;
             altMin = std::min(altMin, alt); altMax = std::max(altMax, alt);
         }
     }
@@ -547,7 +547,7 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
     r.stayHours = (s.t - tBrake) / 3600.0; r.stayOrbits = (s.t - tBrake) / period;
     r.stayAltMinKm = sMin; r.stayAltMaxKm = sMax;
     r.firstDayAltMinKm = d1Min; r.firstDayAltMaxKm = d1Max; r.lastDayAltMinKm = dLMin; r.lastDayAltMaxKm = dLMax;
-    double nominal = (cfg.lunarOrbitRadius - cfg.moonRadius) * 1000.0;
+    double nominal = (cfg.targetOrbitRadius - cfg.targetRadius) * 1000.0;
     r.verified = s.t >= tCheck - 1e-6 && altMin >= nominal - cfg.verifyAltTolKm && altMax <= nominal + cfg.verifyAltTolKm;
     if (s.t < tCheck - 1e-6) r.log += fmt("verify: ephemeris ended %.1f h into the %d lunar orbits\n", (s.t - tBrake) / 3600, cfg.verifyLunarOrbits);
 

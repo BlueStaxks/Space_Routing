@@ -497,3 +497,39 @@ The other 25 bodies are the same: the drawn radius is the body-file radius.
   - The swarm paths no longer write depth, so the route is never hidden by a path lying on it.
   - From the overview they form one green band along the route. Near the Moon they split
     into the two approach families (prograde and retrograde) and close in on the perilune.
+
+## Mars, stage 1: general machinery (2026-12-15)
+
+No Mars route has been searched yet; this stage makes the code able to go anywhere.
+
+- **Viewer buffer.** The viewer's body history is sized to the file, so any length loads (or
+  fails with a message). Before, files over 100000 frames (11.6 days at 10 s) wrote past the buffer.
+- **Ephemeris file EPH1.** New files carry a header with the stored frame step. Integration stays
+  at 10 s; `--frame-step 60` stores every 6th state. Old headerless files still load as 10 s frames.
+  Nothing in the code assumes 10 s frames any more (route files, viewer clock, plane lead, checks).
+- **Frame-0 velocities.** Body velocities at the first and last frame were first-order one-sided
+  differences (off by a*dt/2: 0.03 m/s for Earth at 10 s, 0.18 m/s at 60 s). They are now
+  second-order. With that, a 3-day translunar arc on 60 s frames ends 1.4 m from the same arc on
+  10 s frames (it was 300 km before the fix). The Christmas Moon route moved from 52.777 h to 52.772 h.
+- **Target.** `s.target = Target::MOON` or `Target::MARS` in main.cpp, with one line of values per
+  target. MARS runs only with `s.runMars = true` as well. The code that was Moon-only (arrival, events,
+  residuals, brake, timed-burn solve, verify, texts, validation) uses the target body.
+- **Force model.** For Mars the swarm/refine force sums Sun, Earth, Moon, Mars, Venus, Jupiter,
+  Saturn and Mercury exactly; the rest stay in the far field. The Moon trip is unchanged (Sun, Earth,
+  Moon exact). `--check forcesplit --target mars`, 3 days each, against the full 29-body sum:
+
+  | Case | Mars set | Moon-trip set |
+  | --- | --- | --- |
+  | translunar arc | 0.0000 m | 0.0088 m |
+  | deep space, 0.2 AU from Earth | 0.000 km | 0.2 km |
+  | Mars flyby through 600 Mm | 0.007 km | 163,443 km |
+
+- **Step rule.** tau now takes the Sun, Earth, Moon and the target. Mars trips allow steps up to
+  2.8 h (stepMaxK 512). Over 3 days: deep space 27 steps instead of 405, near Mars 540 instead of 814;
+  positions agree within 4 m. Escape from Earth is not a failure for Mars.
+- **Mars orbit check.** `--check kepler --target mars` adds one day in the 300 km Mars orbit
+  (12.7 orbits): energy drift 4.1e-10 (limit 1e-9), radius change 0.8 m.
+- **Viewer.** A = Mars camera, U = Sun camera. Speed 0 (now the default) plays the whole flight
+  in about a minute. Mars trips draw trails around the Sun. Path vertices are two floats (value and
+  rounding remainder), so paths stay accurate to metres at 1.5 AU from the anchor. Vsync is on
+  (before, an open viewer window ran the GPU flat out).

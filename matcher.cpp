@@ -54,7 +54,7 @@ MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
     auto t0 = std::chrono::steady_clock::now();
     MatchResult out;
     Basis B = searchBasis(eph, cfg, f0);
-    double T0 = f0 * eph.dt, R = cfg.moonSphereRadius;
+    double T0 = f0 * eph.dt, R = cfg.targetSphereRadius;
     std::vector<Feature> ff(fwd.hits.size()), fb(bwd.hits.size());
     for (size_t i = 0; i < ff.size(); i++) ff[i] = features(fwd.hits[i], B);
     for (size_t i = 0; i < fb.size(); i++) fb[i] = features(bwd.hits[i], B);

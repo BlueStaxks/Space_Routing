@@ -3,39 +3,72 @@
 #include <cstdio>
 #include <fstream>
 
+bool readEphemerisHeader(std::istream& in, const std::string& path, EphHeader& h) {
+    int first = 0;
+    in.read((char*)&first, sizeof(int));
+    if (first == kEphMagic) {
+        int version = 0;
+        in.read((char*)&version, sizeof(int));
+        in.read((char*)&h.numBodies, sizeof(int));
+        in.read((char*)&h.numFrames, sizeof(int));
+        in.read((char*)&h.dt, sizeof(double));
+        h.dataOffset = 4 * sizeof(int) + sizeof(double);
+        if (!in || version != 1) { printf("%s: unknown ephemeris version %d\n", path.c_str(), version); return false; }
+    } else {
+        h.numBodies = first;
+        in.read((char*)&h.numFrames, sizeof(int));
+        h.dt = 10.0;
+        h.dataOffset = 2 * sizeof(int);
+    }
+    if (!in || h.numBodies != NUM_BODIES || h.numFrames < 3 || !(h.dt > 0 && h.dt <= 86400)) {
+        printf("%s: unexpected header (%d bodies, %d frames, %g s per frame)\n", path.c_str(), h.numBodies, h.numFrames, h.dt);
+        return false;
+    }
+    return true;
+}
+
 bool Ephemeris::load(const std::string& path, const double* h_mass, const double3* h_spin, const MissionConfig& cfg) {
     std::ifstream in(path, std::ios::binary);
     if (!in) { printf("Could not open %s\n", path.c_str()); return false; }
-    int nb = 0, nf = 0;
-    in.read((char*)&nb, sizeof(int));
-    in.read((char*)&nf, sizeof(int));
-    if (nb != NUM_BODIES || nf < 3) { printf("%s: unexpected header (%d bodies, %d frames)\n", path.c_str(), nb, nf); return false; }
-    numBodies = nb; numFrames = nf; dt = cfg.frameDt;
+    EphHeader hd;
+    if (!readEphemerisHeader(in, path, hd)) return false;
+    int nb = hd.numBodies, nf = hd.numFrames;
+    numBodies = nb; numFrames = nf; dt = hd.dt;
     pos.resize((size_t)nb * nf);
     in.read((char*)pos.data(), pos.size() * sizeof(double3));
     if (!in) { printf("%s: file is truncated\n", path.c_str()); return false; }
     mass.assign(h_mass, h_mass + nb);
     spin.assign(h_spin, h_spin + nb);
     buildNav(cfg);
-    printf("Ephemeris: %s, %d bodies, %d frames (%.2f days)\n", path.c_str(), nb, nf, (nf - 1) * dt / 86400.0);
+    printf("Ephemeris: %s, %d bodies, %d frames of %g s (%.2f days)\n", path.c_str(), nb, nf, dt, (nf - 1) * dt / 86400.0);
     return true;
 }
 
 void Ephemeris::buildNav(const MissionConfig& cfg) {
     earthId = cfg.earthId; moonId = cfg.moonId; sunId = cfg.sunId;
+    // Near slots: Sun, Earth, Moon, then (if the target is not the Moon) the target and the extra bodies.
+    nearIds.assign({ sunId, earthId, moonId });
+    targetSlot = NB_MOON;
+    if (cfg.targetId != moonId) {
+        targetSlot = (int)nearIds.size();
+        nearIds.push_back(cfg.targetId);
+        for (int k = 0; k < 4; k++) if (cfg.extraNear[k] >= 0) nearIds.push_back(cfg.extraNear[k]);
+    }
+    const int nn = (int)nearIds.size();
+    std::vector<char> isNear(numBodies, 0);
+    for (int id : nearIds) isNear[id] = 1;
     FullEphem E = hostFull();
-    nav.resize(numFrames);
-    const int ids[NB_COUNT] = { sunId, earthId, moonId };
+    nav.assign(numFrames, NavFrame{});
     double mE = mass[earthId], mM = mass[moonId];
     for (int i = 0; i < numFrames; i++) {
         NavFrame& F = nav[i];
-        for (int b = 0; b < NB_COUNT; b++) fullFrameState(E, ids[b], i, F.p[b], F.v[b]);
+        for (int b = 0; b < nn; b++) fullFrameState(E, nearIds[b], i, F.p[b], F.v[b]);
         F.bP = (1.0 / (mE + mM)) * (mE * F.p[NB_EARTH] + mM * F.p[NB_MOON]);
         F.bV = (1.0 / (mE + mM)) * (mE * F.v[NB_EARTH] + mM * F.v[NB_MOON]);
         F.aFar = make_double3(0, 0, 0);
         for (int k = 0; k < 6; k++) F.g[k] = 0.0;
         for (int j = 0; j < numBodies; j++) {
-            if (j == sunId || j == earthId || j == moonId) continue;
+            if (isNear[j]) continue;
             double3 pj, vj;
             fullFrameState(E, j, i, pj, vj);
             F.aFar += calculateRelativisticAccel(F.bP, F.bV, pj, vj, mass[j], spin[j]);
@@ -53,8 +86,9 @@ void Ephemeris::buildNav(const MissionConfig& cfg) {
 NavTable Ephemeris::hostNav() const {
     NavTable T;
     T.frames = nav.data(); T.numFrames = numFrames; T.dt = dt;
-    const int ids[NB_COUNT] = { sunId, earthId, moonId };
-    for (int b = 0; b < NB_COUNT; b++) { T.mass[b] = mass[ids[b]]; T.spin[b] = spin[ids[b]]; }
+    T.nNear = (int)nearIds.size();
+    T.target = targetSlot;
+    for (int b = 0; b < T.nNear; b++) { T.mass[b] = mass[nearIds[b]]; T.spin[b] = spin[nearIds[b]]; }
     return T;
 }
 
@@ -80,7 +114,7 @@ void Ephemeris::freeDevice() {
 }
 
 void Ephemeris::planeBasis(int frame, const MissionConfig& cfg, double3& U, double3& V, double3& n) const {
-    int lead = frame + cfg.planeLeadFrames;
+    int lead = frame + (int)lround(cfg.planeLeadSec / dt);
     if (lead >= numFrames) lead = numFrames - 1;
     double3 r1 = bodyPos(cfg.moonId, frame) - bodyPos(cfg.earthId, frame);
     double3 r2 = bodyPos(cfg.moonId, lead) - bodyPos(cfg.earthId, lead);

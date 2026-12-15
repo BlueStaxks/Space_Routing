@@ -94,15 +94,16 @@ Ctrl+F5. No command line is needed.
 s.mode = RunMode::SIM;                    // SIM: download, build, search, verify, save, then show.
                                           // VIEW: show the saved result for these settings (no search).
 s.pushStartKst = "2026-12-25 18:00:00";   // push ignition, Korea time (UTC+9)
+s.target = Target::MOON;                  // MOON or MARS
+s.runMars = false;                        // a MARS SIM also needs this true (long ephemeris, long search)
 s.parkingAltKm = 185;                     // parking orbit altitude above Earth, km (150 to 2000)
-s.lunarAltKm = 100;                       // lunar orbit altitude above the Moon, km (20 to 500)
-s.maxPushKms = 3.2;                       // largest push delta-v, km/s
-s.maxBrakeKms = 5.25;                     // largest brake delta-v, km/s
 s.engineAccelMs2 = 10.5;                  // engine acceleration, m/s^2 (1 to 100)
-s.lunarDirection = LunarDirection::BOTH;  // BOTH, PROGRADE or RETROGRADE
-s.ephemerisDays = 7;                      // days of simulated solar system (3 to 30)
-s.viewSpeed = 5000;  s.viewSwarms = "dim";  s.viewLightDelay = false;
-s.viewCamera = "earth";  s.viewCameraDistanceMm = 900;
+s.lunarDirection = LunarDirection::BOTH;  // target orbit direction: BOTH, PROGRADE or RETROGRADE
+//            orbit alt km | max push | max brake | longest flight d | ephemeris d (0 = auto) | stored frame s
+s.moon = {        100,         3.2,       5.25,          6,                  7,                     10 };
+s.mars = {        300,         5.5,       5.25,        200,                  0,                     60 };
+s.viewSpeed = 0;  s.viewSwarms = "dim";  s.viewLightDelay = false;   // speed 0: whole flight in about a minute
+s.viewCamera = "earth";  s.viewCameraDistanceMm = 900;               // earth, moon, mars, sun or ship
 s.viewFineTune = true;                    // green fine-tune paths (F key)
 s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians
 ```

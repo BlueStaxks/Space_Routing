@@ -52,6 +52,7 @@ struct NavState {
     int swarmPathCount = 0;          // paths currently in the swarm VBO
     int burnPathFirst = -1;          // paths from here on are engine burns, drawn on top of the bodies
     int routePathFirst = -1;         // first path that is the route (the ones before are swarm paths)
+    float trailAnchorLo[3] = { 0, 0, 0 };   // rounding remainder of the anchor position (two-float paths)
     float shipMarkerMm = 0.03f;      // drawn ship marker radius (Mm); shrinks when the camera follows it closely
     bool lightDelay = false;         // L: draw bodies where they appear (light travel time) instead of geometric
     int fineFirst = -1, fineEnd = -1;  // fine-tune paths in the path VBO: [fineFirst, fineEnd)
@@ -77,6 +78,7 @@ struct GPUResources {
     double3* d_vel = nullptr;
     double3* d_spin = nullptr;
     double3* d_history = nullptr;
+    int historyFrames = 100000;           // (HISTORY_FRAMES) frames per body in d_history (nav mode: the ephemeris length)
 
     // --- Ship History ---
     double3* d_shipHistory = nullptr;

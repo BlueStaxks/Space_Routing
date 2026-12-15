@@ -180,7 +180,10 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
 // Fills the swarm VBO with the paths, relative to the trail focus body at each point's own time
 // (the trail shader adds the focus body's current position back).
 static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, NavState& s) {
-    std::vector<float4> buf((size_t)SWARM_SIZE * SWARM_POINTS, make_float4(0, 0, 0, 0));
+    // Positions as two floats (hi + lo), so a path 1.5 AU from the anchor still draws to metres.
+    const size_t N = (size_t)SWARM_SIZE * SWARM_POINTS;
+    const FullEphem E = eph.hostFull();
+    std::vector<float4> buf(2 * N, make_float4(0, 0, 0, 0));
     int n = std::min((int)r.pos.size(), SWARM_SIZE);
     for (int i = 0; i < n; i++) {
         const auto& P = r.pos[i]; const auto& T = r.t[i];
@@ -189,10 +192,13 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
         float color = r.kind[i] == 0 ? 41.0f : r.kind[i] == 1 ? 42.0f : r.kind[i] == 2 ? 43.0f : r.kind[i] == 4 ? 44.0f : 40.0f;
         int k = 0;
         for (int j = 0; j < c && k < SWARM_POINTS; j += stride) {
-            int fr = std::min(eph.numFrames - 1, std::max(0, (int)lround(T[j] / eph.dt)));
-            double3 focus = eph.bodyPos(s.trailFocusID, fr);
+            double3 focus, fv;   // the anchor body at the vertex's own time (interpolated between frames)
+            fullSample(E, s.trailFocusID, std::min(std::max(T[j], 0.0), (eph.numFrames - 1) * eph.dt), focus, fv);
             double3 d = P[j] - focus;
-            buf[(size_t)i * SWARM_POINTS + k++] = make_float4((float)d.x, (float)d.y, (float)d.z, color);
+            float hx = (float)d.x, hy = (float)d.y, hz = (float)d.z;
+            buf[(size_t)i * SWARM_POINTS + k] = make_float4(hx, hy, hz, color);
+            buf[N + (size_t)i * SWARM_POINTS + k] = make_float4((float)(d.x - hx), (float)(d.y - hy), (float)(d.z - hz), 0.0f);
+            k++;
         }
         s.swarmCounts[i] = k;
     }
@@ -244,6 +250,8 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
     if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS) s.focusCameraID = 3;  // Earth
     if (glfwGetKey(window, GLFW_KEY_M) == GLFW_PRESS) s.focusCameraID = 9;  // Moon
     if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) s.focusCameraID = 99; // Ship
+    if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) s.focusCameraID = 4;  // Mars
+    if (glfwGetKey(window, GLFW_KEY_U) == GLFW_PRESS) s.focusCameraID = 0;  // Sun
 
     // Trail focus
     if (glfwGetKey(window, GLFW_KEY_T) == GLFW_PRESS && s.trailFocusID != 3) {
@@ -323,6 +331,7 @@ int runWindowed(const CliOptions& cli) {
     if (offscreen) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     GLFWwindow* window = glfwCreateWindow(4 * 600, 3 * 600, "Full Solar System Orbit", NULL, NULL);
     glfwMakeContextCurrent(window);
+    glfwSwapInterval(1);   // vsync: at most one frame per screen refresh (without it the GPU ran flat out)
     glfwSetCursorPosCallback(window, mouse_callback);
     glfwSetScrollCallback(window, scroll_callback);
     if (!offscreen) glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
@@ -359,8 +368,9 @@ int runWindowed(const CliOptions& cli) {
     if (!bodySetForEphemeris(cli.ephemeris, bodies)) return 1;
     double* h_mass = bodies.mass; double* h_radius = bodies.radius;
     double3* h_spin = bodies.spin; double3* h_pos = bodies.pos; double3* h_vel = bodies.vel;
+    double viewDt = 10.0;   // seconds per ephemeris frame (set when the ephemeris is loaded)
     auto frameDate = [&](double frame) {
-        return calendarAll(bodies.epochJD + (bodies.frame0OffsetSec + frame * 10.0) / 86400.0);
+        return calendarAll(bodies.epochJD + (bodies.frame0OffsetSec + frame * viewDt) / 86400.0);
     };
 
     NavState navState;
@@ -392,7 +402,8 @@ int runWindowed(const CliOptions& cli) {
 
     if (navState.isNavMode) {
         printf("--- NAV COMPUTER: INITIALIZING ---\n");
-        loadAndUnpackEphemeris(cli.ephemeris, resources, navState);
+        if (!loadAndUnpackEphemeris(cli.ephemeris, resources, navState)) return 1;
+        viewDt = navState.dt;
         if (!eph.load(cli.ephemeris, h_mass, h_spin, navState.cfg)) return 1;
         camDistance = 900.0f;
         navState.playbackFrame = std::min(std::max(cli.startFrame, 0), eph.numFrames - 1);
@@ -407,6 +418,10 @@ int runWindowed(const CliOptions& cli) {
         applyOrbitAltitudes(navState.cfg, cli.parkingAltKm, cli.lunarAltKm);   // checked in parseCli
         if (cli.playbackFrame >= 0) navState.playbackFrame = std::min(cli.playbackFrame, eph.numFrames - 1);
         if (cli.focus >= 0) { navState.focusCameraID = cli.focus; navState.trailFocusID = cli.focus == 99 ? 3 : cli.focus; }
+        // Mars trip: trails around the Sun (relative to Earth they would be loops a year wide).
+        if (navState.cfg.targetId != navState.cfg.moonId) navState.trailFocusID = 0;
+        // Speed 0 (automatic): the whole flight in about a minute (5000x with no route).
+        if (!(cli.speed > 0)) navState.playbackSpeed = route.loaded && route.flightHours > 0 ? route.flightHours * 3600.0 / 60.0 : 5000.0;
         if (cli.camDistance > 0) camDistance = (float)cli.camDistance;
     }
     else {
@@ -539,7 +554,7 @@ int runWindowed(const CliOptions& cli) {
                 return make_double3(a.x + frac * (b.x - a.x), a.y + frac * (b.y - a.y), a.z + frac * (b.z - a.z));
             };
             if (actualTargetID == 99) h_targetPos = lerpAt(resources.d_shipHistory);
-            else h_targetPos = lerpAt(resources.d_history + actualTargetID * HISTORY_FRAMES);
+            else h_targetPos = lerpAt(resources.d_history + (size_t)actualTargetID * resources.historyFrames);
             // Camera-relative drawing: everything is sent to the GPU relative to the camera target, in
             // double before the float conversion (heliocentric floats round to ~18 km at 1 AU).
             double3 origin = h_targetPos;
@@ -554,9 +569,12 @@ int runWindowed(const CliOptions& cli) {
             double3 camPosCUDA = make_double3(origin.x + camRel.x, origin.y + camRel.y, origin.z + camRel.z);
             updateVisualBuffers(resources, navState, renderFrame, step, frac, navState.dt, camPosCUDA, origin);
 
-            double3 h_anchorPos = lerpAt(resources.d_history + navState.trailFocusID * HISTORY_FRAMES);
-            cachedTrailAnchor = glm::vec3((float)(h_anchorPos.x - origin.x), (float)(h_anchorPos.y - origin.y),
-                                          (float)(h_anchorPos.z - origin.z));
+            double3 h_anchorPos = lerpAt(resources.d_history + (size_t)navState.trailFocusID * resources.historyFrames);
+            double3 rel = make_double3(h_anchorPos.x - origin.x, h_anchorPos.y - origin.y, h_anchorPos.z - origin.z);
+            cachedTrailAnchor = glm::vec3((float)rel.x, (float)rel.y, (float)rel.z);
+            navState.trailAnchorLo[0] = (float)(rel.x - (double)cachedTrailAnchor.x);
+            navState.trailAnchorLo[1] = (float)(rel.y - (double)cachedTrailAnchor.y);
+            navState.trailAnchorLo[2] = (float)(rel.z - (double)cachedTrailAnchor.z);
 
             firstFrame = false;
         }

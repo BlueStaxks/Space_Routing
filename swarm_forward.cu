@@ -11,7 +11,7 @@ const char* pathStatusName(int s) {
     switch (s) {
     case PS_SPHERE: return "reached sphere";
     case PS_EARTH_CRASH: return "Earth crash";
-    case PS_MOON_CRASH: return "Moon crash";
+    case PS_TARGET_CRASH: return "target crash";
     case PS_ESCAPE: return "escape";
     case PS_END_OF_DATA: return "end of data";
     case PS_FELL_BACK: return "fell back";
@@ -49,8 +49,8 @@ static void buildForwardKnobs(const Ephemeris& eph, const MissionConfig& cfg, in
     double mu = G_CONST * eph.mass[cfg.earthId];
     double rp = cfg.parkingRadius;
     double vCirc = sqrt(mu / rp);
-    double3 E0 = eph.bodyPos(cfg.earthId, f0), M0 = eph.bodyPos(cfg.moonId, f0);
-    double rTarget = norm(M0 - E0) - cfg.moonSphereRadius;
+    double3 E0 = eph.bodyPos(cfg.earthId, f0), M0 = eph.bodyPos(cfg.targetId, f0);
+    double rTarget = norm(M0 - E0) - cfg.targetSphereRadius;
     // Vis-viva minimum: apogee at rTarget.
     double vpMin = sqrt(2 * mu * rTarget / (rp * (rp + rTarget)));
     double dvLo = vpMin - vCirc - cfg.fwdDvBelowMin;
@@ -75,7 +75,7 @@ static void buildForwardKnobs(const Ephemeris& eph, const MissionConfig& cfg, in
         }
         int fa = f0 + (int)(tof / eph.dt);
         if (fa >= eph.numFrames) fa = eph.numFrames - 1;
-        double3 m = eph.bodyPos(cfg.moonId, fa) - eph.bodyPos(cfg.earthId, fa);
+        double3 m = eph.bodyPos(cfg.targetId, fa) - eph.bodyPos(cfg.earthId, fa);
         double phiMoon = atan2(dot(m, B.V), dot(m, B.U));
         for (int k = 0; k < cfg.fwdThetaCount; k++) {
             double t = 2 * kPi * k / cfg.fwdThetaCount;

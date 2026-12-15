@@ -10,6 +10,7 @@
 #include "nbody.cuh"
 #include <filesystem>
 #include <cstdio>
+#include <cmath>
 
 static RunSettings settings() {
     RunSettings s;
@@ -20,19 +21,24 @@ static RunSettings settings() {
                                               // VIEW: show the saved result for these settings (no search).
     s.pushStartKst = "2026-12-25 18:00:00";   // push ignition, Korea time (UTC+9), "YYYY-MM-DD HH:MM:SS".
                                               // The ship is on the parking orbit; the search picks where.
+    s.target = Target::MOON;                  // destination: Target::MOON or Target::MARS
+    s.runMars = false;                        // a MARS SIM runs only with this true as well (long ephemeris, long search)
     s.parkingAltKm = 185;                     // parking orbit altitude above Earth, km (150 to 2000)
-    s.lunarAltKm = 100;                       // lunar orbit altitude above the Moon, km (20 to 500)
-    s.maxPushKms = 3.2;                       // largest push delta-v, km/s (3.2 = 305 s at 10.5 m/s^2)
-    s.maxBrakeKms = 5.25;                     // largest brake delta-v, km/s (5.25 = 500 s at 10.5 m/s^2)
     s.engineAccelMs2 = 10.5;                  // engine acceleration, m/s^2, constant, no mass loss (1 to 100)
-    s.lunarDirection = LunarDirection::BOTH;  // lunar orbit direction: BOTH, PROGRADE or RETROGRADE
-    s.ephemerisDays = 7;                      // length of the simulated solar system, days (3 to 30)
+    s.lunarDirection = LunarDirection::BOTH;  // target orbit direction: BOTH, PROGRADE or RETROGRADE
 
-    // Viewer at start (keys change them while it runs: [ ] R Space H L E M S).
-    s.viewSpeed = 5000;                       // playback speed, multiple of real time (1 = real time)
+    // Per target. Only the chosen target's line is used.
+    //            orbit alt km | max push km/s | max brake km/s | longest flight days | ephemeris days (0 = auto) | stored frame s
+    s.moon = {        100,           3.2,            5.25,              6,                    7,                     10 };
+    s.mars = {        300,           5.5,            5.25,            200,                    0,                     60 };
+    //  Moon orbit 20 to 500 km, Mars orbit 100 to 5000 km. Push 3.2 km/s = 305 s and brake 5.25 km/s = 500 s at 10.5 m/s^2.
+    //  Auto ephemeris = longest flight + 10 target orbits + half a day. Stored frame: 10 to 600 s (integration stays at 10 s).
+
+    // Viewer at start (keys change them while it runs: [ ] R Space H L F; camera E M A(Mars) U(Sun) S).
+    s.viewSpeed = 0;                          // playback speed, multiple of real time (1 = real time; 0 = the whole flight in about a minute)
     s.viewSwarms = "dim";                     // coarse swarm paths not chosen: "dim", "hidden" or "full" (H key)
     s.viewLightDelay = false;                 // true: bodies where their light shows them (L key)
-    s.viewCamera = "earth";                   // camera follows "earth", "moon" or "ship"
+    s.viewCamera = "earth";                   // camera follows "earth", "moon", "mars", "sun" or "ship"
     s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
     s.viewFineTune = true;                    // show the fine-tune paths (green: the refine's trial flights; F key)
     s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians (was 0.005)
@@ -47,12 +53,11 @@ static RunSettings settings() {
     c.fwdDvStepGrowth = 0.040e-3;             //   ... growing 1 m/s for every this much above it (Mm/s)
     c.fwdPruneAngle = 1.2;                    // forward swarm: keep paths whose conic passes within this angle of the Moon (rad)
     c.fwdPruneApogeeMargin = 30.0;            // forward swarm: conic apogee may fall this far short of the match sphere (Mm)
-    c.maxFlightDays = 6.0;                    // forward paths stop after this long (days)
     c.bwdT2FirstHours = 12.0;                 // backward swarm: first arrival time after the push (h)
     c.bwdT2StepHours = 2.0;                   // backward swarm: arrival time step (h)
     c.bwdThetaCount = 180;                    // backward swarm: angles around the lunar orbit
     c.bwdDvStep = 0.025e-3;                   // backward swarm: brake grid step (Mm/s, 25 m/s)
-    c.moonSphereRadius = 66.0;                // match sphere around the Moon (Mm)
+    c.targetSphereRadius = 66.0;                // match sphere around the Moon (Mm)
     c.matchTolPos = 2.0;                      // matcher: position tolerance on the sphere (Mm), doubled up to 3 times
     c.matchTolVel = 0.05e-3;                  // matcher: velocity tolerance (Mm/s, 50 m/s)
     c.matchTolTime = 3600.0;                  // matcher: time tolerance (s)
@@ -77,7 +82,7 @@ static bool safeToWrite(const std::string& path) {
 }
 
 int main(int argc, char** argv) {
-    RunSettings s = settings();
+    RunSettings s = resolveTarget(settings());
     if (argc == 1) return runFromSettings(s, nullptr);
 
     CliOptions cli;
@@ -101,7 +106,9 @@ int main(int argc, char** argv) {
             if (!safeToWrite(cli.genOut) || !safeToWrite(bodySidecar(cli.genOut))) return 1;
             std::filesystem::path parent = std::filesystem::path(cli.genOut).parent_path();
             if (!parent.empty()) std::filesystem::create_directories(parent);
-            return generateEphemeris(bodies, cli.startDay, cli.days, 10.0, cli.genOut.c_str()) ? 0 : 1;
+            int every = (int)lround(cli.frameStep / 10.0);
+            if (every < 1 || fabs(every * 10.0 - cli.frameStep) > 1e-9) { printf("--frame-step must be a multiple of 10 s\n"); return 2; }
+            return generateEphemeris(bodies, cli.startDay, cli.days, 10.0, cli.genOut.c_str(), every) ? 0 : 1;
         }
         if (!bodySetForEphemeris(cli.ephemeris, bodies)) return 1;
         return runHeadless(cli, bodies);

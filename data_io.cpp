@@ -1,5 +1,7 @@
 #include "data_io.h"
 #include "globals.h"
+#include "ephemeris.h"
+#include <vector>
 
 #include <iostream>
 #include <fstream>
@@ -104,48 +106,32 @@ void exportShipTrajectory(double3* d_shipHistory, int totalFrames, const std::st
     delete[] h_shipHistory;
 }
 
-void loadAndUnpackEphemeris(const std::string& filename, GPUResources& res, NavState& s) {
+// Loads the whole ephemeris into d_history (body-major, res.historyFrames per body). The buffer is
+// reallocated to the file's length, so any length loads, or fails with a message (never overruns).
+bool loadAndUnpackEphemeris(const std::string& filename, GPUResources& res, NavState& s) {
     std::ifstream inFile(filename, std::ios::in | std::ios::binary);
-
-    if (!inFile.is_open()) {
-        printf("CRITICAL ERROR: Could not find %s! Run in normal mode first.\n", filename.c_str());
-        exit(-1); // Or handle more gracefully
-    }
-
-    int fileBodies, fileFrames;
-    inFile.read(reinterpret_cast<char*>(&fileBodies), sizeof(int));
-    inFile.read(reinterpret_cast<char*>(&fileFrames), sizeof(int));
-
-    // Update the NavState so the rest of the app knows how long the playback is
-    s.ephemerisFrames = fileFrames;
-
-    // 1. Read the raw, packed data from disk
-    size_t dataBytes = fileBodies * fileFrames * sizeof(double3);
-    double3* h_packed = new double3[fileBodies * fileFrames];
-    inFile.read(reinterpret_cast<char*>(h_packed), dataBytes);
-    inFile.close();
-
-    // 2. Prepare a temporary CPU buffer for the padded layout (stride = HISTORY_FRAMES)
-    // HISTORY_FRAMES is likely your global 100,000 constant
-    size_t unpackedSize = NUM_BODIES * HISTORY_FRAMES * sizeof(double3);
-    double3* h_unpacked = new double3[NUM_BODIES * HISTORY_FRAMES];
-    memset(h_unpacked, 0, unpackedSize);
-
-    // 3. Perform the stride mapping (The Unpacking)
-    for (int b = 0; b < fileBodies; b++) {
-        for (int f = 0; f < fileFrames; f++) {
-            // Source index (Packed): Body * FileLength + currentFrame
-            // Dest index (Padded): Body * HISTORY_FRAMES + currentFrame
-            h_unpacked[b * HISTORY_FRAMES + f] = h_packed[b * fileFrames + f];
+    if (!inFile.is_open()) { printf("Could not open %s\n", filename.c_str()); return false; }
+    EphHeader hd;
+    if (!readEphemerisHeader(inFile, filename, hd)) return false;
+    size_t count = (size_t)hd.numBodies * hd.numFrames;
+    std::vector<double3> packed;
+    try { packed.resize(count); } catch (...) { printf("%s: not enough memory for %zu MB\n", filename.c_str(), count * sizeof(double3) >> 20); return false; }
+    inFile.read(reinterpret_cast<char*>(packed.data()), count * sizeof(double3));
+    if (!inFile) { printf("%s: file is truncated\n", filename.c_str()); return false; }
+    if (res.historyFrames != hd.numFrames) {
+        cudaFree(res.d_history);
+        res.d_history = nullptr;
+        if (cudaMalloc(&res.d_history, count * sizeof(double3)) != cudaSuccess) {
+            printf("%s: the GPU has no room for %zu MB of body positions\n", filename.c_str(), count * sizeof(double3) >> 20);
+            res.historyFrames = 0;
+            return false;
         }
+        res.historyFrames = hd.numFrames;
     }
-
-    // 4. Send the unpacked data to the GPU History buffer
-    cudaMemcpy(res.d_history, h_unpacked, unpackedSize, cudaMemcpyHostToDevice);
-
-    // Cleanup
-    delete[] h_packed;
-    delete[] h_unpacked;
-
-    printf("SUCCESS: Loaded %d frames into GPU padded buffer.\n", fileFrames);
+    cudaMemcpy(res.d_history, packed.data(), count * sizeof(double3), cudaMemcpyHostToDevice);
+    s.ephemerisFrames = hd.numFrames;
+    s.dt = hd.dt;
+    printf("Loaded %d frames of %g s (%.2f days, %zu MB) into the GPU.\n", hd.numFrames, hd.dt,
+           (hd.numFrames - 1) * hd.dt / 86400.0, count * sizeof(double3) >> 20);
+    return true;
 }

@@ -116,16 +116,21 @@ const char* fragmentShaderSource = R"(
 const char* trailVertexShaderSource = R"(
     #version 330 core
     layout (location = 0) in vec4 aPos; // xyz = Relative Position, w = bodyId
+    layout (location = 1) in vec4 aLo;  // search/route paths: the float rounding left over from aPos (0 for trails)
     
     uniform mat4 view;
     uniform mat4 projection;
     uniform vec3 trailAnchorPos; // Current Absolute Position of Focus Planet
+    uniform vec3 trailAnchorLo;  // its rounding remainder
     
     out float bodyId;
 
     void main() {
-        // Reconstruct world position: Current Anchor + Historical Relative Vector
-        vec3 worldPos = aPos.xyz + trailAnchorPos;
+        // Reconstruct world position: Current Anchor + Historical Relative Vector, as two-float sums
+        // (large parts first, so near the camera they cancel exactly and the small parts keep metres
+        // at 1.5 AU from the anchor).
+        vec3 big = aPos.xyz + trailAnchorPos;
+        vec3 worldPos = big + (aLo.xyz + trailAnchorLo);
         
         gl_Position = projection * view * vec4(worldPos, 1.0);
         gl_PointSize = 2.0; 
@@ -257,9 +262,12 @@ void setupOpenGLBuffers(GPUResources& res) {
     glBindBuffer(GL_ARRAY_BUFFER, res.swarmVBO);
 
     // Search paths for display: SWARM_SIZE paths of up to SWARM_POINTS points each (filled from the host).
-    glBufferData(GL_ARRAY_BUFFER, (size_t)SWARM_SIZE * SWARM_POINTS * sizeof(float4), NULL, GL_DYNAMIC_DRAW);
+    // Two halves: the float positions, then their rounding remainders (attribute 1).
+    glBufferData(GL_ARRAY_BUFFER, 2 * (size_t)SWARM_SIZE * SWARM_POINTS * sizeof(float4), NULL, GL_DYNAMIC_DRAW);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)0);
     glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)((size_t)SWARM_SIZE * SWARM_POINTS * sizeof(float4)));
+    glEnableVertexAttribArray(1);
 
     cudaGraphicsGLRegisterBuffer(&res.cudaSwarmVboResource, res.swarmVBO, cudaGraphicsMapFlagsNone);
 }
@@ -273,6 +281,7 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
         glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
+        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
 
         glBindVertexArray(res.swarmVAO);
 
@@ -318,6 +327,7 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
         glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
+        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
         glBindVertexArray(res.swarmVAO);
         glUniform1i(glGetUniformLocation(trailShader, "swarmFull"), 0);
         int last = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
@@ -334,6 +344,7 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
     glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
     glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
     glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
+        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
 
     glBindVertexArray(res.trailVAO);
     for (int i = 0; i < NUM_BODIES; i++) {

@@ -3,10 +3,14 @@
 // Time t is seconds since frame 0 of the loaded file. Stored frames are dt apart.
 #include "vec3.cuh"
 
-enum NearBody { NB_SUN = 0, NB_EARTH = 1, NB_MOON = 2, NB_COUNT = 3 };
+// Near bodies of the nav table: slots 0..nNear-1, all summed exactly by the force. Slot nav.target
+// is the destination. Moon trip: Sun, Earth, Moon (nNear 3, target 2), as before Mars existed.
+// Mars trip: Sun, Earth, Moon, Mars, then the big perturbers Venus, Jupiter, Saturn, Mercury
+// (nNear 8, target 3). Every other body is in the far field.
+enum NearBody { NB_SUN = 0, NB_EARTH = 1, NB_MOON = 2, NB_COUNT = 8 };
 
-// One frame of the nav table: the three near bodies, the Earth-Moon barycenter B,
-// and the far-field terms of the other 26 bodies at B.
+// One frame of the nav table: the near bodies, the Earth-Moon barycenter B,
+// and the far-field terms of the other bodies at B.
 struct NavFrame {
     double3 p[NB_COUNT];   // positions
     double3 v[NB_COUNT];   // velocities (central difference, one-sided at the ends)
@@ -19,8 +23,10 @@ struct NavTable {
     const NavFrame* frames = nullptr;
     int numFrames = 0;
     double dt = 10.0;
-    double mass[NB_COUNT] = { 0, 0, 0 };
+    double mass[NB_COUNT] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     double3 spin[NB_COUNT];
+    int nNear = 3;       // slots in use (interpolated and summed)
+    int target = NB_MOON;
     int useFarField = 1;
     HD double tEnd() const { return (numFrames - 1) * dt; }
 };
@@ -69,13 +75,13 @@ HD inline NearState navSample(const NavTable& T, double t) {
     const NavFrame& a = T.frames[i];
     NearState s;
     if (f == 0.0) {
-        for (int b = 0; b < NB_COUNT; b++) { s.p[b] = a.p[b]; s.v[b] = a.v[b]; }
+        for (int b = 0; b < T.nNear; b++) { s.p[b] = a.p[b]; s.v[b] = a.v[b]; }
         s.bP = a.bP; s.bV = a.bV; s.aFar = a.aFar;
         for (int k = 0; k < 6; k++) s.g[k] = a.g[k];
         return s;
     }
     const NavFrame& c = T.frames[i + 1];
-    for (int b = 0; b < NB_COUNT; b++) hermite(a.p[b], a.v[b], c.p[b], c.v[b], T.dt, f, s.p[b], s.v[b]);
+    for (int b = 0; b < T.nNear; b++) hermite(a.p[b], a.v[b], c.p[b], c.v[b], T.dt, f, s.p[b], s.v[b]);
     hermite(a.bP, a.bV, c.bP, c.bV, T.dt, f, s.bP, s.bV);
     s.aFar = (1.0 - f) * a.aFar + f * c.aFar;
     for (int k = 0; k < 6; k++) s.g[k] = (1.0 - f) * a.g[k] + f * c.g[k];
@@ -86,8 +92,10 @@ HD inline NearState navSample(const NavTable& T, double t) {
 HD inline void fullFrameState(const FullEphem& E, int j, int i, double3& p, double3& v) {
     const double3* P = E.pos + (size_t)j * E.numFrames;
     p = P[i];
-    if (i == 0) v = (1.0 / E.dt) * (P[1] - P[0]);
-    else if (i == E.numFrames - 1) v = (1.0 / E.dt) * (P[i] - P[i - 1]);
+    // Ends: second-order one-sided differences (the first-order ones were off by a * dt / 2, 0.03 m/s
+    // for Earth at 10 s frames, 0.18 m/s at 60 s, and every route starts at frame 0).
+    if (i == 0) v = (0.5 / E.dt) * (4.0 * P[1] - 3.0 * P[0] - P[2]);
+    else if (i == E.numFrames - 1) v = (0.5 / E.dt) * (3.0 * P[i] - 4.0 * P[i - 1] + P[i - 2]);
     else v = (0.5 / E.dt) * (P[i + 1] - P[i - 1]);
 }
 

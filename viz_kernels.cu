@@ -7,7 +7,7 @@
 // lightDelay 0 (default): every body at the same instant as the ship, route and trails.
 // lightDelay 1: each body where it appeared to the camera (light travel time, 3 iterations).
 __global__ void observationKernel(float4* vbo, double3* history, double* radius, int currentFrame, int step, double frac,
-                                  int numBodies, double dt, double3 camPos, int lightDelay, double3 origin) {
+                                  int numBodies, double dt, double3 camPos, int lightDelay, double3 origin, int hf) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= numBodies) return;
 
@@ -19,14 +19,14 @@ __global__ void observationKernel(float4* vbo, double3* history, double* radius,
     // 3 iterations is the standard for high-precision space sims (e.g., Celestia/Elite)
     for (int iter = 0; iter < (lightDelay ? 3 : 1); iter++) {
         int framesBack = (int)(lightTravelTime / dt);
-        if (framesBack >= HISTORY_FRAMES) framesBack = HISTORY_FRAMES - 1;
+        if (framesBack >= hf) framesBack = hf - 1;
 
         int targetFrame = currentFrame - framesBack;
-        if (targetFrame < 0) targetFrame += HISTORY_FRAMES;
+        if (targetFrame < 0) targetFrame += hf;
 
         // Position at that past frame, interpolated toward the next frame (playback between 10 s frames)
-        double3 a = history[i * HISTORY_FRAMES + targetFrame];
-        double3 b = history[i * HISTORY_FRAMES + (targetFrame + step) % HISTORY_FRAMES];
+        double3 a = history[(size_t)i * hf + targetFrame];
+        double3 b = history[i * hf + (targetFrame + step) % hf];
         observedPos = make_double3(a.x + frac * (b.x - a.x), a.y + frac * (b.y - a.y), a.z + frac * (b.z - a.z));
 
         // Calculate the distance from that PAST position to the CURRENT camera
@@ -44,17 +44,17 @@ __global__ void observationKernel(float4* vbo, double3* history, double* radius,
                          (float)radius[i]);
 }
 
-__global__ void updateTrailKernel(float4* trailVbo, double3* history, int currentFrame, int trailHead, int numBodies, int maxTrailLength, int trailFocusID) {
+__global__ void updateTrailKernel(float4* trailVbo, double3* history, int currentFrame, int trailHead, int numBodies, int maxTrailLength, int trailFocusID, int hf) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= numBodies) return;
 
     // 1. Get the target planet's position at this frame
-    double3 myPos = history[i * HISTORY_FRAMES + currentFrame];
+    double3 myPos = history[i * hf + currentFrame];
 
     // 2. Get the Focus Planet's position at this EXACT SAME frame
     double3 focusPos = make_double3(0.0, 0.0, 0.0);
     if (trailFocusID >= 0 && trailFocusID < numBodies) {
-        focusPos = history[trailFocusID * HISTORY_FRAMES + currentFrame];
+        focusPos = history[trailFocusID * hf + currentFrame];
     }
 
     // 3. Calculate and store the RELATIVE position (Planet - FocusPlanet)
@@ -65,14 +65,14 @@ __global__ void updateTrailKernel(float4* trailVbo, double3* history, int curren
     trailVbo[i * maxTrailLength + trailHead] = make_float4(relX, relY, relZ, (float)i);
 }
 
-__global__ void updateShipTrailKernel(float4* shipTrailVbo, double3* shipHistory, double3* planetHistory, int currentFrame, int trailHead, int maxTrailLength, int trailFocusID) {
+__global__ void updateShipTrailKernel(float4* shipTrailVbo, double3* shipHistory, double3* planetHistory, int currentFrame, int trailHead, int maxTrailLength, int trailFocusID, int hf) {
     // 1. Get Ship Position
     double3 myPos = shipHistory[currentFrame];
 
     // 2. Get Focus Planet Position
     double3 focusPos = make_double3(0.0, 0.0, 0.0);
     if (trailFocusID >= 0) {
-        focusPos = planetHistory[trailFocusID * HISTORY_FRAMES + currentFrame];
+        focusPos = planetHistory[trailFocusID * hf + currentFrame];
     }
 
     // 3. Calculate Relative Position
@@ -103,7 +103,7 @@ void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, int st
     cudaGraphicsMapResources(1, &res.cudaVboResource, 0);
     cudaGraphicsResourceGetMappedPointer((void**)&d_vbo_pos, &num_bytes, res.cudaVboResource);
 
-    observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, res.d_history, res.d_radius, renderFrame, step, frac, NUM_BODIES, dt, camPosCUDA, s.lightDelay ? 1 : 0, origin);
+    observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, res.d_history, res.d_radius, renderFrame, step, frac, NUM_BODIES, dt, camPosCUDA, s.lightDelay ? 1 : 0, origin, res.historyFrames);
 
     cudaGraphicsUnmapResources(1, &res.cudaVboResource, 0);
 
@@ -115,7 +115,7 @@ void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, int st
 
         cudaGraphicsMapResources(1, &res.cudaTrailVboResource, 0);
         cudaGraphicsResourceGetMappedPointer((void**)&d_trail_vbo_pos, &trail_bytes, res.cudaTrailVboResource);
-        updateTrailKernel << <1, NUM_BODIES >> > (d_trail_vbo_pos, res.d_history, renderFrame, s.trailHead, NUM_BODIES, TRAIL_LENGTH, s.trailFocusID);
+        updateTrailKernel << <1, NUM_BODIES >> > (d_trail_vbo_pos, res.d_history, renderFrame, s.trailHead, NUM_BODIES, TRAIL_LENGTH, s.trailFocusID, res.historyFrames);
         cudaGraphicsUnmapResources(1, &res.cudaTrailVboResource, 0);
 
         // Ship Trail
@@ -123,7 +123,7 @@ void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, int st
             float4* d_ship_trail_vbo_pos;
             cudaGraphicsMapResources(1, &res.cudaShipTrailVboResource, 0);
             cudaGraphicsResourceGetMappedPointer((void**)&d_ship_trail_vbo_pos, &trail_bytes, res.cudaShipTrailVboResource);
-            updateShipTrailKernel << <1, 1 >> > (d_ship_trail_vbo_pos, res.d_shipHistory, res.d_history, renderFrame, s.trailHead, TRAIL_LENGTH, s.trailFocusID);
+            updateShipTrailKernel << <1, 1 >> > (d_ship_trail_vbo_pos, res.d_shipHistory, res.d_history, renderFrame, s.trailHead, TRAIL_LENGTH, s.trailFocusID, res.historyFrames);
             cudaGraphicsUnmapResources(1, &res.cudaShipTrailVboResource, 0);
         }
 

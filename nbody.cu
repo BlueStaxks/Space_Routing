@@ -1,6 +1,7 @@
 // Live solar-system N-body kernel (produces the ephemeris).
 #include "nbody.cuh"
 #include "force_model.cuh"
+#include "ephemeris.h"
 #include <device_launch_parameters.h>
 
 // =====================================================================
@@ -185,10 +186,12 @@ bool runNBody(const BodySet& b, double3* pos, double3* vel, long long steps, dou
     return ok;
 }
 
-bool generateEphemeris(const BodySet& b, double startDay, double days, double dt, const char* outPath) {
+bool generateEphemeris(const BodySet& b, double startDay, double days, double dt, const char* outPath, int storeEvery) {
     const int n = NUM_BODIES;
     const long long skipSteps = llround(startDay * 86400.0 / dt);
-    const long long frames = llround(days * 86400.0 / dt);
+    if (storeEvery < 1 || storeEvery > HISTORY_FRAMES) { printf("Bad stored frame step\n"); return false; }
+    const double frameDt = dt * storeEvery;   // integration stays at dt; every storeEvery-th state is stored
+    const long long frames = llround(days * 86400.0 / frameDt);
     if (skipSteps < 0 || frames < 2 || frames > 0x7fffffff / 2) { printf("Bad --start-day/--days\n"); return false; }
     const int chunk = 8640;
 
@@ -204,12 +207,17 @@ bool generateEphemeris(const BodySet& b, double startDay, double days, double dt
 
     std::vector<double3> out((size_t)n * frames);
     for (int i = 0; i < n; i++) out[(size_t)i * frames] = start.pos[i];   // frame 0 = start state
+    // Each launch runs k stored frames = k * storeEvery steps (at most one day of steps per launch, under the
+    // watchdog); history slot j holds the state after step j + 1, so stored frame m is slot m * storeEvery - 1.
+    const int framesPerLaunch = std::max(1, chunk / storeEvery);
     for (long long done = 1; ok && done < frames; ) {
-        int k = (int)std::min<long long>(chunk, frames - done);
-        ok = g.steps(k, dt);
+        int k = (int)std::min<long long>(framesPerLaunch, frames - done);
+        ok = g.steps(k * storeEvery, dt);
         if (!ok) break;
         for (int i = 0; i < n; i++)
-            cudaMemcpy(&out[(size_t)i * frames + done], g.hist + (size_t)i * HISTORY_FRAMES, k * sizeof(double3), cudaMemcpyDeviceToHost);
+            cudaMemcpy2D(&out[(size_t)i * frames + done], sizeof(double3),
+                         g.hist + (size_t)i * HISTORY_FRAMES + (storeEvery - 1), storeEvery * sizeof(double3),
+                         sizeof(double3), k, cudaMemcpyDeviceToHost);
         done += k;
     }
     auto t2 = std::chrono::steady_clock::now();
@@ -217,13 +225,15 @@ bool generateEphemeris(const BodySet& b, double startDay, double days, double dt
 
     FILE* f = fopen(outPath, "wb");
     if (!f) { printf("Cannot write %s\n", outPath); return false; }
-    int nb = n, nf = (int)frames;
-    bool w = fwrite(&nb, sizeof(int), 1, f) == 1 && fwrite(&nf, sizeof(int), 1, f) == 1
+    int nb = n, nf = (int)frames, magic = kEphMagic, version = 1;
+    bool w = fwrite(&magic, sizeof(int), 1, f) == 1 && fwrite(&version, sizeof(int), 1, f) == 1
+        && fwrite(&nb, sizeof(int), 1, f) == 1 && fwrite(&nf, sizeof(int), 1, f) == 1
+        && fwrite(&frameDt, sizeof(double), 1, f) == 1
         && fwrite(out.data(), sizeof(double3), out.size(), f) == out.size();
     fclose(f);
     if (!w) { printf("Write to %s failed\n", outPath); return false; }
     char note[256];
-    snprintf(note, sizeof(note), "ephemeris %s: frame 0 is this epoch, 10 s per frame, %d frames", outPath, nf);
+    snprintf(note, sizeof(note), "ephemeris %s: frame 0 is this epoch, %g s per frame (integrated at %g s), %d frames", outPath, frameDt, dt, nf);
     if (!writeBodyFile(bodySidecar(outPath), start, note)) return false;
     printf("Ephemeris: from %s, fast-forward %.3f days (%lld steps) in %.1f s, recorded %.3f days (%d frames) in %.1f s -> %s\n"
            "  frame 0 = %s; masses, spins and epoch in %s\n",

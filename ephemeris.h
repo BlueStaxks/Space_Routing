@@ -1,8 +1,17 @@
 #pragma once
-// Loads ephemeris.bin (int numBodies, int totalFrames, body-major double3 positions)
-// and builds the nav table the ship code uses. The file format is never changed.
+// Loads an ephemeris file and builds the nav table the ship code uses. Two formats:
+//   original (ephemeris.bin and every file before 2026-12-15): int numBodies, int numFrames, then
+//            body-major double3 positions; frames are 10 s apart.
+//   EPH1:    int magic 'EPH1', int version 1, int numBodies, int numFrames, double frameDt (s), then
+//            the same body-major positions. Written by --generate-ephemeris with any stored step.
 #include <vector>
 #include <string>
+#include <istream>
+
+constexpr int kEphMagic = 0x31485045;   // "EPH1" in the file's first four bytes
+struct EphHeader { int numBodies = 0, numFrames = 0; double dt = 10.0; long long dataOffset = 8; };
+// Reads either header. False (and a message) if it is neither or the sizes are impossible.
+bool readEphemerisHeader(std::istream& in, const std::string& path, EphHeader& h);
 #include "nav_table.cuh"
 #include "config.h"
 
@@ -30,7 +39,7 @@ public:
     ~Ephemeris() { freeDevice(); }
 
     // Earth-Moon plane basis at frame f: U = unit(Moon - Earth), n = unit(r1 x r2) with r2
-    // taken planeLeadFrames later (clamped), V = n x U.
+    // taken planeLeadSec later (clamped), V = n x U.
     void planeBasis(int frame, const MissionConfig& cfg, double3& U, double3& V, double3& n) const;
 
     double3 bodyPos(int body, int frame) const { return pos[(size_t)body * numFrames + frame]; }
@@ -38,4 +47,6 @@ public:
 private:
     NavFrame* d_nav = nullptr;
     int earthId = 3, moonId = 9, sunId = 0;
+    std::vector<int> nearIds{ 0, 3, 9 };   // ephemeris body of each nav slot
+    int targetSlot = NB_MOON;
 };

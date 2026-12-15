@@ -20,8 +20,8 @@ __global__ void benchEngineKernel(NavTable nav, MissionConfig cfg, int n, double
         double h = chooseStep(nav, s, 1, cfg.stepEta, cfg.stepMaxK, t0, tEnd);
         if (h == 0.0) break;
         rk4Step(f, s, h); k++;
-        double rE, rM; earthMoonDistances(nav, s, rE, rM);
-        if (rE < cfg.earthRadius || rM < cfg.moonRadius) break;
+        double rE, rM; earthTargetDistances(nav, s, rE, rM);
+        if (rE < cfg.earthRadius || rM < cfg.targetRadius) break;
     }
     steps[i] = k;
     finalPos[i] = s.r;

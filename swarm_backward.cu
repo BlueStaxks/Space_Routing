@@ -46,7 +46,7 @@ __global__ void backwardSwarmKernel(NavTable nav, MissionConfig cfg, Basis B, Ba
     g.knobs(offset + i, f2, th, dv, dir);
     const NavFrame& F = nav.frames[f2];
     ShipForceNear f{ nav };
-    ShipState s = arrivalState(B, F.p[NB_MOON], F.v[NB_MOON], cfg.lunarOrbitRadius, vCircMoon, f2 * nav.dt, th, dv, dir);
+    ShipState s = arrivalState(B, F.p[nav.target], F.v[nav.target], cfg.targetOrbitRadius, vCircMoon, f2 * nav.dt, th, dv, dir);
     CrossingRecord rec;
     flyBackward(f, cfg, s, tFloor, rec, TraceSink{}, nullptr);
     rec.k0 = f2 * nav.dt; rec.k1 = th; rec.k2 = dv; rec.dir = dir;
@@ -67,7 +67,7 @@ void runBackwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmRes
     long long total = g.size();
     out.launched = total;
     if (total == 0) return;
-    double vCircMoon = sqrt(G_CONST * eph.mass[cfg.moonId] / cfg.lunarOrbitRadius);
+    double vCircMoon = sqrt(G_CONST * eph.mass[cfg.targetId] / cfg.targetOrbitRadius);
     int hitCap = (int)std::min<long long>(total, 20000000LL);
     CrossingRecord* d_hits; int* d_hitCount; unsigned long long *d_status, *d_steps;
     cudaMalloc(&d_hits, (size_t)hitCap * sizeof(CrossingRecord));
@@ -106,7 +106,7 @@ __global__ void traceBackwardKernel(NavTable nav, MissionConfig cfg, Basis B, do
     int f2 = (int)lround(r.k0 / nav.dt);
     const NavFrame& F = nav.frames[f2];
     ShipForceNear f{ nav };
-    ShipState s = arrivalState(B, F.p[NB_MOON], F.v[NB_MOON], cfg.lunarOrbitRadius, vCircMoon, r.k0, r.k1, r.k2, r.dir);
+    ShipState s = arrivalState(B, F.p[nav.target], F.v[nav.target], cfg.targetOrbitRadius, vCircMoon, r.k0, r.k1, r.k2, r.dir);
     TraceSink tr = trace; tr.slot = i;
     CrossingRecord rec;
     flyBackward(f, cfg, s, tFloor, rec, tr, nullptr);
@@ -118,7 +118,7 @@ std::vector<TracedPath> traceBackward(Ephemeris& eph, const MissionConfig& cfg, 
     if (n == 0) return paths;
     NavTable nav = eph.deviceNav();
     Basis B = searchBasis(eph, cfg, f0);
-    double vCircMoon = sqrt(G_CONST * eph.mass[cfg.moonId] / cfg.lunarOrbitRadius);
+    double vCircMoon = sqrt(G_CONST * eph.mass[cfg.targetId] / cfg.targetOrbitRadius);
     TraceSink tr; tr.maxPts = P;
     CrossingRecord* d_in;
     cudaMalloc(&d_in, n * sizeof(CrossingRecord));

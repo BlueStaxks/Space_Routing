@@ -45,14 +45,14 @@ int checkForwardCpuGpu(const Ephemeris& eph, const MissionConfig& cfg, int f0, c
 int checkBackFlight(const Ephemeris& eph, const MissionConfig& cfg, int f0, const SwarmResult& bwd, std::string& report) {
     ShipForceNear f{ eph.hostNav() };
     Basis B = searchBasis(eph, cfg, f0);
-    double vCircMoon = sqrt(G_CONST * eph.mass[cfg.moonId] / cfg.lunarOrbitRadius);
+    double vCircMoon = sqrt(G_CONST * eph.mass[cfg.targetId] / cfg.targetOrbitRadius);
     int n = std::min<int>(50, (int)bwd.hits.size());
     double worst = 0, worstV = 0, worstGpu = 0, longest = 0;
     for (int i = 0; i < n; i++) {
         const CrossingRecord& g = bwd.hits[(size_t)i * bwd.hits.size() / n];
         int f2 = (int)lround(g.k0 / eph.dt);
         const NavFrame& F = eph.nav[f2];
-        ShipState a = arrivalState(B, F.p[NB_MOON], F.v[NB_MOON], cfg.lunarOrbitRadius, vCircMoon, g.k0, g.k1, g.k2, g.dir);
+        ShipState a = arrivalState(B, F.p[f.nav.target], F.v[f.nav.target], cfg.targetOrbitRadius, vCircMoon, g.k0, g.k1, g.k2, g.dir);
         CrossingRecord c; ShipState out;
         flyBackward(f, cfg, a, f0 * eph.dt, c, TraceSink{}, &out);
         worstGpu = fmax(worstGpu, norm(c.rho - g.rho));

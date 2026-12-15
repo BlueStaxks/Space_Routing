@@ -40,7 +40,9 @@ static void printUsage() {
            "  --run-settings          run the SETTINGS block in main.cpp (what a run with no arguments does);\n"
            "                          with --mode sim|view, --push-kst, --parking-alt-km, --lunar-alt-km overriding it\n"
            "  --parking-alt-km KM     parking orbit altitude above Earth (default 185, allowed 150-2000)\n"
-           "  --lunar-alt-km KM       lunar orbit altitude above the Moon (default 100, allowed 20-500)\n");
+           "  --lunar-alt-km KM       target orbit altitude (also --target-alt-km; Moon default 100, 20-500; Mars 300, 100-5000)\n"
+           "  --target moon|mars      destination for checks and tests (default: the SETTINGS block's)\n"
+           "  --frame-step S          stored ephemeris frame step for --generate-ephemeris (default 10 s)\n");
 }
 
 bool parseCli(int argc, char** argv, CliOptions& o) {
@@ -57,18 +59,25 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--start-frame") { std::string v; if (!next(v)) return false; o.startFrame = atoi(v.c_str()); }
         else if (a == "--auto-exit") { std::string v; if (!next(v)) return false; o.autoExit = atof(v.c_str()); }
         else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
-        else if (a == "--focus") { std::string v; if (!next(v)) return false; o.focus = v == "moon" ? 9 : (v == "earth" ? 3 : (v == "ship" ? 99 : 0)); }
+        else if (a == "--focus") { std::string v; if (!next(v)) return false; o.focus = v == "moon" ? 9 : v == "earth" ? 3 : v == "ship" ? 99 : v == "mars" ? 4 : 0; }
         else if (a == "--run-settings") o.runSettings = true;
         else if (a == "--viewer") {}
         else if (a == "--mode") { if (!next(o.mode)) return false; }
         else if (a == "--push-kst") { if (!next(o.pushKst)) return false; }
         else if (a == "--parking-alt-km") { std::string v; if (!next(v)) return false; o.parkingAltKm = atof(v.c_str()); }
-        else if (a == "--lunar-alt-km") { std::string v; if (!next(v)) return false; o.lunarAltKm = atof(v.c_str()); }
+        else if (a == "--target") {
+            std::string v; if (!next(v)) return false;
+            if (v == "moon") setTarget(o.cfg, TARGET_MOON);
+            else if (v == "mars") setTarget(o.cfg, TARGET_MARS);
+            else { printf("--target must be moon or mars\n"); return false; }
+        }
+        else if (a == "--lunar-alt-km" || a == "--target-alt-km") { std::string v; if (!next(v)) return false; o.lunarAltKm = atof(v.c_str()); }
         else if (a == "--speed") { std::string v; if (!next(v)) return false; o.speed = atof(v.c_str()); }
         else if (a == "--cam-distance") { std::string v; if (!next(v)) return false; o.camDistance = atof(v.c_str()); }
         else if (a == "--playback-frame") { std::string v; if (!next(v)) return false; o.playbackFrame = atoi(v.c_str()); }
         else if (a == "--generate-ephemeris") { o.generate = true; o.headless = true; }
         else if (a == "--start-day") { std::string v; if (!next(v)) return false; o.startDay = atof(v.c_str()); }
+        else if (a == "--frame-step") { std::string v; if (!next(v)) return false; o.frameStep = atof(v.c_str()); }
         else if (a == "--days") { std::string v; if (!next(v)) return false; o.days = atof(v.c_str()); }
         else if (a == "--out") { if (!next(o.genOut)) return false; }
         else if (a == "--bodies") { if (!next(o.bodies)) return false; }

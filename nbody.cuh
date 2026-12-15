@@ -11,4 +11,4 @@ bool runNBody(const BodySet& b, double3* pos, double3* vel, long long steps, dou
 // Runs the live N-body physics from the body set's epoch for startDay days, then records `days`
 // days (one frame per 10 s step; frame 0 = the state at epoch + startDay) in ephemeris.bin's
 // format, and writes <outPath>.bodies.txt (masses, spins, the epoch of frame 0) beside it.
-bool generateEphemeris(const BodySet& b, double startDay, double days, double dt, const char* outPath);
+bool generateEphemeris(const BodySet& b, double startDay, double days, double dt, const char* outPath, int storeEvery = 1);

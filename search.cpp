@@ -37,7 +37,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
     std::filesystem::create_directories(outDir.empty() ? "." : outDir);
     std::string text = fmt("Route search from frame %d (T0 = %.3f days into the ephemeris)\n"
                            "  parking orbit %.1f km above Earth (radius %.4f Mm), lunar orbit %.1f km above the Moon (radius %.4f Mm)\n",
-                           f0, f0 * eph.dt / 86400, parkingAltKm(cfg), cfg.parkingRadius, lunarAltKm(cfg), cfg.lunarOrbitRadius);
+                           f0, f0 * eph.dt / 86400, parkingAltKm(cfg), cfg.parkingRadius, targetAltKm(cfg), cfg.targetOrbitRadius);
 
     progress("forward swarm");
     SwarmResult fwd; runForwardSwarm(eph, cfg, f0, fwd);
@@ -115,7 +115,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     g.theta * deg, g.pushArcDeg,
                     g.coastTime / 3600,
                     (g.tBrake - r.T0) / 3600, g.tau2, g.brakeDv * 1e6,
-                    g.flightTime / 3600, g.dir > 0 ? "prograde" : "retrograde", lunarAltKm(cfg),
+                    g.flightTime / 3600, g.dir > 0 ? "prograde" : "retrograde", targetAltKm(cfg),
                     g.flightTime / 3600, g.flightTime / 86400,
                     g.res[0] * 1e6, g.res[1] * 1e9 / 1000, g.res[2] * 1e9 / 1000, g.res[3] * 1e6,
                     fabs(g.vzOut) * 1e6,
@@ -126,7 +126,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     (g.brakeDv - g.brakeAtPeri) * 1e6, g.brakeAtPeri * 1e6,
                     r.verifyFlightTime / 3600, r.verifyRp,
                     r.verifyCut[0] * 1e6, r.verifyCut[1] / 1000 * 1e6, r.verifyCut[2] / 1000 * 1e6, r.verifyCut[3] * 1e6,
-                    cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, lunarAltKm(cfg), cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
+                    cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, targetAltKm(cfg), cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
         text += fmt("whole stay to the end of the ephemeris (no burns): %.1f h, %.1f lunar orbits\n"
                     "  altitude        %.2f to %.2f km (first day %.2f-%.2f, last day %.2f-%.2f)\n"
                     "  eccentricity    %.2e after the brake, %.2e at the end, max %.2e\n",
@@ -148,7 +148,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     r.dv1 * 1e6, r.theta * 57.29577951308232, r.beta * 57.29577951308232,
                     r.brakeDv * 1e6, r.dir > 0 ? "prograde" : "retrograde",
                     r.verifyFlightTime / 3600, r.verifyBrakeDv * 1e6, r.verifyRp,
-                    cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, lunarAltKm(cfg), cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
+                    cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, targetAltKm(cfg), cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
         text += fmt("whole stay to the end of the ephemeris (no burns): %.1f h, %.1f lunar orbits\n"
                     "  altitude        %.2f to %.2f km (first day %.2f-%.2f, last day %.2f-%.2f)\n"
                     "  eccentricity    %.2e after the brake, %.2e at the end, max %.2e\n",
@@ -189,7 +189,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         writeSwarmFile(outDir + "route_swarm.bin", traceForward(eph, cfg, f0, fs), traceBackward(eph, cfg, f0, bs),
                        traceFineTune(eph, cfg, f0, fineSel, 1200));
         if (FILE* f = fopen((outDir + "route_info.txt").c_str(), "w")) {
-            fprintf(f, "parkingAltKm %.3f\nlunarAltKm %.3f\n", parkingAltKm(cfg), lunarAltKm(cfg));
+            fprintf(f, "parkingAltKm %.3f\nlunarAltKm %.3f\n", parkingAltKm(cfg), targetAltKm(cfg));
             fprintf(f, "startFrame %d\nflightHours %.6f\npushMs %.4f\nbrakeMs %.4f\nverified %d\n",
                     f0, r.verifyFlightTime / 3600, (r.gradual ? r.grad.dv1 : r.dv1) * 1e6, r.verifyBrakeDv * 1e6, r.verified ? 1 : 0);
             if (r.gradual) {

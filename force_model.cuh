@@ -57,13 +57,14 @@ HD inline double3 calculateRelativisticAccelOldSign(double3 p1, double3 v1, doub
 // ---------------------------------------------------------------------------
 #include "nav_table.cuh"
 
-// Near/far split: Sun, Earth, Moon exact; the other 26 bodies as aFar + GFar (x - B).
+// Near/far split: the nav table's near bodies exact (Moon trip: Sun, Earth, Moon; Mars trip: also
+// Mars, Venus, Jupiter, Saturn, Mercury); the others as aFar + GFar (x - B).
 struct ShipForceNear {
     NavTable nav;
     HD double3 accel(double t, double3 r, double3 v) const {
         NearState s = navSample(nav, t);
         double3 a = make_double3(0, 0, 0);
-        for (int b = 0; b < NB_COUNT; b++)
+        for (int b = 0; b < nav.nNear; b++)
             a += calculateRelativisticAccel(r, v, s.p[b], s.v[b], nav.mass[b], nav.spin[b]);
         if (nav.useFarField) {
             double3 d = r - s.bP;
