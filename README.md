@@ -212,17 +212,20 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 The title bar shows the time on screen in KST and the speed as a multiple of real time
 (for example 5000x). On a Mars trip it gives the flight in days and the drawing frame.
 
-**Drawing frame (Mars trip).** By default (`s.viewFrame = "persistent"`) nothing ever switches:
-each point of the route, the burns, the fine-tune paths and the swarms is drawn in the frame of the
-body whose sphere of influence it is in at its own time, attached to where that body is now. The
-departure (parking orbit, push arc, escape; Earth's sphere, 924,000 km) moves with Earth, the
-arrival (approach, brake arc, the 300 km orbit ring; Mars's sphere, 577,000 km) moves with Mars,
-and the cruise between them is one fixed curve around the Sun. The pieces join where the ship
-crosses a sphere, at that moment; at other times there is a gap between them, which is honest:
-the cruise curve ends where Mars will be at arrival. Planet trails are around the Sun; the ship
-trail is off (the route shows the path). The camera keys (E M A U S) only choose what the camera
-follows. V switches to drawing everything around the Sun, Earth or Mars (around a planet, swarm
-paths beyond three spheres of influence fade out) and back to persistent, gliding over 1.5 s.
+**Drawing frame (Mars trip).** By default (`s.viewFrame = "persistent"`) nothing ever switches.
+Each line is cut where it crosses a sphere of influence (Earth's, 924,000 km; Mars's, 577,000 km).
+The cruise pieces are drawn around the Sun. A piece inside Earth's or Mars's sphere is drawn around
+that planet and attached to it at the current time, held between the moments that line entered and
+left the sphere: while the ship is inside a sphere, its piece (parking orbit, push arc, escape; or
+approach, brake arc, the 300 km ring) moves with the planet; before the ship arrives the Mars piece
+waits where Mars will be when the ship enters, and after the ship has left Earth the departure piece
+stays where Earth was when it left. So the route is always one connected line. Where a line enters
+or leaves a sphere it bends, because the speed relative to the planet differs from the speed around
+the Sun. Faint rings mark Earth where it was when the ship left and Mars where it will be when the
+ship arrives. Planet trails are around the Sun; the ship trail is off (the route shows the path).
+The route is drawn up to a day after the brake (the ring then repeats). The camera keys only choose
+what the camera follows. V switches to drawing everything around the Sun, Earth or Mars (around a
+planet, swarm paths beyond three spheres of influence fade out) and back, gliding over 1.5 s.
 `s.viewFrame` sets it at start.
 
 **True scale.** Every body is drawn as a ray-cast sphere with its real mean radius

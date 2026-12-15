@@ -53,20 +53,24 @@ struct NavState {
     int burnPathFirst = -1;          // paths from here on are engine burns, drawn on top of the bodies
     int routePathFirst = -1;         // first path that is the route (the ones before are swarm paths)
     float trailAnchorLo[3] = { 0, 0, 0 };   // rounding remainder of the anchor position (two-float paths)
-    // Interplanetary trip: how paths are drawn. V cycles 0 persistent (each point in the frame of the
-    // body whose sphere of influence it is in at its own time, attached to that body now: departure
-    // with Earth, arrival with the target, the cruise around the Sun; never changes), 1 Sun, 2 Earth,
-    // 3 target. A change glides over 1.5 s.
-    // Path vertices name an anchor slot (0 Sun, 1 Earth, 2 target); the shader draws a vertex at
-    // anchor[slot] + pos, and while gliding adds glideK * (delta + anchor[prevSlot] - anchor[slot]).
+    // Interplanetary trip: how paths are drawn. V cycles 0 persistent (default), 1 Sun, 2 Earth, 3 target.
+    // Persistent: a path is cut into pieces by the sphere of influence it is in (Earth, the target, else
+    // the Sun); each piece is drawn relative to its body and attached to that body at the current time
+    // clamped to the piece's own time span. While the ship is in a sphere its piece moves with the
+    // body; before and after, it stays where the body was when the ship crossed in or out, so the route
+    // is always one connected line and nothing ever jumps. A change of mode glides over 1.5 s.
     int frameMode = 0;
-    int drawKey = -100;               // what the path VBO is built for: body id, -2 persistent, -100 none
+    int drawKey = -100;               // unused (kept for layout); see ViewerRoute::vboFocus
     int glidePrev = -100;             // the key being left (-100: no glide)
     double glideStart = -1;           // wall time the glide began
     float glideK = 0;                 // 1 - glide progress (0: no glide)
-    float anchorHi[9] = {}, anchorLo[9] = {};   // slot anchors relative to the camera target (two floats)
-    float fadeCur[3] = {}, fadePrev[3] = {};    // per slot: swarm fade radius, Mm (0: none)
-    std::vector<int> pieceFirst, pieceCount;    // drawn line strips (a path splits where it changes frame)
+    // Drawn line strips: VBO range, body, time span, fade radius (Mm, 0: none) and, each frame, the
+    // anchor relative to the camera target as two floats (hi xyz, lo xyz).
+    std::vector<int> pieceFirst, pieceCount, pieceBody;
+    std::vector<double> pieceT0, pieceT1;
+    std::vector<float> pieceFade, pieceAnchor;
+    int ghostCount = 0;
+    float ghost[2][5] = {};           // faint body outlines: position relative to the camera target, radius, colour id
     int pathPieces[512][2] = {};                // per path: [first, end) into the piece lists
     float shipMarkerMm = 0.03f;      // drawn ship marker radius (Mm); shrinks when the camera follows it closely
     bool lightDelay = false;         // L: draw bodies where they appear (light travel time) instead of geometric
