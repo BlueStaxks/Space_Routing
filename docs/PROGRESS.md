@@ -181,3 +181,33 @@ exited 0 and saved a 2400x1800 image showing Earth, both swarms meeting at the
 arrival point and the route ending in lunar orbit. Debug x64 also builds.
 
 GPU use for step 6: three searches (6 s, 6 s, 4 s) and one 6 s off-screen viewer run.
+
+Step 6 commit: a0331df.
+
+## Step 7: any start time
+
+- `--generate-ephemeris --start-day D --days N --out FILE` (`nbody.cu`): the live
+  `physicsKernel` (same predictor-corrector, 10 s step, now with the corrected
+  1.5PN signs) runs from the J2000 initial state in one-day launches: D days
+  without recording, then N days recorded one frame per step, written in
+  ephemeris.bin's format. Frame 0 is one step after day D, as in ephemeris.bin.
+  It refuses to overwrite an existing file outside `out/`.
+- The viewer now reads and writes its route files in `--out-dir` as well, so a
+  route for another ephemeris can be shown next to the default one.
+- `README.md` added (build, ephemeris, viewer keys, headless commands).
+
+Results, Release:
+
+| check | value |
+| --- | --- |
+| day 0, 7 days vs the recorded ephemeris.bin | Earth and Moon agree within 1 m after 1 day, 17 m after 3.5 days, 67 m after 7 days; Earth-Moon distance equal to 0.1 mm. The gap is the 1.5PN sign fix (ephemeris.bin was recorded with the old signs) |
+| generation speed | 20 days skipped in 15.0 s, 7 days recorded in 5.2 s |
+| route from day 20 (`out/eph_day20.bin`, start frame 0) | flight 54.718 h, push 3200.00 m/s at 222.67 deg, brake 1101.03 m/s prograde, perilune 1.837001 Mm |
+| verify, full 29-body sum, 10 lunar orbits | altitude 100.00-100.10 km (limit 100 +/- 20 km) PASS |
+| search time | 15.7 s first run (backward swarm 13.9 s, GPU busy with something else); repeated: 7.0 s, backward swarm 5.4 s |
+| viewer, day 20 (`--auto-exit 6 --screenshot`) | exit 0, route and both swarms shown |
+
+Routes found so far all use the full 3.2 km/s push and take 54.6-54.8 h.
+
+GPU use for step 7: ephemeris generation 5 s (day 0) and 20 s (day 20), two
+searches (16 s, 7 s), one 6 s off-screen viewer run.

@@ -136,3 +136,68 @@ void physicsWorker(double3* d_pos, double3* d_vel, double* d_mass, double3* d_sp
     }
 }
 
+
+// =====================================================================
+// --generate-ephemeris: the same kernel, run in chunks without a window
+// =====================================================================
+#include <cstdio>
+#include <vector>
+#include <chrono>
+#include <algorithm>
+
+bool generateEphemeris(const double* h_mass, const double3* h_spin, const double3* h_pos, const double3* h_vel,
+    double startDay, double days, double dt, const char* outPath) {
+    const int n = NUM_BODIES;
+    const long long skipSteps = llround(startDay * 86400.0 / dt);
+    const long long frames = llround(days * 86400.0 / dt);
+    if (skipSteps < 0 || frames <= 0 || frames > 0x7fffffff / 2) { printf("Bad --start-day/--days\n"); return false; }
+    const int chunk = 8640;  // one day per launch: well under the display watchdog
+
+    double3 *d_pos, *d_vel, *d_spin, *d_hist; double* d_mass;
+    cudaMalloc(&d_pos, n * sizeof(double3)); cudaMalloc(&d_vel, n * sizeof(double3));
+    cudaMalloc(&d_spin, n * sizeof(double3)); cudaMalloc(&d_mass, n * sizeof(double));
+    cudaMalloc(&d_hist, (size_t)n * HISTORY_FRAMES * sizeof(double3));
+    cudaMemcpy(d_pos, h_pos, n * sizeof(double3), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_vel, h_vel, n * sizeof(double3), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_spin, h_spin, n * sizeof(double3), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_mass, h_mass, n * sizeof(double), cudaMemcpyHostToDevice);
+
+    auto t0 = std::chrono::steady_clock::now();
+    for (long long done = 0; done < skipSteps; ) {
+        int k = (int)std::min<long long>(chunk, skipSteps - done);
+        physicsKernel<<<1, n>>>(d_pos, d_vel, d_mass, d_spin, d_hist, 0, n, dt, k);
+        done += k;
+        if (cudaDeviceSynchronize() != cudaSuccess) break;
+    }
+    auto t1 = std::chrono::steady_clock::now();
+
+    std::vector<double3> out((size_t)n * frames);
+    std::vector<double3> buf((size_t)n * HISTORY_FRAMES);
+    bool ok = cudaGetLastError() == cudaSuccess;
+    for (long long done = 0; ok && done < frames; ) {
+        int k = (int)std::min<long long>(chunk, frames - done);
+        physicsKernel<<<1, n>>>(d_pos, d_vel, d_mass, d_spin, d_hist, 0, n, dt, k);
+        ok = cudaDeviceSynchronize() == cudaSuccess;
+        if (!ok) break;
+        // Only the first k slots of each body's ring are new; copy those.
+        for (int b = 0; b < n; b++)
+            cudaMemcpy(&out[(size_t)b * frames + done], d_hist + (size_t)b * HISTORY_FRAMES, k * sizeof(double3), cudaMemcpyDeviceToHost);
+        done += k;
+    }
+    auto t2 = std::chrono::steady_clock::now();
+    if (!ok) printf("CUDA error: %s\n", cudaGetErrorString(cudaGetLastError()));
+    cudaFree(d_pos); cudaFree(d_vel); cudaFree(d_spin); cudaFree(d_mass); cudaFree(d_hist);
+    if (!ok) return false;
+
+    FILE* f = fopen(outPath, "wb");
+    if (!f) { printf("Cannot write %s\n", outPath); return false; }
+    int nb = n, nf = (int)frames;
+    bool w = fwrite(&nb, sizeof(int), 1, f) == 1 && fwrite(&nf, sizeof(int), 1, f) == 1
+        && fwrite(out.data(), sizeof(double3), out.size(), f) == out.size();
+    fclose(f);
+    if (!w) { printf("Write to %s failed\n", outPath); return false; }
+    printf("Ephemeris: fast-forward %.3f days (%lld steps) in %.1f s, recorded %.3f days (%d frames) in %.1f s -> %s\n",
+        startDay, skipSteps, std::chrono::duration<double>(t1 - t0).count(), days, nf,
+        std::chrono::duration<double>(t2 - t1).count(), outPath);
+    return true;
+}

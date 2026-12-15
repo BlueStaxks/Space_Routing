@@ -74,7 +74,8 @@ struct SearchJob {
     bool found = false;
 };
 
-static const char* kOutDir = "out/";
+// Route files are read from and written to --out-dir (default out/).
+static std::string kOutDir = "out/";
 
 static bool readRouteInfo(ViewerRoute& r) {
     FILE* f = fopen((std::string(kOutDir) + "route_info.txt").c_str(), "r");
@@ -120,7 +121,7 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
     if (f && frames > 0) fread(ship.data(), sizeof(double3), frames, f);
     if (f) fclose(f);
     if (frames != eph.numFrames) {
-        printf("out/route.bin has %d frames, the ephemeris has %d: ignoring it\n", frames, eph.numFrames);
+        printf("%sroute.bin has %d frames, the ephemeris has %d: ignoring it\n", kOutDir.c_str(), frames, eph.numFrames);
         return false;
     }
     loadShipTrajectory(p, res, s);
@@ -242,6 +243,8 @@ void checkAutoSave(GPUResources& res, NavState& s) {
 // WINDOWED APPLICATION
 // --------------------------------------------------------
 int runWindowed(const CliOptions& cli) {
+    kOutDir = cli.outDir;
+    std::filesystem::create_directories(kOutDir);
     glfwInit();
     // Unattended runs (--auto-exit) never show a window: they render off screen into a framebuffer object.
     const bool offscreen = cli.autoExit > 0;

@@ -14,6 +14,10 @@ struct CliOptions {
     double autoExit = 0;      // --auto-exit S: viewer closes itself after S seconds (and leaves the mouse alone)
     std::string screenshot;   // --screenshot FILE.png: saved just before --auto-exit closes the viewer
     int playbackFrame = -1;   // --playback-frame N: viewer starts showing frame N
+    bool generate = false;    // --generate-ephemeris: write a new ephemeris (see nbody.cuh)
+    double startDay = 0;      // --start-day D
+    double days = 7;          // --days N
+    std::string genOut;       // --out FILE (must not exist outside out/)
 };
 
 bool parseCli(int argc, char** argv, CliOptions& o);

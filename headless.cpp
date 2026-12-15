@@ -28,6 +28,8 @@ static void printUsage() {
            "    --search              full route search at --start-frame; writes out/route*.bin\n"
            "  --start-frame N         departure frame T0 (default 0)\n"
            "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N\n"
+           "  --generate-ephemeris --start-day D --days N --out FILE\n"
+           "                          run the live N-body physics from J2000 to day D and record N days\n"
            "  --ephemeris FILE        ephemeris file (default ephemeris.bin)\n"
            "  --out-dir DIR           where outputs go (default out/)\n");
 }
@@ -47,10 +49,18 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--auto-exit") { std::string v; if (!next(v)) return false; o.autoExit = atof(v.c_str()); }
         else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
         else if (a == "--playback-frame") { std::string v; if (!next(v)) return false; o.playbackFrame = atoi(v.c_str()); }
+        else if (a == "--generate-ephemeris") { o.generate = true; o.headless = true; }
+        else if (a == "--start-day") { std::string v; if (!next(v)) return false; o.startDay = atof(v.c_str()); }
+        else if (a == "--days") { std::string v; if (!next(v)) return false; o.days = atof(v.c_str()); }
+        else if (a == "--out") { if (!next(o.genOut)) return false; }
         else if (a == "--ephemeris") { if (!next(o.ephemeris)) return false; }
         else if (a == "--out-dir") { if (!next(o.outDir)) return false; if (!o.outDir.empty() && o.outDir.back() != '/' && o.outDir.back() != '\\') o.outDir += "/"; }
         else if (a == "--help" || a == "-h") { printUsage(); return false; }
         else { printf("Unknown argument: %s\n", a.c_str()); printUsage(); return false; }
+    }
+    if (o.generate && o.genOut.empty()) {
+        printf("--generate-ephemeris needs --out FILE\n");
+        return false;
     }
     if ((!o.bench.empty() || !o.check.empty() || o.search) && !o.headless) {
         printf("--bench, --check and --search need --headless\n");
