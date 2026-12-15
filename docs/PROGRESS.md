@@ -211,3 +211,39 @@ Routes found so far all use the full 3.2 km/s push and take 54.6-54.8 h.
 
 GPU use for step 7: ephemeris generation 5 s (day 0) and 20 s (day 20), two
 searches (16 s, 7 s), one 6 s off-screen viewer run.
+
+Step 7 commit: 09267d3.
+
+## GitHub
+
+- First target https://github.com/BlueStaxks/Space_Sim.git refused the push:
+  "fatal: the receiving end does not support this repository's hash algorithm"
+  (that repository was created as SHA-256; this one is SHA-1). Nothing was sent.
+- Henry made https://github.com/BlueStaxks/Space_Routing.git (SHA-1, empty).
+  master pushed with its full history at 09267d3 (normal push, no force).
+
+## Long stay in lunar orbit
+
+- `verifyRoute` already flies the braked orbit to the end of the ephemeris. It
+  now also reports, for that whole stay (full 29-body sum, no further burns):
+  hours and orbits, altitude min/max overall and over the first and last day,
+  and the osculating two-body eccentricity about the Moon after the brake, at
+  the end and its maximum. The pass limit is unchanged (10 orbits, 100 +/- 20 km).
+- 14-day ephemeris from day 0 (`out/eph_day0_14d.bin`, 9.6 s to generate);
+  search 12.3 s (backward swarm 9.9 M paths, 10.3 s). Same route as the 7-day
+  file: 54.847 h, push 3200.00 m/s, brake 1087.96 m/s.
+
+| whole stay (281.2 h, 143.3 orbits) | value |
+| --- | --- |
+| altitude, overall | 99.98 to 100.11 km |
+| first day / last day | 99.99-100.10 / 99.98-100.11 km |
+| per-day spread, days 1-12 | 0.105, 0.103, 0.098, 0.090, 0.081, 0.085, 0.093, 0.099, 0.102, 0.104, 0.119, 0.128 km |
+| eccentricity | 1.3e-8 after the brake, 7.3e-5 at the end (max) |
+
+The spread shrinks and grows again over about 10 days (Earth's tidal pull)
+with a slight rise at the end; no altitude loss. The model treats the Moon as a
+point mass: no lunar mass concentrations, no lunar or Earth oblateness, no
+solar radiation pressure. Those dominate a real 100 km lunar orbit, which needs
+periodic small correction burns; this simulation cannot show that.
+
+GPU use: 10 s ephemeris generation, one 12 s search.

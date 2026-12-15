@@ -89,6 +89,11 @@ struct RouteResult {
     bool verified = false;
     double verifyFlightTime = 0, verifyBrakeDv = 0, verifyRp = 0;
     double altMinKm = 0, altMaxKm = 0;
+    // Whole stay in lunar orbit: from the brake to the end of the ephemeris (full sum, no burns).
+    double stayHours = 0, stayOrbits = 0;
+    double stayAltMinKm = 0, stayAltMaxKm = 0;
+    double firstDayAltMinKm = 0, firstDayAltMaxKm = 0, lastDayAltMinKm = 0, lastDayAltMaxKm = 0;
+    double eccStart = 0, eccEnd = 0, eccMax = 0;   // osculating 2-body eccentricity about the Moon
     int seedsTried = 0, seedsConverged = 0;
     std::string log;
 };

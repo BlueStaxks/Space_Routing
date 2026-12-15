@@ -70,6 +70,12 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     r.brakeDv * 1e6, r.dir > 0 ? "prograde" : "retrograde",
                     r.verifyFlightTime / 3600, r.verifyBrakeDv * 1e6, r.verifyRp,
                     cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
+        text += fmt("whole stay to the end of the ephemeris (no burns): %.1f h, %.1f lunar orbits\n"
+                    "  altitude        %.2f to %.2f km (first day %.2f-%.2f, last day %.2f-%.2f)\n"
+                    "  eccentricity    %.2e after the brake, %.2e at the end, max %.2e\n",
+                    r.stayHours, r.stayOrbits, r.stayAltMinKm, r.stayAltMaxKm,
+                    r.firstDayAltMinKm, r.firstDayAltMaxKm, r.lastDayAltMinKm, r.lastDayAltMaxKm,
+                    r.eccStart, r.eccEnd, r.eccMax);
     } else {
         text += "\nNO ROUTE FOUND\n";
     }

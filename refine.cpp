@@ -245,11 +245,31 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
     states.push_back(s);
     double altMin = 1e9, altMax = -1e9;
     double tEnd = nav.tEnd();
+    // Whole-stay statistics (reported, not part of the pass limit).
+    const double tBrake = shot.tPeri, day = 86400.0;
+    auto ecc = [&](const ShipState& st) {
+        double3 rho, rd; relativeTo(nav, st, NB_MOON, rho, rd);
+        double rr = norm(rho), v2 = dot(rd, rd);
+        double3 e = ((v2 - mu / rr) * rho - dot(rho, rd) * rd) * (1.0 / mu);
+        return norm(e);
+    };
+    double sMin = 1e9, sMax = -1e9, d1Min = 1e9, d1Max = -1e9, dLMin = 1e9, dLMax = -1e9, eMax = 0;
+    auto stay = [&](const ShipState& st) {
+        double3 rho, rd; relativeTo(nav, st, NB_MOON, rho, rd);
+        double alt = (norm(rho) - cfg.moonRadius) * 1000.0;
+        sMin = std::min(sMin, alt); sMax = std::max(sMax, alt);
+        if (st.t <= tBrake + day) { d1Min = std::min(d1Min, alt); d1Max = std::max(d1Max, alt); }
+        if (st.t >= tEnd - day) { dLMin = std::min(dLMin, alt); dLMax = std::max(dLMax, alt); }
+        eMax = std::max(eMax, ecc(st));
+    };
+    r.eccStart = ecc(s);
+    stay(s);
     while (s.t < tEnd - 1e-9) {
         double h = chooseStep(nav, s, 1, cfg.stepEta, cfg.stepMaxK, s.t, tEnd);
         if (h == 0.0) break;
         rk4Step(f, s, h);
         states.push_back(s);
+        stay(s);
         if (s.t <= tCheck) {
             double3 rho, rd; relativeTo(nav, s, NB_MOON, rho, rd);
             double alt = (norm(rho) - cfg.moonRadius) * 1000.0;
@@ -257,6 +277,10 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
         }
     }
     r.altMinKm = altMin; r.altMaxKm = altMax;
+    r.eccEnd = ecc(s); r.eccMax = eMax;
+    r.stayHours = (s.t - tBrake) / 3600.0; r.stayOrbits = (s.t - tBrake) / period;
+    r.stayAltMinKm = sMin; r.stayAltMaxKm = sMax;
+    r.firstDayAltMinKm = d1Min; r.firstDayAltMaxKm = d1Max; r.lastDayAltMinKm = dLMin; r.lastDayAltMaxKm = dLMax;
     double nominal = (cfg.lunarOrbitRadius - cfg.moonRadius) * 1000.0;
     r.verified = s.t >= tCheck - 1e-6 && altMin >= nominal - cfg.verifyAltTolKm && altMax <= nominal + cfg.verifyAltTolKm;
     if (s.t < tCheck - 1e-6) r.log += fmt("verify: ephemeris ended %.1f h into the %d lunar orbits\n", (s.t - shot.tPeri) / 3600, cfg.verifyLunarOrbits);
