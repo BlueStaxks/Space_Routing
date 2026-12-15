@@ -80,18 +80,82 @@ static ShipState departure(const Ephemeris& eph, const MissionConfig& cfg, const
     return departureState(B, F.p[NB_EARTH], F.v[NB_EARTH], cfg.parkingRadius, vCirc, f0 * eph.dt, th, dv1, beta);
 }
 
-Shot shootNear(const Ephemeris& eph, const MissionConfig& cfg, int f0, double th, double dv1, double beta) {
+// ---------------------------------------------------------------------------
+// Timed burns. Constant acceleration acc inside the force evaluation; direction along (sgn +1)
+// or against (sgn -1) the velocity relative to one body, tilted by beta toward the plane normal.
+// ---------------------------------------------------------------------------
+template <class F>
+struct ThrustForce {
+    const F& base;
+    int body;
+    double sgn, acc, beta;
+    double3 n;
+    double3 accel(double t, double3 r, double3 v) const {
+        double3 a = base.accel(t, r, v);
+        NearState s = navSample(base.nav, t);
+        double3 u = unit(v - s.v[body]);
+        double3 d = u;
+        if (beta != 0.0) {
+            double3 np = n - dot(n, u) * u;
+            d = cos(beta) * u + sin(beta) * unit(np);
+        }
+        return a + (sgn * acc) * d;
+    }
+};
+
+// dur seconds in equal RK4 steps of at most hMax (so the end lands exactly on a step end).
+template <class G>
+static void fixedSteps(const G& g, ShipState& s, double dur, double hMax, std::vector<ShipState>* st) {
+    if (dur <= 0) return;
+    double t0 = s.t;
+    int n = std::max(1, (int)ceil(dur / hMax - 1e-9));
+    double h = dur / n;
+    for (int i = 0; i < n; i++) {
+        rk4Step(g, s, h);
+        if (st) st->push_back(s);
+    }
+    s.t = t0 + dur;
+    if (st) st->back().t = s.t;
+}
+
+// On the circular parking orbit at angle th at T0, burn dv1/acc seconds, then one partial step back
+// onto the frame grid. arc (optional): angle travelled around Earth during the burn (rad).
+template <class F>
+static ShipState timedPush(const F& f, const Ephemeris& eph, const MissionConfig& cfg, const Basis& B, int f0,
+                           double th, double dv1, double beta, double acc, std::vector<ShipState>* st, double* arc) {
+    ShipState s = departure(eph, cfg, B, f0, th, 0.0, 0.0);
+    if (st) st->push_back(s);
+    ThrustForce<F> thr{ f, NB_EARTH, 1.0, acc, beta, B.n };
+    fixedSteps(thr, s, dv1 / acc, cfg.burnStepMax, st);
+    if (arc) {
+        NearState n = navSample(f.nav, s.t);
+        double3 d = s.r - n.p[NB_EARTH];
+        double a = atan2(dot(d, B.V), dot(d, B.U)) - th;
+        *arc = a - 2 * kPi * floor(a / (2 * kPi));
+    }
+    double tNext = ceil(s.t / eph.dt - 1e-9) * eph.dt;
+    if (tNext - s.t > 1e-9) {
+        rk4Step(f, s, tNext - s.t);
+        s.t = tNext;
+        if (st) st->push_back(s);
+    }
+    return s;
+}
+
+Shot shootNear(const Ephemeris& eph, const MissionConfig& cfg, int f0, double th, double dv1, double beta, double acc) {
     ShipForceNear f{ eph.hostNav() };
     Basis B = searchBasis(eph, cfg, f0);
-    return flyToPerilune(f, cfg, B, departure(eph, cfg, B, f0, th, dv1, beta), f0 * eph.dt + cfg.maxFlightDays * 86400.0, nullptr);
+    ShipState s0 = acc > 0 ? timedPush(f, eph, cfg, B, f0, th, dv1, beta, acc, nullptr, nullptr)
+                           : departure(eph, cfg, B, f0, th, dv1, beta);
+    return flyToPerilune(f, cfg, B, s0, f0 * eph.dt + cfg.maxFlightDays * 86400.0, nullptr);
 }
 
 // Residuals for the Newton solve. Stage 0: signed B-plane impact parameter at sphere entry
 // (smooth, defined even when the perilune is far off). Stage 1: true perilune radius.
 // Both stages: perilune out-of-plane offset z.
 static bool residual(const Ephemeris& eph, const MissionConfig& cfg, int f0, int stage, int dir,
-                     double th, double dv1, double beta, double res[2], Shot* shotOut) {
-    Shot s = shootNear(eph, cfg, f0, th, dv1, beta);
+                     double th, double dv1, double beta, double res[2], Shot* shotOut, double acc = 0) {
+    Shot s = shootNear(eph, cfg, f0, th, dv1, beta, acc);
     if (shotOut) *shotOut = s;
     if (!s.ok) return false;
     Basis B = searchBasis(eph, cfg, f0);
@@ -115,12 +179,12 @@ static bool residual(const Ephemeris& eph, const MissionConfig& cfg, int f0, int
 
 // Damped Newton on (theta, beta) with dv1 fixed.
 static bool solveFixedDv(const Ephemeris& eph, const MissionConfig& cfg, int f0, int dir, double dv1,
-                         double& th, double& beta, Shot& shot, int& iters) {
+                         double& th, double& beta, Shot& shot, int& iters, double acc = 0) {
     iters = 0;
     for (int stage = 0; stage < 2; stage++) {
         double tol = stage == 0 ? 1e-3 : cfg.refineTolRadius;   // stage 0 only needs to get close
         double r[2];
-        if (!residual(eph, cfg, f0, stage, dir, th, dv1, beta, r, &shot)) return false;
+        if (!residual(eph, cfg, f0, stage, dir, th, dv1, beta, r, &shot, acc)) return false;
         for (int it = 0; it < cfg.refineMaxIter; it++, iters++) {
             double nr = fmax(fabs(r[0]), fabs(r[1]));
             if (nr < tol) break;
@@ -130,8 +194,8 @@ static bool solveFixedDv(const Ephemeris& eph, const MissionConfig& cfg, int f0,
                 double rp[2], rm[2];
                 double tp = th + (k == 0 ? d[0] : 0), bp = beta + (k == 1 ? d[1] : 0);
                 double tm = th - (k == 0 ? d[0] : 0), bm = beta - (k == 1 ? d[1] : 0);
-                if (!residual(eph, cfg, f0, stage, dir, tp, dv1, bp, rp, nullptr)) return false;
-                if (!residual(eph, cfg, f0, stage, dir, tm, dv1, bm, rm, nullptr)) return false;
+                if (!residual(eph, cfg, f0, stage, dir, tp, dv1, bp, rp, nullptr, acc)) return false;
+                if (!residual(eph, cfg, f0, stage, dir, tm, dv1, bm, rm, nullptr, acc)) return false;
                 J[0][k] = (rp[0] - rm[0]) / (2 * d[k]);
                 J[1][k] = (rp[1] - rm[1]) / (2 * d[k]);
             }
@@ -143,7 +207,7 @@ static bool solveFixedDv(const Ephemeris& eph, const MissionConfig& cfg, int f0,
             double lam = 1.0; bool improved = false;
             for (int ls = 0; ls < 12; ls++, lam *= 0.5) {
                 double rn[2]; Shot sn;
-                if (residual(eph, cfg, f0, stage, dir, th + lam * dth, dv1, beta + lam * dbe, rn, &sn) &&
+                if (residual(eph, cfg, f0, stage, dir, th + lam * dth, dv1, beta + lam * dbe, rn, &sn, acc) &&
                     fmax(fabs(rn[0]), fabs(rn[1])) < nr) {
                     th += lam * dth; beta += lam * dbe; r[0] = rn[0]; r[1] = rn[1]; shot = sn; improved = true; break;
                 }
@@ -206,6 +270,10 @@ RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, 
         double brake = brakeFor(eph, cfg, f0, shot, dir);
         best.log += fmt(" -> push %.2f m/s, flight %.3f h, brake %.1f m/s\n", dv1 * 1e6, flight / 3600, brake * 1e6);
         if (dv1 > cfg.maxPushDv + 1e-12 || brake > cfg.maxBrakeDv) continue;
+        InstantSolution& I = best.inst[dir > 0 ? 0 : 1];
+        if (!I.found || flight < I.flightTime) {
+            I.found = true; I.dir = dir; I.theta = th; I.dv1 = dv1; I.beta = beta; I.flightTime = flight; I.brakeDv = brake;
+        }
         if (!best.found || flight < best.flightTime) {
             best.found = true;
             best.theta = th; best.dv1 = dv1; best.beta = beta; best.dir = dir;
@@ -216,27 +284,211 @@ RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, 
     return best;
 }
 
+// ---------------------------------------------------------------------------
+// Timed-burn route: push from T0, coast, brake from tb for tau2, evaluated at brake cutoff.
+// ---------------------------------------------------------------------------
+static const double kResT = 1000.0;   // s: speed residuals are scaled by this (1 mm/s ~ 1 m)
+
+struct GradualCut {
+    bool ok = false;
+    ShipState s;
+    double3 rho, rd;          // Moon-relative at cutoff
+    double res[4] = {};
+    double hn = 0;
+    double pushArc = 0;       // rad
+};
+
+template <class F>
+static GradualCut flyGradual(const F& f, const Ephemeris& eph, const MissionConfig& cfg, const Basis& B, int f0,
+                             double acc, double dv1, double th, double beta, double tb, double tau2, double tc,
+                             std::vector<ShipState>* st) {
+    GradualCut out;
+    const NavTable& nav = f.nav;
+    ShipState s = timedPush(f, eph, cfg, B, f0, th, dv1, beta, acc, st, &out.pushArc);
+    if (tc < s.t || tb < tc || tau2 <= 0) return out;
+    while (tc - s.t > 1e-9) {   // coast, rule-sized steps on the frame grid
+        double h = chooseStep(nav, s, 1, cfg.stepEta, cfg.stepMaxK, s.t, tc);
+        if (h == 0.0) return out;
+        rk4Step(f, s, h);
+        if (st) st->push_back(s);
+        double rE, rM; earthMoonDistances(nav, s, rE, rM);
+        if (rE < cfg.earthRadius || rM < cfg.moonRadius || rE > cfg.escapeRadius) return out;
+    }
+    s.t = tc;
+    fixedSteps(f, s, tb - tc, cfg.burnStepMax, st);                  // coast to ignition in small steps
+    ThrustForce<F> thr{ f, NB_MOON, -1.0, acc, 0.0, B.n };
+    fixedSteps(thr, s, tau2, cfg.burnStepMax, st);                   // brake
+    relativeTo(nav, s, NB_MOON, out.rho, out.rd);
+    double r = norm(out.rho), mu = G_CONST * eph.mass[cfg.moonId], R = cfg.lunarOrbitRadius;
+    out.res[0] = r - R;
+    out.res[1] = dot(out.rho, out.rd) / r * kResT;
+    out.res[2] = (norm(out.rd) - sqrt(mu / R)) * kResT;
+    out.res[3] = dot(out.rho, B.n);
+    out.hn = dot(cross(out.rho, out.rd), B.n);
+    out.s = s;
+    out.ok = r > cfg.moonRadius;
+    return out;
+}
+
+static double maxAbs4(const double* r) { return fmax(fmax(fabs(r[0]), fabs(r[1])), fmax(fabs(r[2]), fabs(r[3]))); }
+
+// Gaussian elimination with partial pivoting, 4x4.
+static bool solve4(double A[4][4], double b[4], double x[4]) {
+    int p[4] = { 0, 1, 2, 3 };
+    for (int c = 0; c < 4; c++) {
+        int m = c;
+        for (int r = c + 1; r < 4; r++) if (fabs(A[r][c]) > fabs(A[m][c])) m = r;
+        if (fabs(A[m][c]) < 1e-300) return false;
+        for (int k = 0; k < 4; k++) std::swap(A[c][k], A[m][k]);
+        std::swap(b[c], b[m]);
+        for (int r = c + 1; r < 4; r++) {
+            double q = A[r][c] / A[c][c];
+            for (int k = c; k < 4; k++) A[r][k] -= q * A[c][k];
+            b[r] -= q * b[c];
+        }
+    }
+    for (int r = 3; r >= 0; r--) {
+        double v = b[r];
+        for (int k = r + 1; k < 4; k++) v -= A[r][k] * x[k];
+        x[r] = v / A[r][r];
+    }
+    (void)p;
+    return true;
+}
+
+// Damped Newton on x = (theta, beta, tb, tau2): cutoff on the circular lunar orbit, in the plane.
+static bool solveGradualBrake(const Ephemeris& eph, const MissionConfig& cfg, int f0, double acc, double dv1, int dir,
+                              double x[4], double tc, GradualCut& cut, int& iters) {
+    ShipForceNear f{ eph.hostNav() };
+    Basis B = searchBasis(eph, cfg, f0);
+    auto eval = [&](const double* y, GradualCut& c) {
+        c = flyGradual(f, eph, cfg, B, f0, acc, dv1, y[0], y[1], y[2], y[3], tc, nullptr);
+        return c.ok && (c.hn >= 0 ? 1 : -1) == dir && y[3] > 0 && acc * y[3] <= cfg.maxBrakeDv * 1.5;
+    };
+    iters = 0;
+    if (!eval(x, cut)) return false;
+    const double d[4] = { 1e-8, 1e-8, 1e-4 * fmin(1.0, x[3]), 1e-4 * fmin(1.0, x[3]) };
+    for (; iters < cfg.refineMaxIter; iters++) {
+        double nr = maxAbs4(cut.res);
+        if (nr < cfg.refineTolRadius) return true;
+        double J[4][4];
+        for (int k = 0; k < 4; k++) {
+            double yp[4], ym[4];
+            for (int j = 0; j < 4; j++) { yp[j] = x[j]; ym[j] = x[j]; }
+            yp[k] += d[k]; ym[k] -= d[k];
+            GradualCut cp, cm;
+            if (!eval(yp, cp) || !eval(ym, cm)) return false;
+            for (int i = 0; i < 4; i++) J[i][k] = (cp.res[i] - cm.res[i]) / (2 * d[k]);
+        }
+        double b[4] = { -cut.res[0], -cut.res[1], -cut.res[2], -cut.res[3] }, dx[4];
+        if (!solve4(J, b, dx)) return false;
+        double lam = 1.0; bool improved = false;
+        for (int ls = 0; ls < 12; ls++, lam *= 0.5) {
+            double y[4]; GradualCut cn;
+            for (int j = 0; j < 4; j++) y[j] = x[j] + lam * dx[j];
+            if (eval(y, cn) && maxAbs4(cn.res) < nr) {
+                for (int j = 0; j < 4; j++) x[j] = y[j];
+                cut = cn; improved = true; break;
+            }
+        }
+        if (!improved) return false;
+    }
+    return maxAbs4(cut.res) < cfg.refineTolRadius;
+}
+
+std::vector<GradualRoute> solveGradualRoutes(const Ephemeris& eph, const MissionConfig& cfg, const RouteResult& r,
+                                             double acc, std::string& log) {
+    std::vector<GradualRoute> out;
+    int f0 = r.f0;
+    double T0 = f0 * eph.dt;
+    double muE = G_CONST * eph.mass[cfg.earthId];
+    Basis B = searchBasis(eph, cfg, f0);
+    for (int k = 0; k < 2; k++) {
+        const InstantSolution& I = r.inst[k];
+        if (!I.found) continue;
+        GradualRoute g;
+        g.dir = I.dir; g.acc = acc; g.dv1 = I.dv1; g.tau1 = I.dv1 / acc; g.inst = I;
+        // Seed: ignition half a (2-body) burn arc before the instant push point.
+        double vc = sqrt(muE / cfg.parkingRadius);
+        double arc = (vc * g.tau1 + 0.5 * I.dv1 * g.tau1) / cfg.parkingRadius;
+        double th = I.theta - 0.5 * arc, be = I.beta;
+        // Stage A: timed push, instant brake at perilune: hit the perilune radius in the plane.
+        Shot shot;
+        bool ok = solveFixedDv(eph, cfg, f0, I.dir, I.dv1, th, be, shot, g.itersA, acc);
+        log += fmt("timed burns, %s: stage A (timed push, %.1f s) %s after %d Newton steps",
+                   I.dir > 0 ? "prograde" : "retrograde", g.tau1, ok ? "converged" : "no convergence", g.itersA);
+        if (!ok) { log += "\n"; continue; }
+        double brakeA = brakeFor(eph, cfg, f0, shot, I.dir);
+        log += fmt(", perilune at T0 + %.3f h, instant brake there %.2f m/s\n", (shot.tPeri - T0) / 3600, brakeA * 1e6);
+        // Stage B: timed brake centred on that perilune; solve theta, beta, ignition time, burn time.
+        double x[4] = { th, be, shot.tPeri - 0.5 * brakeA / acc, brakeA / acc };
+        g.tc = floor((x[2] - cfg.brakeLeadIn) / eph.dt) * eph.dt;
+        GradualCut cut;
+        ok = solveGradualBrake(eph, cfg, f0, acc, I.dv1, I.dir, x, g.tc, cut, g.itersB);
+        log += fmt("  stage B (timed brake) %s after %d Newton steps", ok ? "converged" : "no convergence", g.itersB);
+        if (!ok) { log += "\n"; continue; }
+        g.theta = x[0]; g.beta = x[1]; g.tBrake = x[2]; g.tau2 = x[3];
+        g.brakeDv = acc * g.tau2;
+        g.flightTime = g.tBrake + g.tau2 - T0;
+        g.coastTime = g.tBrake - (T0 + g.tau1);
+        g.pushArcDeg = cut.pushArc * 180 / kPi;
+        for (int j = 0; j < 4; j++) g.res[j] = cut.res[j];
+        g.vzOut = dot(cut.rd, B.n);
+        g.brakeAtPeri = brakeA;
+        {   // Gravity loss of the push: energy (2-body, Earth) right after the burn vs an instant push.
+            ShipForceNear fn{ eph.hostNav() };
+            ShipState sp = departure(eph, cfg, B, f0, g.theta, 0.0, 0.0);
+            ThrustForce<ShipForceNear> thr{ fn, NB_EARTH, 1.0, acc, g.beta, B.n };
+            fixedSteps(thr, sp, g.tau1, cfg.burnStepMax, nullptr);
+            NearState n = navSample(fn.nav, sp.t);
+            double3 d = sp.r - n.p[NB_EARTH], v = sp.v - n.v[NB_EARTH];
+            double eps = 0.5 * dot(v, v) - muE / norm(d);
+            g.pushEquivDv = sqrt(2 * (eps + muE / cfg.parkingRadius)) - vc;
+        }
+        log += fmt(": brake %.1f s = %.2f m/s, cutoff at T0 + %.3f h\n", g.tau2, g.brakeDv * 1e6, g.flightTime / 3600);
+        if (g.brakeDv > cfg.maxBrakeDv) { log += "  brake over the limit, dropped\n"; continue; }
+        g.found = true;
+        out.push_back(g);
+    }
+    return out;
+}
+
 void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r, std::vector<double3>* framePos) {
     ShipForceFull f{ eph.hostNav(), eph.hostFull() };
     const NavTable& nav = f.nav;
     Basis B = searchBasis(eph, cfg, r.f0);
     std::vector<ShipState> states;
-    ShipState s0 = departure(eph, cfg, B, r.f0, r.theta, r.dv1, r.beta);
-    Shot shot = flyToPerilune(f, cfg, B, s0, r.T0 + cfg.maxFlightDays * 86400.0, &states);
-    if (!shot.ok) { r.verified = false; r.log += "verify: full-sum flight did not reach a perilune\n"; return; }
-    // Brake to the in-plane circular velocity, in the direction the ship is already going.
     double mu = G_CONST * eph.mass[cfg.moonId];
-    double3 rin = shot.rho - dot(shot.rho, B.n) * B.n;
-    int dir = shot.hn >= 0 ? 1 : -1;
-    double3 tang = (double)dir * unit(cross(B.n, unit(rin)));
-    NearState n = navSample(nav, shot.tPeri);
-    ShipState s = shot.peri;
-    double3 vNew = n.v[NB_MOON] + sqrt(mu / norm(shot.rho)) * tang;
-    r.verifyBrakeDv = norm(vNew - s.v);
-    r.verifyFlightTime = shot.tPeri - r.T0;
-    r.verifyRp = shot.rp;
-    s.v = vNew;
-    states.back().v = vNew;   // the stored perilune state continues with the braked velocity
+    ShipState s;
+    double tArr;   // end of the brake: perilune (instant) or cutoff (timed)
+    if (r.gradual) {
+        const GradualRoute& g = r.grad;
+        GradualCut cut = flyGradual(f, eph, cfg, B, r.f0, g.acc, g.dv1, g.theta, g.beta, g.tBrake, g.tau2, g.tc, &states);
+        if (!cut.ok) { r.verified = false; r.log += "verify: full-sum timed-burn flight failed before the brake cutoff\n"; return; }
+        s = cut.s;
+        tArr = s.t;
+        r.verifyBrakeDv = g.brakeDv;
+        r.verifyFlightTime = s.t - r.T0;
+        r.verifyRp = norm(cut.rho);
+        for (int j = 0; j < 4; j++) r.verifyCut[j] = cut.res[j];
+    } else {
+        Shot shot = flyToPerilune(f, cfg, B, departure(eph, cfg, B, r.f0, r.theta, r.dv1, r.beta),
+                                  r.T0 + cfg.maxFlightDays * 86400.0, &states);
+        if (!shot.ok) { r.verified = false; r.log += "verify: full-sum flight did not reach a perilune\n"; return; }
+        // Brake to the in-plane circular velocity, in the direction the ship is already going.
+        double3 rin = shot.rho - dot(shot.rho, B.n) * B.n;
+        int dir = shot.hn >= 0 ? 1 : -1;
+        double3 tang = (double)dir * unit(cross(B.n, unit(rin)));
+        NearState n = navSample(nav, shot.tPeri);
+        s = shot.peri;
+        double3 vNew = n.v[NB_MOON] + sqrt(mu / norm(shot.rho)) * tang;
+        r.verifyBrakeDv = norm(vNew - s.v);
+        r.verifyFlightTime = shot.tPeri - r.T0;
+        r.verifyRp = shot.rp;
+        s.v = vNew;
+        states.back().v = vNew;   // the stored perilune state continues with the braked velocity
+        tArr = shot.tPeri;
+    }
     // Lunar orbits with the full sum. First a partial step back onto the frame grid.
     double period = 2 * kPi * sqrt(pow(cfg.lunarOrbitRadius, 3) / mu);
     double tCheck = s.t + cfg.verifyLunarOrbits * period;
@@ -246,7 +498,7 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
     double altMin = 1e9, altMax = -1e9;
     double tEnd = nav.tEnd();
     // Whole-stay statistics (reported, not part of the pass limit).
-    const double tBrake = shot.tPeri, day = 86400.0;
+    const double tBrake = tArr, day = 86400.0;
     auto ecc = [&](const ShipState& st) {
         double3 rho, rd; relativeTo(nav, st, NB_MOON, rho, rd);
         double rr = norm(rho), v2 = dot(rd, rd);
@@ -283,7 +535,7 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
     r.firstDayAltMinKm = d1Min; r.firstDayAltMaxKm = d1Max; r.lastDayAltMinKm = dLMin; r.lastDayAltMaxKm = dLMax;
     double nominal = (cfg.lunarOrbitRadius - cfg.moonRadius) * 1000.0;
     r.verified = s.t >= tCheck - 1e-6 && altMin >= nominal - cfg.verifyAltTolKm && altMax <= nominal + cfg.verifyAltTolKm;
-    if (s.t < tCheck - 1e-6) r.log += fmt("verify: ephemeris ended %.1f h into the %d lunar orbits\n", (s.t - shot.tPeri) / 3600, cfg.verifyLunarOrbits);
+    if (s.t < tCheck - 1e-6) r.log += fmt("verify: ephemeris ended %.1f h into the %d lunar orbits\n", (s.t - tBrake) / 3600, cfg.verifyLunarOrbits);
 
     if (!framePos) return;
     // Ship position at every frame: parking orbit before T0, Hermite between step ends after.
@@ -291,7 +543,7 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
     double muE = G_CONST * eph.mass[cfg.earthId];
     double w = sqrt(muE / pow(cfg.parkingRadius, 3));
     for (int i = 0; i <= r.f0 && i < eph.numFrames; i++) {
-        double a = r.theta + w * (i - r.f0) * eph.dt;
+        double a = (r.gradual ? r.grad.theta : r.theta) + w * (i - r.f0) * eph.dt;
         (*framePos)[i] = eph.nav[i].p[NB_EARTH] + cfg.parkingRadius * (cos(a) * B.U + sin(a) * B.V);
     }
     size_t k = 0;

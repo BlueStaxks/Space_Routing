@@ -11,6 +11,14 @@ struct MissionConfig {
     double maxPushDv = 3.2e-3;         // Mm/s
     double maxBrakeDv = 5.25e-3;       // Mm/s
 
+    // --- Engine for the final route (timed burns). From the original code (types.h before the
+    //     refactor: engineAccel = 0.0000105 Mm/s^2, constant acceleration, no mass loss; a 300 s
+    //     push window and a 500 s brake budget). Burn time = delta-v / engineAccel, so the limits
+    //     above stay in delta-v terms: push <= 304.8 s, brake <= 500 s. ---
+    double engineAccel = 1.05e-5;      // Mm/s^2 (10.5 m/s^2)
+    double burnStepMax = 1.0;          // s: fixed RK4 step inside a burn (ignition and cutoff on step ends)
+    double brakeLeadIn = 600.0;        // s: before the brake, fixed small steps start this early (frame-aligned)
+
     // --- Bodies (indices into the 29-body ephemeris) ---
     int sunId = 0;
     int earthId = 3;

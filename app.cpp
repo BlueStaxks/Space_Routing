@@ -58,7 +58,10 @@ struct ViewerRoute {
     int startFrame = 0;
     double flightHours = 0, pushMs = 0, brakeMs = 0;
     int verified = 0;
-    std::vector<int> kind;                    // 0 forward, 1 backward, 2 final route
+    int gradual = 0;                          // final route flown with timed burns
+    double burn1Start = 0, burn1End = 0, burn2Start = 0, burn2End = 0;   // s since frame 0
+    double instFlightHours = 0, instBrakeMs = 0;
+    std::vector<int> kind;                    // 0 forward, 1 backward, 2 final route, 3 engine burn
     std::vector<std::vector<double>> t;       // per path: times
     std::vector<std::vector<double3>> pos;    // per path: heliocentric positions
     int vboFocus = -1;                        // trail focus the VBO was built for
@@ -88,6 +91,13 @@ static bool readRouteInfo(ViewerRoute& r) {
         else if (k == "pushMs") r.pushMs = v;
         else if (k == "brakeMs") r.brakeMs = v;
         else if (k == "verified") r.verified = (int)v;
+        else if (k == "gradual") r.gradual = (int)v;
+        else if (k == "burn1Start") r.burn1Start = v;
+        else if (k == "burn1End") r.burn1End = v;
+        else if (k == "burn2Start") r.burn2Start = v;
+        else if (k == "burn2End") r.burn2End = v;
+        else if (k == "instFlightHours") r.instFlightHours = v;
+        else if (k == "instBrakeMs") r.instBrakeMs = v;
     }
     fclose(f);
     return true;
@@ -130,10 +140,22 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
     std::vector<double> t; std::vector<double3> q;
     for (int i = r.startFrame; i < frames; i += 30) { t.push_back(i * eph.dt); q.push_back(ship[i]); }
     r.kind.push_back(2); r.t.push_back(t); r.pos.push_back(q);
+    // The two burns, every frame, in their own colour.
+    if (r.gradual)
+        for (int b = 0; b < 2; b++) {
+            double t0 = b == 0 ? r.burn1Start : r.burn2Start, t1 = b == 0 ? r.burn1End : r.burn2End;
+            std::vector<double> bt; std::vector<double3> bq;
+            for (int i = (int)floor(t0 / eph.dt); i <= (int)ceil(t1 / eph.dt) && i < frames; i++) {
+                if (i < 0) continue;
+                bt.push_back(i * eph.dt); bq.push_back(ship[i]);
+            }
+            r.kind.push_back(3); r.t.push_back(bt); r.pos.push_back(bq);
+        }
     r.loaded = true;
     r.vboFocus = -1;
-    printf("Route loaded: start frame %d, flight %.2f h, push %.1f m/s, brake %.1f m/s%s\n",
-           r.startFrame, r.flightHours, r.pushMs, r.brakeMs, r.verified ? "" : " (verify FAILED)");
+    printf("Route loaded: start frame %d, flight %.2f h, push %.1f m/s, brake %.1f m/s%s%s\n",
+           r.startFrame, r.flightHours, r.pushMs, r.brakeMs, r.gradual ? ", timed burns" : ", instant burns",
+           r.verified ? "" : " (verify FAILED)");
     return true;
 }
 
@@ -146,7 +168,7 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
         const auto& P = r.pos[i]; const auto& T = r.t[i];
         int c = (int)P.size();
         int stride = std::max(1, (c + SWARM_POINTS - 1) / SWARM_POINTS);
-        float color = r.kind[i] == 0 ? 7.0f : (r.kind[i] == 1 ? 5.0f : 4.0f);
+        float color = r.kind[i] == 0 ? 7.0f : (r.kind[i] == 1 ? 5.0f : (r.kind[i] == 2 ? 4.0f : 40.0f));
         int k = 0;
         for (int j = 0; j < c && k < SWARM_POINTS; j += stride) {
             int fr = std::min(eph.numFrames - 1, std::max(0, (int)lround(T[j] / eph.dt)));
@@ -157,6 +179,8 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
         s.swarmCounts[i] = k;
     }
     s.swarmPathCount = n;
+    s.burnPathFirst = -1;
+    for (int i = 0; i < n; i++) if (r.kind[i] == 3) { s.burnPathFirst = i; break; }
     glBindBuffer(GL_ARRAY_BUFFER, res.swarmVBO);
     glBufferSubData(GL_ARRAY_BUFFER, 0, buf.size() * sizeof(float4), buf.data());
     r.vboFocus = s.trailFocusID;
@@ -326,6 +350,8 @@ int runWindowed(const CliOptions& cli) {
             printf("\n--- NAV MODE: press 1 to search a route from the frame on screen ---\n");
         }
         if (cli.playbackFrame >= 0) navState.playbackFrame = std::min(cli.playbackFrame, eph.numFrames - 1);
+        if (cli.focus >= 0) { navState.focusCameraID = cli.focus; navState.trailFocusID = cli.focus; }
+        if (cli.camDistance > 0) camDistance = (float)cli.camDistance;
     }
     else {
         printf("--- STARTING LIVE PHYSICS MODE ---\n");
@@ -392,7 +418,13 @@ int runWindowed(const CliOptions& cli) {
                    << " | push " << std::setprecision(1) << route.pushMs << " m/s"
                    << " | brake " << route.brakeMs << " m/s"
                    << (route.verified ? "" : " | VERIFY FAILED")
-                   << " | " << frameDate(renderFrame)
+                   << " | " << frameDate(renderFrame);
+                double tNow = navState.playbackFrame * eph.dt;
+                if (route.gradual && tNow >= route.burn1Start && tNow < route.burn1End)
+                    ss << " | BURNING push, " << std::setprecision(0) << ceil(route.burn1End - tNow) << " s left";
+                else if (route.gradual && tNow >= route.burn2Start && tNow < route.burn2End)
+                    ss << " | BURNING brake, " << std::setprecision(0) << ceil(route.burn2End - tNow) << " s left";
+                ss
                    << " | speed " << std::setprecision(3) << navState.playbackSpeed << "x";
             } else {
                 ss << "NAV | " << frameDate(renderFrame)

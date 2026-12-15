@@ -54,12 +54,84 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         text += fmt("refine: %.2f s, %d seeds tried, %d converged\n", elapsed() - tr0, r.seedsTried, r.seedsConverged) + r.log;
     }
     std::vector<double3> frames;
+    const double deg = 57.29577951308232;
     if (r.found) {
+        // Final route: the instant solutions re-solved with timed burns, verified with the full sum,
+        // shortest verified one kept.
+        progress("timed burns");
+        auto tg0 = elapsed();
+        std::string glog;
+        std::vector<GradualRoute> gs = solveGradualRoutes(eph, cfg, r, cfg.engineAccel, glog);
+        text += fmt("timed burns (engine %.2f m/s^2): %.2f s\n", cfg.engineAccel * 1e6, elapsed() - tg0) + glog;
+        progress("verifying");
+        bool have = false;
+        RouteResult bestG;
+        for (const GradualRoute& g : gs) {
+            RouteResult rc = r;
+            rc.gradual = true; rc.grad = g; rc.log.clear();
+            std::vector<double3> fr;
+            verifyRoute(eph, cfg, rc, &fr);
+            text += rc.log;
+            text += fmt("verify timed-burn %s route (full sum): cutoff at T0 + %.3f h, 10 orbits %.2f to %.2f km %s\n",
+                        g.dir > 0 ? "prograde" : "retrograde", rc.verifyFlightTime / 3600, rc.altMinKm, rc.altMaxKm,
+                        rc.verified ? "PASS" : "FAIL");
+            if (rc.verified && (!have || g.flightTime < bestG.grad.flightTime)) { bestG = rc; frames = fr; have = true; }
+        }
+        if (have) {
+            bestG.log.clear();
+            r = bestG;
+        } else {
+            text += "no timed-burn route verified: the instant route is saved instead\n";
+        }
+    }
+    if (r.found && r.gradual) {
+        const GradualRoute& g = r.grad;
+        const InstantSolution& I = g.inst;
+        text += fmt("\nFINAL ROUTE, timed burns (start frame %d), engine %.2f m/s^2, no mass loss\n"
+                    "  push            ignition at T0, %.1f s burn, %.2f m/s along the velocity relative to Earth, tilt %.5f deg\n"
+                    "                  ship at %.4f deg on the parking orbit at ignition, %.2f deg travelled during the burn\n"
+                    "  coast           %.3f h\n"
+                    "  brake           ignition at T0 + %.4f h, %.1f s burn, %.2f m/s against the velocity relative to the Moon\n"
+                    "                  cutoff at T0 + %.4f h on a %s 100 km lunar orbit\n"
+                    "  flight time     %.3f h (%.3f days), ignition to brake cutoff\n"
+                    "  cutoff (refine model): radius %+.3f m, radial speed %+.3f mm/s, speed %+.3f mm/s off circular, out of plane %+.3f m;\n"
+                    "                  out-of-plane velocity left %.3f m/s\n"
+                    "  instant burns, same seed: push %.2f m/s at %.4f deg, flight %.3f h (to perilune), brake %.2f m/s\n"
+                    "  timed - instant: flight %+.1f min, brake %+.2f m/s, total delta-v %+.2f m/s\n"
+                    "  gravity loss: push %.2f m/s (the %.1f s push gives the orbit energy of an instant %.2f m/s push),\n"
+                    "                brake %.2f m/s (vs an instant brake at the perilune of this flight, %.2f m/s)\n"
+                    "verify (full 29-body 1.5PN sum, timed burns): flight %.3f h, cutoff radius %.6f Mm,\n"
+                    "  cutoff errors radius %+.1f m, radial speed %+.2f m/s, speed %+.2f m/s, out of plane %+.1f m\n"
+                    "  %d lunar orbits: altitude %.2f to %.2f km (limit 100 +/- %.0f km)  %s\n",
+                    f0, g.acc * 1e6,
+                    g.tau1, g.dv1 * 1e6, g.beta * deg,
+                    g.theta * deg, g.pushArcDeg,
+                    g.coastTime / 3600,
+                    (g.tBrake - r.T0) / 3600, g.tau2, g.brakeDv * 1e6,
+                    g.flightTime / 3600, g.dir > 0 ? "prograde" : "retrograde",
+                    g.flightTime / 3600, g.flightTime / 86400,
+                    g.res[0] * 1e6, g.res[1] * 1e9 / 1000, g.res[2] * 1e9 / 1000, g.res[3] * 1e6,
+                    fabs(g.vzOut) * 1e6,
+                    I.dv1 * 1e6, I.theta * deg, I.flightTime / 3600, I.brakeDv * 1e6,
+                    (g.flightTime - I.flightTime) / 60, (g.brakeDv - I.brakeDv) * 1e6,
+                    (g.dv1 + g.brakeDv - I.dv1 - I.brakeDv) * 1e6,
+                    (g.dv1 - g.pushEquivDv) * 1e6, g.tau1, g.pushEquivDv * 1e6,
+                    (g.brakeDv - g.brakeAtPeri) * 1e6, g.brakeAtPeri * 1e6,
+                    r.verifyFlightTime / 3600, r.verifyRp,
+                    r.verifyCut[0] * 1e6, r.verifyCut[1] / 1000 * 1e6, r.verifyCut[2] / 1000 * 1e6, r.verifyCut[3] * 1e6,
+                    cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
+        text += fmt("whole stay to the end of the ephemeris (no burns): %.1f h, %.1f lunar orbits\n"
+                    "  altitude        %.2f to %.2f km (first day %.2f-%.2f, last day %.2f-%.2f)\n"
+                    "  eccentricity    %.2e after the brake, %.2e at the end, max %.2e\n",
+                    r.stayHours, r.stayOrbits, r.stayAltMinKm, r.stayAltMaxKm,
+                    r.firstDayAltMinKm, r.firstDayAltMaxKm, r.lastDayAltMinKm, r.lastDayAltMaxKm,
+                    r.eccStart, r.eccEnd, r.eccMax);
+    } else if (r.found) {
         progress("verifying");
         r.log.clear();
         verifyRoute(eph, cfg, r, &frames);
         text += r.log;
-        text += fmt("\nROUTE (start frame %d)\n"
+        text += fmt("\nROUTE, instant burns (start frame %d)\n"
                     "  flight time     %.3f h (%.3f days), perilune radius %.6f Mm, out of plane %.3f m\n"
                     "  push            %.2f m/s at %.4f deg on the parking orbit, tilt %.5f deg\n"
                     "  brake           %.2f m/s into a %s lunar orbit\n"
@@ -101,7 +173,14 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         writeSwarmFile(outDir + "route_swarm.bin", traceForward(eph, cfg, f0, fs), traceBackward(eph, cfg, f0, bs));
         if (FILE* f = fopen((outDir + "route_info.txt").c_str(), "w")) {
             fprintf(f, "startFrame %d\nflightHours %.6f\npushMs %.4f\nbrakeMs %.4f\nverified %d\n",
-                    f0, r.verifyFlightTime / 3600, r.dv1 * 1e6, r.verifyBrakeDv * 1e6, r.verified ? 1 : 0);
+                    f0, r.verifyFlightTime / 3600, (r.gradual ? r.grad.dv1 : r.dv1) * 1e6, r.verifyBrakeDv * 1e6, r.verified ? 1 : 0);
+            if (r.gradual) {
+                const GradualRoute& g = r.grad;
+                fprintf(f, "gradual 1\nengineAccel %.9g\nburn1Start %.3f\nburn1End %.3f\nburn2Start %.3f\nburn2End %.3f\n"
+                           "thetaDeg %.6f\ninstThetaDeg %.6f\ninstFlightHours %.6f\ninstPushMs %.4f\ninstBrakeMs %.4f\n",
+                        g.acc * 1e6, r.T0, r.T0 + g.tau1, g.tBrake, g.tBrake + g.tau2,
+                        g.theta * deg, g.inst.theta * deg, g.inst.flightTime / 3600, g.inst.dv1 * 1e6, g.inst.brakeDv * 1e6);
+            }
             fclose(f);
         }
     }
@@ -110,4 +189,61 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
     printf("%s", text.c_str());
     progress(r.found ? "done" : "no route");
     return r;
+}
+
+int checkFiniteBurn(Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& rep) {
+    const double deg = 57.29577951308232;
+    rep = fmt("check finiteburn: start frame %d, engine %.2f m/s^2\n", f0, cfg.engineAccel * 1e6);
+    SwarmResult fwd; runForwardSwarm(eph, cfg, f0, fwd);
+    SwarmResult bwd; runBackwardSwarm(eph, cfg, f0, bwd);
+    MatchResult m = matchSwarms(eph, cfg, f0, fwd, bwd, 64);
+    if (m.seeds.empty()) { rep += "  no seeds  FAIL\n"; printf("%s", rep.c_str()); return 1; }
+    RouteResult r = refineSeeds(eph, cfg, f0, m.seeds);
+    if (!r.found) { rep += "  no instant route  FAIL\n"; printf("%s", rep.c_str()); return 1; }
+    // Only the best direction.
+    RouteResult one = r;
+    int k = r.dir > 0 ? 0 : 1;
+    one.inst[1 - k].found = false;
+    const InstantSolution& I = one.inst[k];
+    rep += fmt("  instant: push %.2f m/s at %.5f deg, flight %.4f h, brake %.3f m/s (%s)\n",
+               I.dv1 * 1e6, I.theta * deg, I.flightTime / 3600, I.brakeDv * 1e6, I.dir > 0 ? "prograde" : "retrograde");
+    int rc = 0;
+    // The pass test is at x10000 (burns 0.03 s and 0.01 s). x1000 is printed too, with how much the
+    // differences shrink from x1000 to x10000 (measured: about 10x, i.e. in proportion to the burn time).
+    double prev[3] = { 0, 0, 0 };
+    for (double scale : { 1000.0, 10000.0, 1.0 }) {
+        std::string log;
+        std::vector<GradualRoute> gs = solveGradualRoutes(eph, cfg, one, cfg.engineAccel * scale, log);
+        if (gs.empty()) { rep += fmt("  engine x%.0f: no timed-burn solution  FAIL\n%s", scale, log.c_str()); rc = 1; continue; }
+        const GradualRoute& g = gs[0];
+        // Angle at mid-burn time (the impulse centroid); the ship speeds up, so not half the arc.
+        double vc = sqrt(G_CONST * eph.mass[cfg.earthId] / cfg.parkingRadius), tau = g.tau1;
+        double frac = (vc * tau / 2 + g.acc * tau * tau / 8) / (vc * tau + g.acc * tau * tau / 2);
+        double thMid = g.theta + frac * g.pushArcDeg / deg;
+        double dTh = remainder(thMid - I.theta, 2 * 3.14159265358979323846) * deg;
+        double dFl = g.flightTime - I.flightTime;
+        double dBr = g.brakeDv - I.brakeDv;
+        rep += fmt("  engine x%-4.0f push %.3f s, brake %.3f s; ignition %.5f deg, mid-burn %.5f deg (%+.6f deg vs instant)\n"
+                   "               flight %.4f h (%+.3f s vs instant), brake %.3f m/s (%+.3f m/s)\n",
+                   scale, g.tau1, g.tau2, g.theta * deg, thMid * deg, dTh, g.flightTime / 3600, dFl, g.brakeDv * 1e6, dBr * 1e6);
+        if (scale > 1) {
+            rep += fmt("               gravity loss push %.4f m/s, brake %.4f m/s\n",
+                       (g.dv1 - g.pushEquivDv) * 1e6, (g.brakeDv - g.brakeAtPeri) * 1e6);
+            if (scale == 1000.0) { prev[0] = dTh; prev[1] = dFl; prev[2] = dBr; }
+            else {
+                bool ok = fabs(dTh) < 1e-3 && fabs(dFl) < 1.0 && fabs(dBr) < 0.1e-6;
+                rep += fmt("               shrink from x1000: angle %.0fx, flight %.0fx\n",
+                           fabs(prev[0] / dTh), fabs(prev[1] / dFl));
+                rep += fmt("               limits at x10000: angle 0.001 deg, flight 1 s, brake 0.1 m/s  %s\n", ok ? "PASS" : "FAIL");
+                if (!ok) rc = 1;
+            }
+        } else {
+            rep += fmt("               real engine: gravity loss push %.2f m/s (energy of an instant %.2f m/s push), brake %.2f m/s;\n"
+                       "               so the flight is %+.1f min longer and the brake %+.2f m/s smaller than the instant route\n",
+                       (g.dv1 - g.pushEquivDv) * 1e6, g.pushEquivDv * 1e6, (g.brakeDv - g.brakeAtPeri) * 1e6,
+                       dFl / 60, dBr * 1e6);
+        }
+    }
+    printf("%s", rep.c_str());
+    return rc;
 }

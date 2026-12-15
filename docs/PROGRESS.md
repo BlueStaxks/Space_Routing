@@ -322,3 +322,79 @@ Results (Release, T0 = 2026-12-25 18:00:00 KST = 09:00:00 UTC = 09:01:09.184 TDB
 | viewer (off screen, 5 s) | exit 0, route and swarms shown |
 
 GPU use: 5 s ephemeris, 5 s Horizons check, 6 s search, 5 s viewer.
+
+## Timed (gradual) burns for the final route
+
+Henry (2026-12-15) wanted the final route flown with gradual burns. The swarms,
+matcher and instant refine stay as they are and give the seed.
+
+**Engine.** The original code (`types.h` in the first commit) had
+`engineAccel = 0.0000105` Mm/s^2 = 10.5 m/s^2: constant acceleration, no mass loss,
+a 300 s push window and a 50-frame (500 s) brake budget. It thrust in a fixed
+inertial direction. Now:
+
+- The acceleration is `engineAccel` in config.h.
+- The limits stay in delta-v terms: the push burns at most 3.2 km/s / 10.5 m/s^2 = 304.8 s,
+  and the brake at most 500 s.
+- Thrust follows the velocity: along the Earth-relative velocity for the push (with the
+  out-of-plane tilt), against the Moon-relative velocity for the brake.
+- Burns use RK4 with the thrust inside the force, in equal steps of at most 1 s. Ignition
+  and cutoff land on step ends. Coasting is unchanged.
+
+**Solve.** Two stages. Doing it in one step (a 4x4 Newton straight from the instant
+seed) misses the Moon by thousands of km at the start, so it is split:
+
+- Stage A: a timed push and an instant brake at perilune. The existing B-plane and
+  perilune Newton runs on the angle and the tilt.
+- Stage B: a 4x4 damped Newton on (angle, tilt, brake ignition, brake time), seeded with
+  ignition = perilune - tau2/2. Targets at cutoff: radius 1.837 Mm, radial speed 0, speed
+  circular, out of plane 0. Speeds are scaled by 1000 s, and the tolerance is 1 m.
+- It converges in 5-6 + 2-3 Newton steps, in 0.05 s.
+
+The push stays at 3.2 km/s, which still gives the shortest flight. Verify flies the
+timed burns with the full 29-body sum and the same stay report.
+
+**What timed burns change.** The 304.8 s push loses 9.3 m/s to gravity: it gives the
+orbit energy of an instant 3190.7 m/s push. The ship therefore arrives about 2 h later
+and slower, and the brake is about 37 m/s smaller. The brake itself loses 0.25 m/s
+against an instant brake at the same perilune.
+
+**--check finiteburn** (2026-01-01 data, start frame 0):
+
+| engine | mid-burn angle vs instant | flight vs instant | brake vs instant |
+| --- | --- | --- | --- |
+| x1000 | +0.00181 deg | +0.234 s | -0.000 m/s |
+| x10000 | +0.00018 deg | +0.053 s | -0.000 m/s: PASS (limits 0.001 deg, 1 s, 0.1 m/s) |
+| x1 (real) | +2.08 deg | +116.6 min | -37.69 m/s |
+
+At x1000 the angle was 0.0018 deg, above the 0.001 deg limit, so the pass test is at
+x10000. The differences shrink in proportion to the burn time (10x from x1000 to
+x10000), so they go to zero as the burns become instant. The other checks still pass:
+kepler 7.07e-10, roundtrip 0.196 m, forcesplit 0.0046 m, mercury +42.98"/century,
+horizons 0.199 km.
+
+**Christmas: push ignition 2026-12-25 18:00:00 KST** (`out/route_20261225_1800KST/`):
+
+| | timed burns (final) | instant (seed) |
+| --- | --- | --- |
+| ship angle on the parking orbit | 215.5158 deg at ignition, 24.76 deg travelled during the push | 224.7259 deg |
+| push | 304.8 s, 3200.00 m/s, ends 18:05:05 KST | 3200.00 m/s |
+| coast | 52.665 h | |
+| brake | 2026-12-27 22:44:58 to 22:46:39 KST, 100.3 s, 1053.59 m/s | 1090.84 m/s |
+| flight | 52.777 h (to cutoff) | 50.701 h (to perilune) |
+| lunar orbit | prograde, 100 km | prograde |
+
+- Retrograde alternative: 53.891 h, which also passes.
+- Full-sum verify: cutoff radius error 0.1 m; 10 orbits at 99.99-100.12 km, PASS.
+- Whole stay: 115.2 h, 58.7 orbits, 99.98-100.12 km.
+
+**2026-01-01 00:00 TDB** (`out/route_20260101_0000TDB/`):
+
+- Push at 215.1030 deg, 304.8 s.
+- Brake 2026-01-03 12:42:22 to 12:44:05 KST, 102.8 s, 1079.05 m/s.
+- Flight 51.754 h, against 49.810 h and a 1116.74 m/s brake instant.
+- Verify 99.99-100.12 km, PASS.
+
+**Viewer.** The burns are drawn in magenta on top of the bodies. The title shows
+`BURNING push/brake, N s left`. New options `--focus earth|moon` and `--cam-distance`
+make off-screen close-ups. The off-screen screenshots of both burns show the arcs.

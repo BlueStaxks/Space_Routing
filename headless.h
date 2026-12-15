@@ -14,6 +14,8 @@ struct CliOptions {
     double autoExit = 0;      // --auto-exit S: viewer closes itself after S seconds (and leaves the mouse alone)
     std::string screenshot;   // --screenshot FILE.png: saved just before --auto-exit closes the viewer
     int playbackFrame = -1;   // --playback-frame N: viewer starts showing frame N
+    int focus = -1;           // --focus earth|moon: camera target at start (body id)
+    double camDistance = 0;   // --cam-distance MM: camera distance at start (Mm)
     bool generate = false;    // --generate-ephemeris: write a new ephemeris (see nbody.cuh)
     double startDay = 0;      // --start-day D
     double days = 7;          // --days N

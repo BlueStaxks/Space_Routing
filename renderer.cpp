@@ -143,6 +143,7 @@ const char* trailFragmentShaderSource = R"(
         else if (id == 7) color = vec3(0.5, 0.8, 0.9); 
         else if (id == 8) color = vec3(0.1, 0.2, 0.8);
         else if (id == 9) color = vec3(0.7, 0.7, 0.7); 
+        else if (id == 40) { FragColor = vec4(1.0, 0.25, 0.9, 1.0); return; } // engine burns (route)
         
         FragColor = vec4(color, 0.6); // 60% opacity for trails
     }
@@ -283,6 +284,20 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         glUniform1f(glGetUniformLocation(planetShader, "overrideID"), 4.0f); // ID 4 = Mars = Red/Orange
         glBindVertexArray(res.shipVAO);
         glDrawArrays(GL_POINTS, 0, 1);
+    }
+
+    // --- 3b. ENGINE BURNS, on top: they run 100-185 km above the surface and would hide behind the body ---
+    if (s.burnPathFirst >= 0 && s.burnPathFirst < s.swarmPathCount) {
+        glUseProgram(trailShader);
+        glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
+        glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
+        glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
+        glBindVertexArray(res.swarmVAO);
+        glDisable(GL_DEPTH_TEST);
+        int last = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
+        for (int i = s.burnPathFirst; i < last; i++)
+            if (s.swarmCounts[i] > 1) glDrawArrays(GL_LINE_STRIP, i * SWARM_POINTS, s.swarmCounts[i]);
+        glEnable(GL_DEPTH_TEST);
     }
 
     // --- 4. PLANET TRAILS ---

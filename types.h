@@ -48,6 +48,7 @@ struct NavState {
 
     // --- Route search display ---
     int swarmPathCount = 0;          // paths currently in the swarm VBO
+    int burnPathFirst = -1;          // paths from here on are engine burns, drawn on top of the bodies
     int swarmCounts[512] = {};       // points per path
 
 

@@ -7,6 +7,24 @@ time-reversed swarm from the Moon are matched on position and velocity, refined
 to the shortest flight within the engine limits (push up to 3.2 km/s, brake up to
 5.25 km/s), and checked with the full 29-body force sum.
 
+The search itself treats both burns as instant. The final route that is saved and
+shown is re-solved with timed burns at the engine of the original code: a constant
+10.5 m/s^2, no mass loss. The push lights at the departure time and lasts up to
+304.8 s (3.2 km/s), with thrust along the velocity relative to Earth. The brake
+lasts up to 500 s (5.25 km/s), with thrust against the velocity relative to the Moon,
+and cuts off on the circular 100 km lunar orbit.
+
+How the timed burns are solved, after the instant refine:
+
+- Stage A: a timed push and an instant brake. Newton on the parking-orbit angle and
+  the push tilt puts the perilune at 100 km in the plane.
+- Stage B: a timed brake centred on that perilune. Newton on the angle, the tilt, the
+  brake ignition time and the burn time, so that at cutoff the radius is 1.837 Mm,
+  the radial speed is 0, the speed is circular and the out-of-plane offset is 0.
+
+This is done for the best prograde and the best retrograde seed. The shortest route
+that passes the full-sum verify is kept.
+
 Design: `docs/ROUTE_SEARCH_BRIEF.md`. Results per step: `docs/PROGRESS.md`.
 
 ## Build (Release x64)
@@ -90,7 +108,10 @@ internet access; about 20 s of GPU time.
 
 It plays back the route saved in `out\` (`route.bin`, `route_swarm.bin`,
 `route_info.txt`) over the ephemeris. Red is the route, cyan a sample of the
-forward swarm, orange the backward (time-reversed) swarm.
+forward swarm, orange the backward (time-reversed) swarm, magenta the two engine
+burns (drawn on top of Earth and the Moon, which they skim). While playback is
+inside a burn the title bar shows `BURNING push` or `BURNING brake` and the seconds
+left. A burn lasts only 10 to 30 frames, so slow playback down with `[` to watch it.
 
 | key / input | action |
 | --- | --- |
@@ -105,7 +126,7 @@ forward swarm, orange the backward (time-reversed) swarm.
 The title bar shows the time on screen in KST, UTC and TDB.
 
 Options: `--ephemeris FILE`, `--out-dir DIR` (where routes are read and written),
-`--playback-frame N`, and for unattended checks `--auto-exit S --screenshot FILE.png`
+`--playback-frame N`, `--focus earth|moon`, `--cam-distance MM`, and for unattended checks `--auto-exit S --screenshot FILE.png`
 (renders off screen, no window, mouse left alone).
 
 ## Headless commands
@@ -120,10 +141,16 @@ Options: `--ephemeris FILE`, `--out-dir DIR` (where routes are read and written)
 
 - `--search --start-frame F`: route search departing at frame F (10 s per
   frame); prints the route and writes `out\route*.bin`, `route_info.txt`,
-  `route_summary.txt`. Exit code 0 when a verified route is found.
-- `--check kepler|roundtrip|forcesplit|mercury|horizons|all`: numerical checks
-  with pass limits; reports in `out\check_*_Release.txt`. `horizons` runs the 29
-  bodies for 7 days and compares them with JPL Horizons.
+  `route_summary.txt`. Exit code 0 when a verified route is found. The summary has
+  the timed-burn route (ignition and cutoff times of both burns, coast, gravity
+  loss) next to the instant-burn solution it came from.
+- `--check kepler|roundtrip|forcesplit|mercury|horizons|finiteburn|all`: numerical
+  checks with pass limits; reports in `out\check_*_Release.txt`. `horizons` runs the
+  29 bodies for 7 days and compares them with JPL Horizons. `finiteburn` searches a
+  route and re-solves it with an engine 1000x and 10000x stronger. At 10000x the
+  timed burns must reproduce the instant route: mid-burn angle within 0.001 deg,
+  flight within 1 s, brake within 0.1 m/s. It also reports the gravity loss at the
+  real engine.
 - `--bench engine|swarm|match`: speed of the propagator, the two swarms and the
   matcher.
 

@@ -9,7 +9,7 @@
 #define C_SPEED 299.792458
 #define TRAIL_LENGTH 2000
 
-constexpr int SWARM_SIZE = 257;     // 128 forward + 128 backward search paths + the final route
+constexpr int SWARM_SIZE = 259;     // 128 forward + 128 backward search paths + the final route + 2 burn arcs
 constexpr int SWARM_POINTS = 1200;  // points per drawn path
 
 // Thread-Safe Globals (Leave these as extern)

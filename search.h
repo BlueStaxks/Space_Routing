@@ -76,6 +76,35 @@ struct Shot {
     double hn = 0;                     // (rho x rhoDot) . n at perilune: + prograde, - retrograde
 };
 
+// Best instant (impulsive) solution of one lunar-orbit direction, the seed of the timed-burn solve.
+struct InstantSolution {
+    bool found = false;
+    int dir = 1;
+    double theta = 0, dv1 = 0, beta = 0, flightTime = 0, brakeDv = 0;
+};
+
+// Final route with timed burns (constant acceleration, thrust along the velocity relative to
+// Earth for the push and against the velocity relative to the Moon for the brake).
+struct GradualRoute {
+    bool found = false;
+    int dir = 1;
+    double acc = 0;                 // engine acceleration (Mm/s^2)
+    double theta = 0, beta = 0;     // ship angle on the parking orbit at ignition (T0), push tilt
+    double dv1 = 0, tau1 = 0;       // push delta-v and burn time (ignition at T0)
+    double tBrake = 0, tau2 = 0;    // brake ignition (s since frame 0) and burn time
+    double tc = 0;                  // frame-aligned start of the fixed small steps before the brake
+    double brakeDv = 0;             // acc * tau2
+    double flightTime = 0;          // ignition at T0 to brake cutoff
+    double coastTime = 0;           // push cutoff to brake ignition
+    double pushArcDeg = 0;          // angle travelled around Earth during the push
+    double res[4] = {};             // cutoff: radius - R (Mm), radial speed, speed - circular (Mm/s), out of plane (Mm)
+    double vzOut = 0;               // out-of-plane velocity left at cutoff (Mm/s)
+    double pushEquivDv = 0;         // instant push that gives the same Earth-relative energy as the timed push
+    double brakeAtPeri = 0;         // instant brake at the perilune of the same (timed-push) flight
+    int itersA = 0, itersB = 0;
+    InstantSolution inst;           // the instant solution it came from
+};
+
 struct RouteResult {
     bool found = false;
     int f0 = 0;
@@ -95,16 +124,30 @@ struct RouteResult {
     double firstDayAltMinKm = 0, firstDayAltMaxKm = 0, lastDayAltMinKm = 0, lastDayAltMaxKm = 0;
     double eccStart = 0, eccEnd = 0, eccMax = 0;   // osculating 2-body eccentricity about the Moon
     int seedsTried = 0, seedsConverged = 0;
+    InstantSolution inst[2];            // best instant solution per direction: [0] prograde, [1] retrograde
+    bool gradual = false;               // the route above is flown with timed burns (grad)
+    GradualRoute grad;
+    double verifyCut[4] = {};           // timed burns, full sum: cutoff errors as GradualRoute::res
     std::string log;
 };
 
 // Forward single shot from T0 to the first perilune inside the sphere.
-Shot shootNear(const Ephemeris& eph, const MissionConfig& cfg, int f0, double theta, double dv1, double beta);
+// acc > 0: the push is a timed burn of dv1/acc seconds from T0 (thrust along the Earth-relative velocity).
+Shot shootNear(const Ephemeris& eph, const MissionConfig& cfg, int f0, double theta, double dv1, double beta, double acc = 0);
+
+// Timed-burn solve for the best instant solution of each direction (r.inst), engine acceleration acc.
+// Converged routes within the limits are returned; the steps go to log.
+std::vector<GradualRoute> solveGradualRoutes(const Ephemeris& eph, const MissionConfig& cfg, const RouteResult& r,
+                                             double acc, std::string& log);
+
+// --check finiteburn: with the engine 1000x stronger the timed-burn solve must reproduce the instant
+// route; at the real engine the gravity loss is reported.
+int checkFiniteBurn(Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report);
 
 // Seeds -> converged, continued route (best flight time).
 RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<Seed>& seeds);
 
-// Full-sum flight of the route; fills the verify fields and the ship positions at every frame
+// Full-sum flight of the route (with timed burns when r.gradual); fills the verify fields and the ship positions at every frame
 // from 0 to the end of the data (parking orbit before T0, lunar orbit after the brake).
 void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r, std::vector<double3>* framePositions);
 

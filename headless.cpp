@@ -22,16 +22,17 @@ static void printUsage() {
     printf("Usage: CudaRuntime1.exe [options]\n"
            "  (no arguments)          windowed viewer\n"
            "  --headless              run without a window, then one of:\n"
-           "    --check kepler|roundtrip|forcesplit|mercury|all\n"
+           "    --check kepler|roundtrip|forcesplit|mercury|finiteburn|all\n"
            "    --bench engine        GPU throughput of the RK4 propagator\n"
            "    --bench swarm         run both swarms at --start-frame, with their checks\n"
            "    --bench match         swarms + matcher, prints the best seeds\n"
            "    --search              full route search at --start-frame; writes out/route*.bin\n"
            "  --start-frame N         departure frame T0 (default 0)\n"
-           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N\n"
+           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N, --focus earth|moon, --cam-distance MM\n"
            "  --generate-ephemeris --start-day D --days N --out FILE\n"
            "                          run the N-body physics from the --bodies epoch (default data/bodies_2026-01-01.txt,\n"
            "                          2026-01-01 00:00 TDB; 'legacy' = old J2000 tables) to day D and record N days\n"
+           "  --check finiteburn      timed burns: 1000x engine must reproduce the instant route; gravity loss\n"
            "  --check horizons        29 bodies for 7 days vs JPL Horizons (--bodies, --horizons FILE)\n"
            "  --ephemeris FILE        ephemeris file (default ephemeris.bin)\n"
            "  --out-dir DIR           where outputs go (default out/)\n");
@@ -51,6 +52,8 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--start-frame") { std::string v; if (!next(v)) return false; o.startFrame = atoi(v.c_str()); }
         else if (a == "--auto-exit") { std::string v; if (!next(v)) return false; o.autoExit = atof(v.c_str()); }
         else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
+        else if (a == "--focus") { std::string v; if (!next(v)) return false; o.focus = v == "moon" ? 9 : (v == "earth" ? 3 : 0); }
+        else if (a == "--cam-distance") { std::string v; if (!next(v)) return false; o.camDistance = atof(v.c_str()); }
         else if (a == "--playback-frame") { std::string v; if (!next(v)) return false; o.playbackFrame = atoi(v.c_str()); }
         else if (a == "--generate-ephemeris") { o.generate = true; o.headless = true; }
         else if (a == "--start-day") { std::string v; if (!next(v)) return false; o.startDay = atof(v.c_str()); }
@@ -98,7 +101,16 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
         RouteResult r = runRouteSearch(eph, cfg, o.startFrame, o.outDir, [](const std::string& st) { printf("[search] %s\n", st.c_str()); });
         if (r.found) {
             double jd0 = bodies.epochJD + (bodies.frame0OffsetSec + o.startFrame * eph.dt) / 86400.0;
-            char line[512];
+            char line[1024];
+            if (r.gradual) {
+                const GradualRoute& g = r.grad;
+                double T0 = o.startFrame * eph.dt;
+                snprintf(line, sizeof(line),
+                         "push ignition     %s\npush cutoff       %s\nbrake ignition    %s\nbrake cutoff      %s (arrival)\n",
+                         calendarAll(jd0).c_str(), calendarAll(jd0 + g.tau1 / 86400.0).c_str(),
+                         calendarAll(jd0 + (g.tBrake - T0) / 86400.0).c_str(),
+                         calendarAll(jd0 + r.verifyFlightTime / 86400.0).c_str());
+            } else
             snprintf(line, sizeof(line), "departure (push)  %s\narrival (brake)   %s\n",
                      calendarAll(jd0).c_str(), calendarAll(jd0 + r.verifyFlightTime / 86400.0).c_str());
             printf("%s", line);
@@ -115,6 +127,7 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
         if (o.check == "forcesplit" || o.check == "all") run("forcesplit", checkForceSplit(eph, cfg, r));
         if (o.check == "mercury" || o.check == "all") run("mercury", checkMercury(cfg, r));
         if (o.check == "all" && std::filesystem::exists(o.horizons)) run("horizons", checkHorizons(o.bodies, o.horizons, r));
+        if (o.check == "finiteburn" || o.check == "all") run("finiteburn", checkFiniteBurn(eph, cfg, o.startFrame, r));
         if (!any) { printf("Unknown check: %s\n", o.check.c_str()); return 2; }
         saveReport(o, "check_" + o.check, all);
     }
