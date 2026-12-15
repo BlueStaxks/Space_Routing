@@ -1,3 +1,4 @@
+#include <chrono>
 #include "globals.h"
 #include "types.h"
 #include "nbody.cuh"
@@ -136,10 +137,20 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
     }
     loadShipTrajectory(p, res, s);
     readSwarmPaths(r);
-    // The final route as one more path (every 30th frame from T0).
-    std::vector<double> t; std::vector<double3> q;
-    for (int i = r.startFrame; i < frames; i += 30) { t.push_back(i * eph.dt); q.push_back(ship[i]); }
-    r.kind.push_back(2); r.t.push_back(t); r.pos.push_back(q);
+    // The final route: every 5th frame (50 s) from T0 (7-day data), in at most 14 pieces of at most SWARM_POINTS points
+    // (each piece starts where the last one ended, so the line is continuous).
+    {
+        std::vector<double> t; std::vector<double3> q;
+        int stride = std::max(5, (frames - r.startFrame) / (14 * (SWARM_POINTS - 1)) + 1);   // longer ephemerides: coarser
+        for (int i = r.startFrame; i < frames; i += stride) {
+            t.push_back(i * eph.dt); q.push_back(ship[i]);
+            if ((int)t.size() == SWARM_POINTS) {
+                r.kind.push_back(2); r.t.push_back(t); r.pos.push_back(q);
+                t = { t.back() }; q = { q.back() };
+            }
+        }
+        if (t.size() > 1) { r.kind.push_back(2); r.t.push_back(t); r.pos.push_back(q); }
+    }
     // The two burns, every frame, in their own colour.
     if (r.gradual)
         for (int b = 0; b < 2; b++) {
@@ -168,7 +179,7 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
         const auto& P = r.pos[i]; const auto& T = r.t[i];
         int c = (int)P.size();
         int stride = std::max(1, (c + SWARM_POINTS - 1) / SWARM_POINTS);
-        float color = r.kind[i] == 0 ? 7.0f : (r.kind[i] == 1 ? 5.0f : (r.kind[i] == 2 ? 4.0f : 40.0f));
+        float color = r.kind[i] == 0 ? 41.0f : (r.kind[i] == 1 ? 42.0f : (r.kind[i] == 2 ? 43.0f : 40.0f));
         int k = 0;
         for (int j = 0; j < c && k < SWARM_POINTS; j += stride) {
             int fr = std::min(eph.numFrames - 1, std::max(0, (int)lround(T[j] / eph.dt)));
@@ -180,6 +191,8 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
     }
     s.swarmPathCount = n;
     s.burnPathFirst = -1;
+    s.routePathFirst = -1;
+    for (int i = 0; i < n; i++) if (r.kind[i] >= 2) { s.routePathFirst = i; break; }
     for (int i = 0; i < n; i++) if (r.kind[i] == 3) { s.burnPathFirst = i; break; }
     glBindBuffer(GL_ARRAY_BUFFER, res.swarmVBO);
     glBufferSubData(GL_ARRAY_BUFFER, 0, buf.size() * sizeof(float4), buf.data());
@@ -231,6 +244,12 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
         s.trailFocusID = 0; s.validTrailPoints = 0; s.trailHead = 0;
     }
 
+    // H: swarm paths dim -> hidden -> full brightness (one step per key press)
+    static bool hWasDown = false;
+    bool hDown = glfwGetKey(window, GLFW_KEY_H) == GLFW_PRESS;
+    if (hDown && !hWasDown) s.swarmMode = (s.swarmMode + 1) % 3;
+    hWasDown = hDown;
+
     // 1: route search from the frame on screen
     if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS && s.isNavMode && !job.running) {
         int f0 = (int)s.playbackFrame;
@@ -241,9 +260,24 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
     }
 
     // Speed
-    if (glfwGetKey(window, GLFW_KEY_RIGHT_BRACKET) == GLFW_PRESS) s.playbackSpeed += 0.005;
-    if (glfwGetKey(window, GLFW_KEY_LEFT_BRACKET) == GLFW_PRESS)  s.playbackSpeed -= 0.005;
-    s.playbackSpeed = std::max(0.001, std::min(50.0, s.playbackSpeed));
+    // Speed, as a multiple of real time: [ ] step through 1, 2, 5, 10, 20, 50 ... 500000 (one step per press),
+    // R jumps to 1x and back, Space pauses.
+    static const double kSpeeds[] = { 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
+                                      100000, 200000, 500000 };
+    const int nSpeeds = (int)(sizeof(kSpeeds) / sizeof(kSpeeds[0]));
+    auto edge = [&](int key, bool& was) { bool d = glfwGetKey(window, key) == GLFW_PRESS; bool e = d && !was; was = d; return e; };
+    static bool upWas = false, downWas = false, rWas = false, spWas = false;
+    int cur = 0;
+    for (int i = 0; i < nSpeeds; i++) if (kSpeeds[i] <= s.playbackSpeed * 1.0001) cur = i;
+    if (edge(GLFW_KEY_RIGHT_BRACKET, upWas)) s.playbackSpeed = kSpeeds[std::min(cur + 1, nSpeeds - 1)];
+    if (edge(GLFW_KEY_LEFT_BRACKET, downWas)) s.playbackSpeed = kSpeeds[std::max(cur - 1, 0)];
+    if (edge(GLFW_KEY_R, rWas)) {
+        if (s.playbackSpeed != 1.0) { s.speedBeforeRealTime = s.playbackSpeed; s.playbackSpeed = 1.0; }
+        else s.playbackSpeed = s.speedBeforeRealTime;
+    }
+    if (edge(GLFW_KEY_SPACE, spWas)) s.paused = !s.paused;
+    static bool lWas = false;
+    if (edge(GLFW_KEY_L, lWas)) s.lightDelay = !s.lightDelay;
 }
 
 void checkAutoSave(GPUResources& res, NavState& s) {
@@ -361,6 +395,10 @@ int runWindowed(const CliOptions& cli) {
     }
 
     double startTime = glfwGetTime();
+    // --auto-exit report: playback position moved vs an independent clock (std::chrono).
+    double playStartFrame = -1;
+    std::chrono::steady_clock::time_point playStartClock;
+    if (cli.speed > 0) navState.playbackSpeed = cli.speed;
     double lastFrameTime = startTime;
     double lastTitle = 0;
     glm::vec3 cachedCamTarget(0.0f);
@@ -395,8 +433,12 @@ int runWindowed(const CliOptions& cli) {
 
         int renderFrame = 0;
         if (navState.isNavMode) {
+            // Wall-clock driven: speed N = N simulated seconds per real second, whatever the frame rate.
             renderFrame = (int)navState.playbackFrame;
-            navState.playbackFrame += (navState.playbackSpeed * 60.0) * deltaTime;
+            if (!navState.paused) {
+                if (playStartFrame < 0) { playStartFrame = navState.playbackFrame; playStartClock = std::chrono::steady_clock::now(); }
+                navState.playbackFrame += navState.playbackSpeed * deltaTime / eph.dt;
+            }
             if (navState.playbackFrame >= navState.ephemerisFrames)
                 navState.playbackFrame = route.loaded ? route.startFrame : 0;
         }
@@ -417,18 +459,22 @@ int runWindowed(const CliOptions& cli) {
                    << " | flight " << std::setprecision(2) << route.flightHours << " h"
                    << " | push " << std::setprecision(1) << route.pushMs << " m/s"
                    << " | brake " << route.brakeMs << " m/s"
+                   << (route.gradual ? "" : " | INSTANT burns (route saved by an older version: press 1 to search again)")
                    << (route.verified ? "" : " | VERIFY FAILED")
-                   << " | " << frameDate(renderFrame);
+                   << " | " << frameDate(navState.playbackFrame);
                 double tNow = navState.playbackFrame * eph.dt;
                 if (route.gradual && tNow >= route.burn1Start && tNow < route.burn1End)
                     ss << " | BURNING push, " << std::setprecision(0) << ceil(route.burn1End - tNow) << " s left";
                 else if (route.gradual && tNow >= route.burn2Start && tNow < route.burn2End)
                     ss << " | BURNING brake, " << std::setprecision(0) << ceil(route.burn2End - tNow) << " s left";
                 ss
-                   << " | speed " << std::setprecision(3) << navState.playbackSpeed << "x";
+                   << " | speed " << std::setprecision(0) << navState.playbackSpeed << "x real time"
+                   << (navState.paused ? " | PAUSED" : "")
+                   << (navState.lightDelay ? " | LIGHT DELAY view (L)" : "");
             } else {
-                ss << "NAV | " << frameDate(renderFrame)
-                   << " | speed " << navState.playbackSpeed << "x | press 1 to search a route from here";
+                ss << "NAV | " << frameDate(navState.playbackFrame)
+                   << " | speed " << std::setprecision(0) << navState.playbackSpeed << "x real time"
+                   << (navState.paused ? " | PAUSED" : "") << " | press 1 to search a route from here";
             }
             glfwSetWindowTitle(window, ss.str().c_str());
         }
@@ -444,19 +490,27 @@ int runWindowed(const CliOptions& cli) {
                 actualTargetID = 3;
             }
 
-            if (actualTargetID == 99) {
-                cudaMemcpy(&h_targetPos, &resources.d_shipHistory[renderFrame], sizeof(double3), cudaMemcpyDeviceToHost);
+            // Between frames: position at renderFrame + frac (linear; 10 s frames).
+            int step = 0; double frac = 0.0;
+            if (navState.isNavMode) {
+                frac = navState.playbackFrame - renderFrame;
+                frac = std::min(std::max(frac, 0.0), 1.0);
+                step = renderFrame + 1 < navState.ephemerisFrames ? 1 : 0;
             }
-            else {
-                cudaMemcpy(&h_targetPos, &resources.d_history[actualTargetID * HISTORY_FRAMES + renderFrame], sizeof(double3), cudaMemcpyDeviceToHost);
-            }
+            auto lerpAt = [&](const double3* base) {
+                double3 a, b;
+                cudaMemcpy(&a, base + renderFrame, sizeof(double3), cudaMemcpyDeviceToHost);
+                cudaMemcpy(&b, base + renderFrame + step, sizeof(double3), cudaMemcpyDeviceToHost);
+                return make_double3(a.x + frac * (b.x - a.x), a.y + frac * (b.y - a.y), a.z + frac * (b.z - a.z));
+            };
+            if (actualTargetID == 99) h_targetPos = lerpAt(resources.d_shipHistory);
+            else h_targetPos = lerpAt(resources.d_history + actualTargetID * HISTORY_FRAMES);
             cachedCamTarget = glm::vec3((float)h_targetPos.x, (float)h_targetPos.y, (float)h_targetPos.z);
 
             double3 camPosCUDA = make_double3(cachedCamTarget.x, cachedCamTarget.y, cachedCamTarget.z);
-            updateVisualBuffers(resources, navState, renderFrame, navState.dt, camPosCUDA);
+            updateVisualBuffers(resources, navState, renderFrame, step, frac, navState.dt, camPosCUDA);
 
-            double3 h_anchorPos;
-            cudaMemcpy(&h_anchorPos, &resources.d_history[navState.trailFocusID * HISTORY_FRAMES + renderFrame], sizeof(double3), cudaMemcpyDeviceToHost);
+            double3 h_anchorPos = lerpAt(resources.d_history + navState.trailFocusID * HISTORY_FRAMES);
             cachedTrailAnchor = glm::vec3((float)h_anchorPos.x, (float)h_anchorPos.y, (float)h_anchorPos.z);
 
             firstFrame = false;
@@ -473,6 +527,12 @@ int runWindowed(const CliOptions& cli) {
         // Unattended check: screenshot and close after --auto-exit seconds.
         if (cli.autoExit > 0 && currentFrameTime - startTime >= cli.autoExit && !job.running) {
             if (!cli.screenshot.empty()) saveScreenshot(window, cli.screenshot, offscreen, fbW, fbH);
+            if (navState.isNavMode && playStartFrame >= 0) {
+                double sim = (navState.playbackFrame - playStartFrame) * eph.dt;
+                double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - playStartClock).count();
+                printf("Playback: %.2f simulated s in %.3f wall s (system clock) at %.0fx real time: %.4f of the set speed\n",
+                       sim, wall, navState.playbackSpeed, wall > 0 ? sim / wall / navState.playbackSpeed : 0.0);
+            }
             glfwSetWindowShouldClose(window, true);
         }
 

@@ -398,3 +398,43 @@ horizons 0.199 km.
 **Viewer.** The burns are drawn in magenta on top of the bodies. The title shows
 `BURNING push/brake, N s left`. New options `--focus earth|moon` and `--cam-distance`
 make off-screen close-ups. The off-screen screenshots of both burns show the arcs.
+
+## Viewer: dim swarms, real-time speed, true scale (Henry, 2026-12-15)
+
+- **Swarms dimmed.** Forward paths are dim cyan and backward paths dim orange; H cycles
+  dim / hidden / full. The route is drawn after the swarm, 3 px wide and bright
+  red-orange, every 50 s (it was every 300-600 s). The burns are magenta, 5 px.
+- **Why the default launch showed 49.81 h.** Without arguments the viewer reads
+  `out\route_info.txt`. That file was still the instant-burn route saved by an earlier
+  2026-01-01 search, because the timed-burn re-run had written to
+  `out\route_20260101_0000TDB\`. I re-ran the default search into `out\`, so it now shows
+  51.75 h and brake 1079.0 m/s. A route without timed burns is marked
+  "INSTANT burns (route saved by an older version)" in the title.
+- **Speed is a multiple of real time.** The old pace was `speed x 60` frames per second,
+  so "10x" was 6000x real time. Playback now runs on the wall clock. Bodies, ship,
+  camera and title are interpolated between 10 s frames. The default is 5000x.
+  - Keys: [ ] step through 1-2-5, R jumps to 1x and back, Space pauses.
+  - Measured against the system clock over 4-5 s: 1x gave 0.999 and 5000x gave 0.97-0.999
+    of the set speed.
+- **Scale audit.** Radii were already right: the real mean radius from the body file, in
+  Mm, the same unit as the positions. There was no enlargement factor, no size clamp and
+  no km/Mm or diameter mix-up. Three drawing errors are fixed:
+  1. Bodies were flat discs with half-size r at the centre's depth. Seen from close by, a
+     sphere subtends asin(r/d), not atan(r/d), so they were drawn too small (11% at 2
+     radii). Their flat depth also hid every line behind the centre plane, so the parking
+     orbit looked clipped. Now each pixel ray-casts the true sphere and writes its depth.
+     Measured disc against a true sphere: Earth from 30 Mm 0.9996, Moon from 5 Mm 0.9985.
+  2. Bodies were drawn light-delayed (light travel time to the camera), while the ship,
+     route and trails were not. At the default 900 Mm camera that shifted Earth by about
+     90 km against its own 185 km parking orbit. All are now drawn at the same instant;
+     L turns the light-delay view on.
+  3. The ship marker had a 200 km radius, twice the lunar orbit altitude. It is now 30 km.
+
+| body | radius in data (km) | drawn radius (km) | ratio |
+| --- | --- | --- | --- |
+| Sun | 695 700 | 695 700 | 1.000 |
+| Earth | 6 371.0 | 6 371.0 | 1.000 |
+| Moon | 1 737.4 | 1 737.4 | 1.000 |
+| Jupiter | 69 911 | 69 911 | 1.000 |
+
+The other 25 bodies are the same: the drawn radius is the body-file radius.

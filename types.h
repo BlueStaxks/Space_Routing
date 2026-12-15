@@ -22,7 +22,9 @@ struct NavState {
     int stepsPerFrame = 50;
     int ephemerisFrames = 60480;
     double playbackFrame = 0.0;
-    double playbackSpeed = 10.0;
+    double playbackSpeed = 5000.0;   // multiple of real time (simulated seconds per wall-clock second)
+    double speedBeforeRealTime = 5000.0;   // R toggles between 1x and this
+    bool paused = false;
 
     // --- Rendering & Camera State ---
     int focusCameraID = 3;
@@ -49,6 +51,9 @@ struct NavState {
     // --- Route search display ---
     int swarmPathCount = 0;          // paths currently in the swarm VBO
     int burnPathFirst = -1;          // paths from here on are engine burns, drawn on top of the bodies
+    int routePathFirst = -1;         // first path that is the route (the ones before are swarm paths)
+    bool lightDelay = false;         // L: draw bodies where they appear (light travel time) instead of geometric
+    int swarmMode = 0;               // H cycles: 0 dim (default), 1 hidden, 2 full brightness
     int swarmCounts[512] = {};       // points per path
 
 

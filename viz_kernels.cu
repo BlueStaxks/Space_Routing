@@ -4,7 +4,10 @@
 #include <device_launch_parameters.h>
 #include <cuda_gl_interop.h>
 
-__global__ void observationKernel(float4* vbo, double3* history, double* radius, int currentFrame, int numBodies, double dt, double3 camPos) {
+// lightDelay 0 (default): every body at the same instant as the ship, route and trails.
+// lightDelay 1: each body where it appeared to the camera (light travel time, 3 iterations).
+__global__ void observationKernel(float4* vbo, double3* history, double* radius, int currentFrame, int step, double frac,
+                                  int numBodies, double dt, double3 camPos, int lightDelay) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= numBodies) return;
 
@@ -14,15 +17,17 @@ __global__ void observationKernel(float4* vbo, double3* history, double* radius,
 
     // Iteratively refine the light travel time
     // 3 iterations is the standard for high-precision space sims (e.g., Celestia/Elite)
-    for (int iter = 0; iter < 3; iter++) {
+    for (int iter = 0; iter < (lightDelay ? 3 : 1); iter++) {
         int framesBack = (int)(lightTravelTime / dt);
         if (framesBack >= HISTORY_FRAMES) framesBack = HISTORY_FRAMES - 1;
 
         int targetFrame = currentFrame - framesBack;
         if (targetFrame < 0) targetFrame += HISTORY_FRAMES;
 
-        // Get the position of the planet at that specific past frame
-        observedPos = history[i * HISTORY_FRAMES + targetFrame];
+        // Position at that past frame, interpolated toward the next frame (playback between 10 s frames)
+        double3 a = history[i * HISTORY_FRAMES + targetFrame];
+        double3 b = history[i * HISTORY_FRAMES + (targetFrame + step) % HISTORY_FRAMES];
+        observedPos = make_double3(a.x + frac * (b.x - a.x), a.y + frac * (b.y - a.y), a.z + frac * (b.z - a.z));
 
         // Calculate the distance from that PAST position to the CURRENT camera
         double dx = observedPos.x - camPos.x;
@@ -78,24 +83,25 @@ __global__ void updateShipTrailKernel(float4* shipTrailVbo, double3* shipHistory
     shipTrailVbo[trailHead] = make_float4(relX, relY, relZ, 4.0f);
 }
 
-__global__ void updateShipVboKernel(float4* shipVbo, double3* shipHistory, int currentFrame) {
-    double3 p = shipHistory[currentFrame];
+__global__ void updateShipVboKernel(float4* shipVbo, double3* shipHistory, int currentFrame, int step, double frac) {
+    double3 a = shipHistory[currentFrame], b = shipHistory[currentFrame + step];
+    double3 p = make_double3(a.x + frac * (b.x - a.x), a.y + frac * (b.y - a.y), a.z + frac * (b.z - a.z));
 
-    // The 4th component (.w) is the RADIUS. 
-    // 0.2f makes it 200 km wide (much smaller and more manageable on screen!)
-    shipVbo[0] = make_float4((float)p.x, (float)p.y, (float)p.z, 0.2f);
+    // .w is the drawn radius. The ship is a marker, not to scale: 30 km radius, small enough to sit
+    // clearly on the 185 km parking orbit and the 100 km lunar orbit when close up.
+    shipVbo[0] = make_float4((float)p.x, (float)p.y, (float)p.z, 0.03f);
 }
 
 
 
-void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, double dt, double3 camPosCUDA) {
+void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, int step, double frac, double dt, double3 camPosCUDA) {
     // 1. Update Planet Positions for the shader
     float4* d_vbo_pos;
     size_t num_bytes;
     cudaGraphicsMapResources(1, &res.cudaVboResource, 0);
     cudaGraphicsResourceGetMappedPointer((void**)&d_vbo_pos, &num_bytes, res.cudaVboResource);
 
-    observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, res.d_history, res.d_radius, renderFrame, NUM_BODIES, dt, camPosCUDA);
+    observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, res.d_history, res.d_radius, renderFrame, step, frac, NUM_BODIES, dt, camPosCUDA, s.lightDelay ? 1 : 0);
 
     cudaGraphicsUnmapResources(1, &res.cudaVboResource, 0);
 
@@ -135,7 +141,7 @@ void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, double
         cudaGraphicsMapResources(1, &res.cudaShipVboResource, 0);
         cudaGraphicsResourceGetMappedPointer((void**)&d_ship_vbo_pos, &bytes, res.cudaShipVboResource);
 
-        updateShipVboKernel << <1, 1 >> > (d_ship_vbo_pos, res.d_shipHistory, renderFrame);
+        updateShipVboKernel << <1, 1 >> > (d_ship_vbo_pos, res.d_shipHistory, renderFrame, step, frac);
 
         cudaGraphicsUnmapResources(1, &res.cudaShipVboResource, 0);
     }

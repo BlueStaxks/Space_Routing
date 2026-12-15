@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include <algorithm>
 #include "globals.h"
 
 #include <cuda_gl_interop.h>
@@ -29,54 +30,60 @@ const char* geometryShaderSource = R"(
 
     in float vRadius[];
     in float vPlanetID[];
-    
-    out vec2 UV; 
-    out float fragPlanetID; 
+
+    out vec3 fragViewPos;     // view-space point on the quad (the ray through this pixel)
+    flat out vec3 fragCenter; // view-space sphere centre
+    flat out float fragR;     // true radius (Mm, same unit as the positions)
+    out float fragPlanetID;
 
     uniform mat4 view;
     uniform mat4 projection;
 
     void main() {
-        vec4 viewPos = view * gl_in[0].gl_Position;
-        fragPlanetID = vPlanetID[0];
-        
-        // TRUE SCALE: Use the actual radius passed from the physics engine
-        float r = vRadius[0]; 
-        
-        gl_Position = projection * (viewPos + vec4(-r, r, 0.0, 0.0));
-        UV = vec2(-1.0, 1.0);
-        EmitVertex();
-        
-        gl_Position = projection * (viewPos + vec4(-r, -r, 0.0, 0.0));
-        UV = vec2(-1.0, -1.0);
-        EmitVertex();
-        
-        gl_Position = projection * (viewPos + vec4(r, r, 0.0, 0.0));
-        UV = vec2(1.0, 1.0);
-        EmitVertex();
-        
-        gl_Position = projection * (viewPos + vec4(r, -r, 0.0, 0.0));
-        UV = vec2(1.0, -1.0);
-        EmitVertex();
-        
+        vec4 c = view * gl_in[0].gl_Position;
+        float r = vRadius[0];
+        // TRUE SCALE. The quad must cover the sphere's silhouette as seen from the camera: half-size
+        // r * d / sqrt(d^2 - r^2) at the centre's depth. Each pixel then ray-casts the real sphere.
+        float d = length(c.xyz);
+        float h = d > r * 1.0001 ? r * d / sqrt(d * d - r * r) : r * 100.0;
+        vec2 corner[4] = vec2[](vec2(-1, 1), vec2(-1, -1), vec2(1, 1), vec2(1, -1));
+        for (int k = 0; k < 4; k++) {
+            vec4 p = c + vec4(corner[k] * h, 0.0, 0.0);
+            gl_Position = projection * p;
+            fragViewPos = p.xyz;
+            fragCenter = c.xyz;
+            fragR = r;
+            fragPlanetID = vPlanetID[0];
+            EmitVertex();
+        }
         EndPrimitive();
     }
 )";
 
 const char* fragmentShaderSource = R"(
     #version 330 core
-    in vec2 UV; 
+    in vec3 fragViewPos;
+    flat in vec3 fragCenter;
+    flat in float fragR;
     in float fragPlanetID;
     out vec4 FragColor;
-    
+    uniform mat4 projection;
+
     void main() {
-        float r2 = dot(UV, UV);
-        if (r2 > 1.0) discard;
-        
-        float z = sqrt(max(1.0 - r2, 0.0));
-        vec3 normal = normalize(vec3(UV.x, UV.y, z));
-        vec3 lightDir = normalize(vec3(1.0, 1.0, 1.0)); 
-        
+        // Ray from the eye through this pixel against the sphere (centre fragCenter, radius fragR).
+        vec3 D = normalize(fragViewPos);
+        float b = dot(D, fragCenter);
+        float c = dot(fragCenter, fragCenter) - fragR * fragR;
+        float disc = b * b - c;
+        if (disc < 0.0) discard;
+        float t = b - sqrt(disc);
+        if (t <= 0.0) t = b + sqrt(disc);
+        vec3 P = t * D;
+        vec4 clip = projection * vec4(P, 1.0);
+        gl_FragDepth = (clip.z / clip.w) * 0.5 + 0.5;   // true depth of the surface point
+        vec3 normal = normalize(P - fragCenter);
+        vec3 lightDir = normalize(vec3(1.0, 1.0, 1.0));
+
         int id = int(fragPlanetID + 0.5);
         vec3 baseColor;
         
@@ -130,8 +137,11 @@ const char* trailFragmentShaderSource = R"(
     #version 330 core
     in float bodyId;
     out vec4 FragColor;
+    uniform int swarmFull;   // 1: swarm paths at full brightness
     void main() {
         int id = int(bodyId + 0.5);
+        if (swarmFull == 1 && id == 41) id = 7;
+        if (swarmFull == 1 && id == 42) id = 5;
         vec3 color;
         if (id == 0) color = vec3(1.0, 0.9, 0.2); 
         else if (id == 1) color = vec3(0.6, 0.6, 0.6); 
@@ -144,6 +154,9 @@ const char* trailFragmentShaderSource = R"(
         else if (id == 8) color = vec3(0.1, 0.2, 0.8);
         else if (id == 9) color = vec3(0.7, 0.7, 0.7); 
         else if (id == 40) { FragColor = vec4(1.0, 0.25, 0.9, 1.0); return; } // engine burns (route)
+        else if (id == 41) color = vec3(0.10, 0.20, 0.24);   // forward swarm (rejected paths), dim cyan
+        else if (id == 42) color = vec3(0.24, 0.16, 0.08);   // backward swarm (rejected paths), dim orange
+        else if (id == 43) { FragColor = vec4(1.0, 0.35, 0.1, 1.0); return; }  // the chosen route, bright
         
         FragColor = vec4(color, 0.6); // 60% opacity for trails
     }
@@ -262,10 +275,13 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
 
         glBindVertexArray(res.swarmVAO);
 
+        glUniform1i(glGetUniformLocation(trailShader, "swarmFull"), s.swarmMode == 2 ? 1 : 0);
         int drawCount = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
-        for (int i = 0; i < drawCount; i++) {
-            if (s.swarmCounts[i] > 1) glDrawArrays(GL_LINE_STRIP, i * SWARM_POINTS, s.swarmCounts[i]);
-        }
+        // Swarm paths only here (dim, hidden or full); the route and the burns are drawn on top below.
+        int last = s.routePathFirst >= 0 ? std::min(s.routePathFirst, drawCount) : drawCount;
+        if (s.swarmMode != 1)
+            for (int i = 0; i < last; i++)
+                if (s.swarmCounts[i] > 1) glDrawArrays(GL_LINE_STRIP, i * SWARM_POINTS, s.swarmCounts[i]);
     }
 
     // --- 2. THE PLANETS ---
@@ -286,18 +302,22 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         glDrawArrays(GL_POINTS, 0, 1);
     }
 
-    // --- 3b. ENGINE BURNS, on top: they run 100-185 km above the surface and would hide behind the body ---
-    if (s.burnPathFirst >= 0 && s.burnPathFirst < s.swarmPathCount) {
+    // --- 3b. THE ROUTE AND ITS ENGINE BURNS, after the swarm: thick and bright. Depth-tested against the
+    //         true-depth spheres, so Earth and the Moon hide only the parts really behind them. ---
+    if (s.routePathFirst >= 0 && s.routePathFirst < s.swarmPathCount) {
         glUseProgram(trailShader);
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
         glUniformMatrix4fv(glGetUniformLocation(trailShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
         glUniform3f(glGetUniformLocation(trailShader, "trailAnchorPos"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
         glBindVertexArray(res.swarmVAO);
-        glDisable(GL_DEPTH_TEST);
+        glUniform1i(glGetUniformLocation(trailShader, "swarmFull"), 0);
         int last = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
-        for (int i = s.burnPathFirst; i < last; i++)
+        for (int i = s.routePathFirst; i < last; i++) {
+            bool burn = s.burnPathFirst >= 0 && i >= s.burnPathFirst;
+            glLineWidth(burn ? 5.0f : 3.0f);
             if (s.swarmCounts[i] > 1) glDrawArrays(GL_LINE_STRIP, i * SWARM_POINTS, s.swarmCounts[i]);
-        glEnable(GL_DEPTH_TEST);
+        }
+        glLineWidth(1.0f);
     }
 
     // --- 4. PLANET TRAILS ---

@@ -107,11 +107,18 @@ internet access; about 20 s of GPU time.
 ```
 
 It plays back the route saved in `out\` (`route.bin`, `route_swarm.bin`,
-`route_info.txt`) over the ephemeris. Red is the route, cyan a sample of the
-forward swarm, orange the backward (time-reversed) swarm, magenta the two engine
-burns (drawn on top of Earth and the Moon, which they skim). While playback is
-inside a burn the title bar shows `BURNING push` or `BURNING brake` and the seconds
-left. A burn lasts only 10 to 30 frames, so slow playback down with `[` to watch it.
+`route_info.txt`) over the ephemeris:
+
+- **Route:** the thick bright red-orange line.
+- **Engine burns:** magenta. While playback is inside a burn, the title bar shows
+  `BURNING push` or `BURNING brake` and the seconds left.
+- **Swarms:** dim cyan for the forward swarm, dim orange for the backward
+  (time-reversed) swarm. These are search paths that were not chosen.
+- **Ship:** a 30 km marker; it is not to scale.
+
+Playback runs on the wall clock: speed N means N simulated seconds per real second.
+Positions are interpolated between the 10 s frames, so 1x moves smoothly. The
+default is 5000x, so the about 52 h flight takes about 38 s.
 
 | key / input | action |
 | --- | --- |
@@ -119,14 +126,26 @@ left. A burn lasts only 10 to 30 frames, so slow playback down with `[` to watch
 | scroll | zoom |
 | E / M / S | camera on Earth / Moon / ship |
 | T / Y | trails relative to Earth / Sun |
-| [ / ] | slower / faster playback |
-| 1 | search a new route from the frame on screen (title bar shows progress) |
+| [ / ] | slower / faster: 1, 2, 5, 10, 20, 50 ... 500000 x real time |
+| R | jump to 1x real time, and back |
+| Space | pause / resume |
+| H | swarm paths: dim (default) / hidden / full brightness |
+| L | light-delay view on / off (off by default; see below) |
+| 1 | search a new route from the moment on screen (title bar shows progress) |
 | Esc | quit |
 
-The title bar shows the time on screen in KST, UTC and TDB.
+The title bar shows the time on screen in KST, UTC and TDB, and the speed as "Nx real time".
+
+**True scale.** Every body is drawn as a ray-cast sphere with its real mean radius
+from the body file, in the same unit as the positions (Mm). Spheres have true depth,
+so an orbit line hides only where it really passes behind the body, and the 185 km
+parking orbit and the 100 km lunar orbit show their real clearance. Bodies and the
+ship are drawn at the same instant. L shows each body where it appeared to the
+camera instead (light travel time), which moves Earth by up to about 90 km at the
+default camera distance; the title shows "LIGHT DELAY view" while it is on.
 
 Options: `--ephemeris FILE`, `--out-dir DIR` (where routes are read and written),
-`--playback-frame N`, `--focus earth|moon`, `--cam-distance MM`, and for unattended checks `--auto-exit S --screenshot FILE.png`
+`--playback-frame N`, `--focus earth|moon`, `--cam-distance MM`, `--speed N`, and for unattended checks `--auto-exit S --screenshot FILE.png`
 (renders off screen, no window, mouse left alone).
 
 ## Headless commands
