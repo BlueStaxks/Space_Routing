@@ -33,7 +33,9 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
     auto clock0 = std::chrono::steady_clock::now();
     auto elapsed = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - clock0).count(); };
     std::filesystem::create_directories(outDir.empty() ? "." : outDir);
-    std::string text = fmt("Route search from frame %d (T0 = %.3f days into the ephemeris)\n", f0, f0 * eph.dt / 86400);
+    std::string text = fmt("Route search from frame %d (T0 = %.3f days into the ephemeris)\n"
+                           "  parking orbit %.1f km above Earth (radius %.4f Mm), lunar orbit %.1f km above the Moon (radius %.4f Mm)\n",
+                           f0, f0 * eph.dt / 86400, parkingAltKm(cfg), cfg.parkingRadius, lunarAltKm(cfg), cfg.lunarOrbitRadius);
 
     progress("forward swarm");
     SwarmResult fwd; runForwardSwarm(eph, cfg, f0, fwd);
@@ -42,7 +44,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
     SwarmResult bwd; runBackwardSwarm(eph, cfg, f0, bwd);
     text += swarmSummary("backward", bwd);
     progress("matching");
-    MatchResult m = matchSwarms(eph, cfg, f0, fwd, bwd, 64);
+    MatchResult m = matchSwarms(eph, cfg, f0, fwd, bwd, cfg.matchKeepSeeds);
     text += fmt("matcher: %.2f s, %lld pairs within tolerance (%.1f Mm, %.0f m/s, %.1f h; loosened %d times), %zu seeds\n",
                 m.seconds, m.pairsWithin, m.tolUsed.pos, m.tolUsed.vel * 1e6, m.tolUsed.time / 3600, m.loosenings, m.seeds.size());
     RouteResult r;
@@ -92,7 +94,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     "                  ship at %.4f deg on the parking orbit at ignition, %.2f deg travelled during the burn\n"
                     "  coast           %.3f h\n"
                     "  brake           ignition at T0 + %.4f h, %.1f s burn, %.2f m/s against the velocity relative to the Moon\n"
-                    "                  cutoff at T0 + %.4f h on a %s 100 km lunar orbit\n"
+                    "                  cutoff at T0 + %.4f h on a %s %.0f km lunar orbit\n"
                     "  flight time     %.3f h (%.3f days), ignition to brake cutoff\n"
                     "  cutoff (refine model): radius %+.3f m, radial speed %+.3f mm/s, speed %+.3f mm/s off circular, out of plane %+.3f m;\n"
                     "                  out-of-plane velocity left %.3f m/s\n"
@@ -102,13 +104,13 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     "                brake %.2f m/s (vs an instant brake at the perilune of this flight, %.2f m/s)\n"
                     "verify (full 29-body 1.5PN sum, timed burns): flight %.3f h, cutoff radius %.6f Mm,\n"
                     "  cutoff errors radius %+.1f m, radial speed %+.2f m/s, speed %+.2f m/s, out of plane %+.1f m\n"
-                    "  %d lunar orbits: altitude %.2f to %.2f km (limit 100 +/- %.0f km)  %s\n",
+                    "  %d lunar orbits: altitude %.2f to %.2f km (limit %.0f +/- %.0f km)  %s\n",
                     f0, g.acc * 1e6,
                     g.tau1, g.dv1 * 1e6, g.beta * deg,
                     g.theta * deg, g.pushArcDeg,
                     g.coastTime / 3600,
                     (g.tBrake - r.T0) / 3600, g.tau2, g.brakeDv * 1e6,
-                    g.flightTime / 3600, g.dir > 0 ? "prograde" : "retrograde",
+                    g.flightTime / 3600, g.dir > 0 ? "prograde" : "retrograde", lunarAltKm(cfg),
                     g.flightTime / 3600, g.flightTime / 86400,
                     g.res[0] * 1e6, g.res[1] * 1e9 / 1000, g.res[2] * 1e9 / 1000, g.res[3] * 1e6,
                     fabs(g.vzOut) * 1e6,
@@ -119,7 +121,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     (g.brakeDv - g.brakeAtPeri) * 1e6, g.brakeAtPeri * 1e6,
                     r.verifyFlightTime / 3600, r.verifyRp,
                     r.verifyCut[0] * 1e6, r.verifyCut[1] / 1000 * 1e6, r.verifyCut[2] / 1000 * 1e6, r.verifyCut[3] * 1e6,
-                    cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
+                    cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, lunarAltKm(cfg), cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
         text += fmt("whole stay to the end of the ephemeris (no burns): %.1f h, %.1f lunar orbits\n"
                     "  altitude        %.2f to %.2f km (first day %.2f-%.2f, last day %.2f-%.2f)\n"
                     "  eccentricity    %.2e after the brake, %.2e at the end, max %.2e\n",
@@ -136,12 +138,12 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     "  push            %.2f m/s at %.4f deg on the parking orbit, tilt %.5f deg\n"
                     "  brake           %.2f m/s into a %s lunar orbit\n"
                     "verify (full 29-body 1.5PN sum): flight %.3f h, brake %.2f m/s, perilune %.6f Mm\n"
-                    "  %d lunar orbits: altitude %.2f to %.2f km (limit 100 +/- %.0f km)  %s\n",
+                    "  %d lunar orbits: altitude %.2f to %.2f km (limit %.0f +/- %.0f km)  %s\n",
                     f0, r.flightTime / 3600, r.flightTime / 86400, r.rp, r.z * 1e6,
                     r.dv1 * 1e6, r.theta * 57.29577951308232, r.beta * 57.29577951308232,
                     r.brakeDv * 1e6, r.dir > 0 ? "prograde" : "retrograde",
                     r.verifyFlightTime / 3600, r.verifyBrakeDv * 1e6, r.verifyRp,
-                    cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
+                    cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, lunarAltKm(cfg), cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
         text += fmt("whole stay to the end of the ephemeris (no burns): %.1f h, %.1f lunar orbits\n"
                     "  altitude        %.2f to %.2f km (first day %.2f-%.2f, last day %.2f-%.2f)\n"
                     "  eccentricity    %.2e after the brake, %.2e at the end, max %.2e\n",
@@ -172,6 +174,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         for (size_t i = 0; i < 128 && !pool.empty(); i++) bs.push_back(pool[i * pool.size() / 128]);
         writeSwarmFile(outDir + "route_swarm.bin", traceForward(eph, cfg, f0, fs), traceBackward(eph, cfg, f0, bs));
         if (FILE* f = fopen((outDir + "route_info.txt").c_str(), "w")) {
+            fprintf(f, "parkingAltKm %.3f\nlunarAltKm %.3f\n", parkingAltKm(cfg), lunarAltKm(cfg));
             fprintf(f, "startFrame %d\nflightHours %.6f\npushMs %.4f\nbrakeMs %.4f\nverified %d\n",
                     f0, r.verifyFlightTime / 3600, (r.gradual ? r.grad.dv1 : r.dv1) * 1e6, r.verifyBrakeDv * 1e6, r.verified ? 1 : 0);
             if (r.gradual) {
@@ -196,7 +199,7 @@ int checkFiniteBurn(Ephemeris& eph, const MissionConfig& cfg, int f0, std::strin
     rep = fmt("check finiteburn: start frame %d, engine %.2f m/s^2\n", f0, cfg.engineAccel * 1e6);
     SwarmResult fwd; runForwardSwarm(eph, cfg, f0, fwd);
     SwarmResult bwd; runBackwardSwarm(eph, cfg, f0, bwd);
-    MatchResult m = matchSwarms(eph, cfg, f0, fwd, bwd, 64);
+    MatchResult m = matchSwarms(eph, cfg, f0, fwd, bwd, cfg.matchKeepSeeds);
     if (m.seeds.empty()) { rep += "  no seeds  FAIL\n"; printf("%s", rep.c_str()); return 1; }
     RouteResult r = refineSeeds(eph, cfg, f0, m.seeds);
     if (!r.found) { rep += "  no instant route  FAIL\n"; printf("%s", rep.c_str()); return 1; }

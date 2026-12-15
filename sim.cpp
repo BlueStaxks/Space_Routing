@@ -1,0 +1,245 @@
+// SIM and VIEW modes for the SETTINGS block in main.cpp (no command-line arguments).
+//   SIM : JPL start state (downloaded once per start time) -> ephemeris (built once per start time and
+//         length) -> route search, timed-burn solve, 29-body verify -> saved -> viewer.
+//   VIEW: viewer on the saved result for exactly these settings.
+// Data:   out/sim/<start>KST_<days>d/            bodies.txt, horizons_plus7d.txt, ephemeris.bin
+// Routes: out/sim/<start>KST_<days>d/<route>/    route*.bin, route_info.txt, route_summary.txt, settings.txt
+#include "settings.h"
+#include "app.h"
+#include "headless.h"
+#include "checks.h"
+#include "search.h"
+#include "nbody.cuh"
+#include "solar_system_data.h"
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+
+namespace fs = std::filesystem;
+
+static std::string fmtS(const char* f, double a) { char b[64]; snprintf(b, sizeof b, f, a); return b; }
+
+// "YYYY-MM-DD HH:MM[:SS]" (KST) -> seconds since 1970 UTC. False if it is not a valid time.
+static bool parseKst(const std::string& s, long long& utcSec, int v[6]) {
+    v[5] = 0;
+    int n = sscanf(s.c_str(), "%d-%d-%d %d:%d:%d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
+    if (n < 5 || v[0] < 1900 || v[0] > 2199 || v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 ||
+        v[3] < 0 || v[3] > 23 || v[4] < 0 || v[4] > 59 || v[5] < 0 || v[5] > 59) return false;
+    std::tm t = {};
+    t.tm_year = v[0] - 1900; t.tm_mon = v[1] - 1; t.tm_mday = v[2];
+    t.tm_hour = v[3]; t.tm_min = v[4]; t.tm_sec = v[5];
+    long long asUtc = (long long)_mkgmtime(&t);
+    if (asUtc == -1 || t.tm_mday != v[2]) return false;   // _mkgmtime normalises 2026-02-30 to March
+    utcSec = asUtc - 9 * 3600;
+    return true;
+}
+
+MissionConfig missionConfig(const RunSettings& s) {
+    MissionConfig c = s.cfg;
+    c.maxPushDv = s.maxPushKms * 1e-3;
+    c.maxBrakeDv = s.maxBrakeKms * 1e-3;
+    c.engineAccel = s.engineAccelMs2 * 1e-6;
+    c.lunarDir = s.lunarDirection == LunarDirection::PROGRADE ? 1 : s.lunarDirection == LunarDirection::RETROGRADE ? -1 : 0;
+    applyOrbitAltitudes(c, s.parkingAltKm, s.lunarAltKm);
+    return c;
+}
+
+std::vector<std::string> validateSettings(const RunSettings& s) {
+    std::vector<std::string> e;
+    long long u; int v[6];
+    if (!parseKst(s.pushStartKst, u, v))
+        e.push_back("PUSH_START_KST \"" + s.pushStartKst + "\" is not a valid time: write it as \"2026-12-25 18:00:00\"");
+    if (!(s.ephemerisDays >= 3 && s.ephemerisDays <= 30))
+        e.push_back("EPHEMERIS_DAYS " + fmtS("%g", s.ephemerisDays) + " is outside 3 to 30 days");
+    if (!(s.parkingAltKm >= kParkAltMinKm && s.parkingAltKm <= kParkAltMaxKm))
+        e.push_back("PARKING_ALT_KM " + fmtS("%g", s.parkingAltKm) + " is outside the allowed 150 to 2000 km");
+    if (!(s.lunarAltKm >= kLunarAltMinKm && s.lunarAltKm <= kLunarAltMaxKm))
+        e.push_back("LUNAR_ALT_KM " + fmtS("%g", s.lunarAltKm) + " is outside the allowed 20 to 500 km");
+    if (!(s.engineAccelMs2 >= 1 && s.engineAccelMs2 <= 100))
+        e.push_back("ENGINE_ACCEL_MS2 " + fmtS("%g", s.engineAccelMs2) + " is outside 1 to 100 m/s^2");
+    if (e.empty()) {
+        // Two-body minimum push from the parking orbit to the Moon's distance (Hohmann), and the
+        // smallest brake that captures into the lunar orbit at all ((sqrt 2 - 1) v_circ).
+        const double muE = 3.986004e-4, rMoon = 384.4;
+        double r1 = 6.371 + s.parkingAltKm * 1e-3;
+        double needPush = (std::sqrt(muE * (2 / r1 - 2 / (r1 + rMoon))) - std::sqrt(muE / r1)) * 1e3;
+        if (s.maxPushKms < needPush - 0.15)
+            e.push_back("MAX_PUSH_KMS " + fmtS("%.3g", s.maxPushKms) + " cannot reach the Moon from a " + fmtS("%g", s.parkingAltKm) +
+                        " km parking orbit (about " + fmtS("%.2f", needPush - 0.1) + " km/s or more is needed)");
+        double rL = 1.737 + s.lunarAltKm * 1e-3;
+        double needBrake = (std::sqrt(2.0) - 1) * std::sqrt(kMuMoon / rL) * 1e3;
+        if (s.maxBrakeKms < needBrake + 0.05)
+            e.push_back("MAX_BRAKE_KMS " + fmtS("%.3g", s.maxBrakeKms) + " is too small to capture into a " + fmtS("%g", s.lunarAltKm) +
+                        " km lunar orbit (at least " + fmtS("%.2f", needBrake + 0.05) + " km/s)");
+        if (s.maxPushKms > 12) e.push_back("MAX_PUSH_KMS " + fmtS("%g", s.maxPushKms) + " is above 12 km/s (Earth escape is about 3.2 km/s from a low orbit)");
+        if (s.maxBrakeKms > 12) e.push_back("MAX_BRAKE_KMS " + fmtS("%g", s.maxBrakeKms) + " is above 12 km/s");
+    }
+    if (s.viewSwarms != "dim" && s.viewSwarms != "hidden" && s.viewSwarms != "full")
+        e.push_back("VIEW_SWARMS \"" + s.viewSwarms + "\" must be dim, hidden or full");
+    if (s.viewCamera != "earth" && s.viewCamera != "moon" && s.viewCamera != "ship")
+        e.push_back("VIEW_CAMERA \"" + s.viewCamera + "\" must be earth, moon or ship");
+    if (!(s.viewSpeed > 0 && s.viewSpeed <= 500000)) e.push_back("VIEW_SPEED must be above 0 and at most 500000");
+    if (!(s.viewCameraDistanceMm > 0)) e.push_back("VIEW_CAMERA_DISTANCE_MM must be above 0");
+    const MissionConfig& c = s.cfg;
+    if (c.fwdThetaCount < 8 || c.fwdThetaCount > 65536) e.push_back("ADVANCED fwdThetaCount must be 8 to 65536");
+    if (c.bwdThetaCount < 8 || c.bwdThetaCount > 65536) e.push_back("ADVANCED bwdThetaCount must be 8 to 65536");
+    if (!(c.fwdDvStep0 > 0 && c.bwdDvStep > 0)) e.push_back("ADVANCED push and brake grid steps must be above 0");
+    if (!(c.moonSphereRadius >= 10 && c.moonSphereRadius <= 150)) e.push_back("ADVANCED moonSphereRadius must be 10 to 150 Mm");
+    if (!(c.stepEta > 0 && c.stepEta <= 0.1)) e.push_back("ADVANCED stepEta must be above 0 and at most 0.1");
+    if (c.refineMaxSeeds < 1 || c.matchKeepSeeds < 1) e.push_back("ADVANCED refineMaxSeeds and matchKeepSeeds must be at least 1");
+    if (!(c.matchTolPos > 0 && c.matchTolVel > 0 && c.matchTolTime > 0)) e.push_back("ADVANCED match tolerances must be above 0");
+    return e;
+}
+
+// Every value that shapes the route, one per line (saved as settings.txt; its hash names the folder).
+static std::string describe(const RunSettings& s, const MissionConfig& c) {
+    std::string t;
+    auto add = [&](const char* k, double v) { char b[96]; snprintf(b, sizeof b, "%s %.10g\n", k, v); t += b; };
+    t += "pushStartKst " + s.pushStartKst + "\n";
+    add("ephemerisDays", s.ephemerisDays);
+    add("parkingAltKm", s.parkingAltKm); add("lunarAltKm", s.lunarAltKm);
+    add("maxPushKms", s.maxPushKms); add("maxBrakeKms", s.maxBrakeKms); add("engineAccelMs2", s.engineAccelMs2);
+    add("lunarDir", c.lunarDir);
+    add("burnStepMax", c.burnStepMax); add("brakeLeadIn", c.brakeLeadIn);
+    add("stepEta", c.stepEta); add("stepMaxK", c.stepMaxK);
+    add("moonSphereRadius", c.moonSphereRadius); add("escapeRadius", c.escapeRadius); add("fallBackRadius", c.fallBackRadius);
+    add("fwdThetaCount", c.fwdThetaCount); add("fwdDvBelowMin", c.fwdDvBelowMin); add("fwdDvStep0", c.fwdDvStep0);
+    add("fwdDvStepGrowth", c.fwdDvStepGrowth); add("fwdPruneAngle", c.fwdPruneAngle); add("fwdPruneApogeeMargin", c.fwdPruneApogeeMargin);
+    add("maxFlightDays", c.maxFlightDays);
+    add("matchTolPos", c.matchTolPos); add("matchTolVel", c.matchTolVel); add("matchTolTime", c.matchTolTime);
+    add("matchKeepSeeds", c.matchKeepSeeds);
+    add("bwdT2FirstHours", c.bwdT2FirstHours); add("bwdT2StepHours", c.bwdT2StepHours); add("bwdThetaCount", c.bwdThetaCount);
+    add("bwdDvMin", c.bwdDvMin); add("bwdDvStep", c.bwdDvStep); add("reserveAfterArrivalHours", c.reserveAfterArrivalHours);
+    add("refineMaxSeeds", c.refineMaxSeeds); add("refineTolRadius", c.refineTolRadius); add("refineMaxIter", c.refineMaxIter);
+    add("refineContinuationStep", c.refineContinuationStep);
+    add("verifyLunarOrbits", c.verifyLunarOrbits); add("verifyAltTolKm", c.verifyAltTolKm);
+    add("planeLeadFrames", c.planeLeadFrames);
+    return t;
+}
+
+struct SimPaths { std::string data, route, eph, bodies, horizons; };
+
+static SimPaths simPaths(const RunSettings& s, const MissionConfig& c) {
+    long long u; int v[6];
+    parseKst(s.pushStartKst, u, v);
+    char d[128];
+    snprintf(d, sizeof d, "out/sim/%04d%02d%02d_%02d%02d%02dKST_%gd/", v[0], v[1], v[2], v[3], v[4], v[5], s.ephemerisDays);
+    // Route folder: the main values in the name, the rest by an FNV-1a hash of settings.txt.
+    std::string text = describe(s, c);
+    unsigned h = 2166136261u;
+    for (unsigned char ch : text) { h ^= ch; h *= 16777619u; }
+    const char* dir = c.lunarDir > 0 ? "prograde" : c.lunarDir < 0 ? "retrograde" : "both";
+    char r[192];
+    snprintf(r, sizeof r, "park%g_lunar%g_push%g_brake%g_acc%g_%s_%08x/", s.parkingAltKm, s.lunarAltKm, s.maxPushKms,
+             s.maxBrakeKms, s.engineAccelMs2, dir, h);
+    SimPaths p;
+    p.data = d; p.route = p.data + r;
+    p.eph = p.data + "ephemeris.bin"; p.bodies = p.data + "bodies.txt"; p.horizons = p.data + "horizons_plus7d.txt";
+    return p;
+}
+
+static void pauseIfInteractive(const CliOptions* extra) {
+    if (extra) return;
+    printf("\nPress Enter to close.\n");
+    getchar();
+}
+
+static double since(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
+
+int runFromSettings(const RunSettings& s, const CliOptions* extra) {
+    auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::string> problems = validateSettings(s);
+    if (!problems.empty()) {
+        printf("The SETTINGS block in main.cpp has %d problem%s:\n", (int)problems.size(), problems.size() > 1 ? "s" : "");
+        for (auto& p : problems) printf("  - %s\n", p.c_str());
+        pauseIfInteractive(extra);
+        return 2;
+    }
+    MissionConfig cfg = missionConfig(s);
+    SimPaths P = simPaths(s, cfg);
+    long long utc; int v[6];
+    parseKst(s.pushStartKst, utc, v);
+    std::time_t tt = (std::time_t)utc;
+    std::tm g; gmtime_s(&g, &tt);
+    char utcText[32];
+    strftime(utcText, sizeof utcText, "%Y-%m-%d %H:%M:%S", &g);
+    printf("%s | push %s KST (%s UTC) | parking orbit %g km, lunar orbit %g km | push <= %g km/s, brake <= %g km/s, engine %g m/s^2\n",
+           s.mode == RunMode::SIM ? "SIM" : "VIEW", s.pushStartKst.c_str(), utcText, s.parkingAltKm, s.lunarAltKm,
+           s.maxPushKms, s.maxBrakeKms, s.engineAccelMs2);
+    printf("  results folder: %s\n", P.route.c_str());
+
+    if (s.mode == RunMode::SIM) {
+        fs::create_directories(P.route);
+        // 1. JPL start state for this time (once per start time).
+        if (!fs::exists(P.bodies)) {
+            if (!fs::exists("tools/fetch_nasa_bodies.py")) {
+                printf("Cannot download the start state: tools\\fetch_nasa_bodies.py is missing (run from the CudaRuntime1 folder).\n");
+                pauseIfInteractive(extra); return 1;
+            }
+            if (system("python --version >NUL 2>&1") != 0) {
+                printf("Cannot download the start state: Python is not installed or not on PATH.\n"
+                       "Install Python 3 (python.org) and run again.\n");
+                pauseIfInteractive(extra); return 1;
+            }
+            printf("[1/4] Downloading the start state from JPL Horizons (%s UTC)...\n", utcText);
+            std::string cmd = std::string("python tools\\fetch_nasa_bodies.py --utc \"") + utcText + "\" --out \"" + P.bodies +
+                              "\" --check-out \"" + P.horizons + "\" --cache out\\nasa_cache";
+            if (system(cmd.c_str()) != 0 || !fs::exists(P.bodies)) {
+                printf("The download from JPL Horizons failed (no internet, or Horizons is down). Nothing was searched.\n");
+                pauseIfInteractive(extra); return 1;
+            }
+        } else printf("[1/4] Start state: cached (%s)\n", P.bodies.c_str());
+        // 2. Ephemeris (once per start time and length).
+        if (!fs::exists(P.eph)) {
+            printf("[2/4] Building the %g-day ephemeris (29 bodies, 1.5PN)...\n", s.ephemerisDays);
+            BodySet b;
+            if (!loadBodyFile(P.bodies, b)) { pauseIfInteractive(extra); return 1; }
+            if (!generateEphemeris(b, 0, s.ephemerisDays, 10.0, P.eph.c_str())) { pauseIfInteractive(extra); return 1; }
+            if (s.ephemerisDays >= 7 && fs::exists(P.horizons)) {
+                std::string rep;
+                int rc = checkHorizons(P.bodies, P.horizons, rep);
+                printf("%s", rep.c_str());
+                if (rc != 0) printf("  (the ephemeris differs from JPL more than the check allows; continuing)\n");
+            }
+        } else printf("[2/4] Ephemeris: cached (%s)\n", P.eph.c_str());
+        // 3. Route search, timed-burn solve, 29-body verify, save.
+        printf("[3/4] Searching the route...\n");
+        {
+            BodySet b;
+            if (!bodySetForEphemeris(P.eph, b)) { pauseIfInteractive(extra); return 1; }
+            Ephemeris eph;
+            if (!eph.load(P.eph, b.mass, b.spin, cfg)) { pauseIfInteractive(extra); return 1; }
+            if (FILE* f = fopen((P.route + "settings.txt").c_str(), "w")) { fputs(describe(s, cfg).c_str(), f); fclose(f); }
+            RouteResult r = runRouteSearch(eph, cfg, 0, P.route, [](const std::string& st) { printf("  ... %s\n", st.c_str()); });
+            if (!r.found) {
+                printf("No route found for these settings (see %sroute_summary.txt).\n", P.route.c_str());
+                pauseIfInteractive(extra); return 1;
+            }
+        }
+        printf("SIM done in %.1f s. [4/4] Opening the viewer.\n", since(t0));
+    } else {
+        if (!fs::exists(P.route + "route_info.txt") || !fs::exists(P.eph)) {
+            printf("VIEW: there is no saved result for these settings.\n"
+                   "  Set MODE to RunMode::SIM in main.cpp to compute it (it is then saved, and VIEW opens it).\n");
+            pauseIfInteractive(extra); return 1;
+        }
+    }
+
+    CliOptions cli;
+    if (extra) cli = *extra;
+    cli.headless = false;
+    cli.cfg = cfg;
+    cli.ephemeris = P.eph;
+    cli.outDir = P.route;
+    cli.speed = s.viewSpeed;
+    cli.swarmMode = s.viewSwarms == "hidden" ? 1 : s.viewSwarms == "full" ? 2 : 0;
+    cli.lightDelay = s.viewLightDelay;
+    cli.focus = s.viewCamera == "moon" ? 9 : s.viewCamera == "ship" ? 99 : 3;
+    cli.camDistance = s.viewCameraDistanceMm;
+    return runWindowed(cli);
+}

@@ -128,6 +128,7 @@
     <ClInclude Include="bench_engine.h" />
     <ClInclude Include="checks.h" />
     <ClInclude Include="search.h" />
+    <ClInclude Include="settings.h" />
     <ClInclude Include="swarm.cuh" />
     <ClInclude Include="ephemeris.h" />
     <ClInclude Include="nav_table.cuh" />
@@ -155,6 +156,7 @@
     <ClCompile Include="refine.cpp" />
     <ClCompile Include="renderer.cpp" />
     <ClCompile Include="search.cpp" />
+    <ClCompile Include="sim.cpp" />
     <ClCompile Include="solar_system_data.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

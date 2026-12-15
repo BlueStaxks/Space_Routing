@@ -438,3 +438,42 @@ make off-screen close-ups. The off-screen screenshots of both burns show the arc
 | Jupiter | 69 911 | 69 911 | 1.000 |
 
 The other 25 bodies are the same: the drawn radius is the body-file radius.
+
+## Zoom, orbit altitudes as settings, SETTINGS block in main.cpp (Henry, 2026-12-15)
+
+- **Zoom.** Before, the camera could come no closer than 10 Mm from the target's
+  centre. That is 3,600 km above Earth, and inside the Moon.
+  - Now each scroll notch moves 10% of the height above the surface. The camera can go
+    from 1 km above Earth or the Moon (500 m from the ship) out to 10 million Mm.
+  - The near clip plane follows the height above the surface.
+  - Everything is drawn relative to the camera target in double precision.
+  - The ship marker shrinks to 2% of the camera distance when the camera follows the ship (S).
+  - The title says which body the camera follows and how far it is.
+  - Off-screen checks covered the ship during the push (500 km and 2 km away), the ship
+    during the brake (300 km), the ship while coasting (1 km), Earth (20 Mm), the Moon
+    (5 Mm), the Earth-Moon system (3000 Mm) and the far limit. The ship stayed centred
+    within 1 px.
+- **Orbit altitudes.** Both come from Henry's original code: `compute.cu` in the first commit
+  (`R_parking = 6.556` at line 385, `TARGET_RADIUS = 1.837` at line 620; the same in
+  `kernel.txt`). They are now settings: `s.parkingAltKm` and `s.lunarAltKm` in main.cpp, or
+  `--parking-alt-km` and `--lunar-alt-km` on the command line.
+  - Allowed: parking 150-2000 km, lunar 20-500 km.
+  - The lunar altitude also sets the backward swarm's starting brake. The ephemeris
+    reserve covers 10 lunar orbits.
+  - Both altitudes are saved in `route_info.txt` and shown in the title and the summary.
+- **SETTINGS block.** `main.cpp` starts with a SETTINGS block (mode SIM or VIEW, push time
+  in KST, altitudes, limits, engine, lunar direction, days, viewer defaults) and an ADVANCED
+  block (search tuning). SIM and VIEW live in `sim.cpp`. Results go to
+  `out/sim/<start>KST_<days>d/<route settings>_<hash>/`.
+- **Tests:**
+
+| test | result |
+| --- | --- |
+| Christmas SIM, first run | 21 s (start state from the cache, 4.8 s ephemeris); 52.777 h, verify PASS |
+| Christmas SIM, warm cache | 6.4 s |
+| Christmas VIEW | 52.78 h loaded |
+| 300 km / 200 km | 47.401 h, brake 1158.7 m/s; 10 lunar orbits at 199.99-200.14 km, PASS |
+| VIEW, no saved result | clear message |
+| bad start time | rejected |
+| `--check all` | 7 PASS |
+| default search | 51.754 h, unchanged |

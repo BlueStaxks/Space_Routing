@@ -60,6 +60,7 @@ MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
     for (size_t i = 0; i < fb.size(); i++) fb[i] = features(bwd.hits[i], B);
 
     MatchTolerance tol;
+    tol.pos = cfg.matchTolPos; tol.vel = cfg.matchTolVel; tol.time = cfg.matchTolTime;
     for (int attempt = 0; attempt < 4; attempt++) {
         Cells C;
         C.nPhi = std::max(1, (int)floor(2 * kPi / (tol.pos / R)));

@@ -85,10 +85,59 @@ The old J2000 ephemeris (hand-typed starting data) is kept as
 `ephemeris_j2000_legacy.bin`; a file without a `.bodies.txt` beside it is read
 with those old tables. Use any ephemeris with `--ephemeris FILE`.
 
+## Change and run (Visual Studio)
+
+Open the solution and edit the SETTINGS block at the top of `main.cpp`. Then press
+Ctrl+F5. No command line is needed.
+
+```cpp
+s.mode = RunMode::SIM;                    // SIM: download, build, search, verify, save, then show.
+                                          // VIEW: show the saved result for these settings (no search).
+s.pushStartKst = "2026-12-25 18:00:00";   // push ignition, Korea time (UTC+9)
+s.parkingAltKm = 185;                     // parking orbit altitude above Earth, km (150 to 2000)
+s.lunarAltKm = 100;                       // lunar orbit altitude above the Moon, km (20 to 500)
+s.maxPushKms = 3.2;                       // largest push delta-v, km/s
+s.maxBrakeKms = 5.25;                     // largest brake delta-v, km/s
+s.engineAccelMs2 = 10.5;                  // engine acceleration, m/s^2 (1 to 100)
+s.lunarDirection = LunarDirection::BOTH;  // BOTH, PROGRADE or RETROGRADE
+s.ephemerisDays = 7;                      // days of simulated solar system (3 to 30)
+s.viewSpeed = 5000;  s.viewSwarms = "dim";  s.viewLightDelay = false;
+s.viewCamera = "earth";  s.viewCameraDistanceMm = 900;
+```
+
+Below it, an ADVANCED block holds the search tuning: swarm grids, match sphere,
+matcher tolerances, number of seeds, and integrator step factor.
+
+**SIM** does these steps, then opens the viewer:
+
+1. Downloads the start state from JPL Horizons. This needs Python 3 and internet,
+   and happens once per start time.
+2. Builds the ephemeris, once per start time and length (about 5 s).
+3. Searches the route, solves the timed burns and verifies the route with the full
+   29-body sum (about 7 s).
+
+Changing only the altitudes, limits or engine reruns step 3 only.
+
+**VIEW** opens the saved result for exactly these settings. If there is none, it
+says so; switch to SIM.
+
+Results are saved in two places:
+
+- `out\sim\<start>KST_<days>d\` holds the start state and the ephemeris.
+- `out\sim\<start>KST_<days>d\park185_lunar100_push3.2_brake5.25_acc10.5_both_<hash>\` holds
+  the route, with `settings.txt` listing every value. Different settings never
+  overwrite each other.
+
+Bad values are listed, one line each, before anything runs.
+
+Command-line runs still work, and their options override the block:
+`--run-settings --mode sim|view --push-kst "..." --parking-alt-km KM --lunar-alt-km KM`.
+
 ## Route for any date and time (one command)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\route_at.ps1 -Kst "2026-12-25 18:00"
+powershell -ExecutionPolicy Bypass -File tools\route_at.ps1 -Kst "2026-12-25 18:00" -ParkingAltKm 300 -LunarAltKm 200
 ```
 
 The time is Korea Standard Time (UTC+9). The script fetches the real state of
@@ -103,18 +152,19 @@ internet access; about 20 s of GPU time.
 ## Viewer
 
 ```powershell
-.\x64\Release\CudaRuntime1.exe
+.\x64\Release\CudaRuntime1.exe --viewer
 ```
 
 It plays back the route saved in `out\` (`route.bin`, `route_swarm.bin`,
-`route_info.txt`) over the ephemeris:
+`route_info.txt`) over the ephemeris. With no arguments the SETTINGS block decides
+what is shown (see above).
 
 - **Route:** the thick bright red-orange line.
 - **Engine burns:** magenta. While playback is inside a burn, the title bar shows
   `BURNING push` or `BURNING brake` and the seconds left.
 - **Swarms:** dim cyan for the forward swarm, dim orange for the backward
   (time-reversed) swarm. These are search paths that were not chosen.
-- **Ship:** a 30 km marker; it is not to scale.
+- **Ship:** a 30 km marker, not to scale. When the camera follows the ship (S), the marker shrinks to 2% of the camera distance, so the burn and the orbit stay visible however close you zoom.
 
 Playback runs on the wall clock: speed N means N simulated seconds per real second.
 Positions are interpolated between the 10 s frames, so 1x moves smoothly. The
@@ -123,8 +173,8 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 | key / input | action |
 | --- | --- |
 | mouse | look around (the window captures the cursor) |
-| scroll | zoom |
-| E / M / S | camera on Earth / Moon / ship |
+| scroll | zoom, 10% of the height above the surface per notch: from 1 km above Earth or the Moon (500 m from the ship) out to 10 million Mm |
+| E / M / S | camera follows Earth / Moon / ship (the title shows which, and how far) |
 | T / Y | trails relative to Earth / Sun |
 | [ / ] | slower / faster: 1, 2, 5, 10, 20, 50 ... 500000 x real time |
 | R | jump to 1x real time, and back |
@@ -140,12 +190,14 @@ The title bar shows the time on screen in KST, UTC and TDB, and the speed as "Nx
 from the body file, in the same unit as the positions (Mm). Spheres have true depth,
 so an orbit line hides only where it really passes behind the body, and the 185 km
 parking orbit and the 100 km lunar orbit show their real clearance. Bodies and the
-ship are drawn at the same instant. L shows each body where it appeared to the
+ship are drawn at the same instant. Everything is drawn relative to the camera
+target, computed in double precision, so close up there is no jitter (32-bit
+heliocentric positions would only resolve about 16 km). L shows each body where it appeared to the
 camera instead (light travel time), which moves Earth by up to about 90 km at the
 default camera distance; the title shows "LIGHT DELAY view" while it is on.
 
 Options: `--ephemeris FILE`, `--out-dir DIR` (where routes are read and written),
-`--playback-frame N`, `--focus earth|moon`, `--cam-distance MM`, `--speed N`, and for unattended checks `--auto-exit S --screenshot FILE.png`
+`--playback-frame N`, `--focus earth|moon|ship`, `--cam-distance MM`, `--speed N`, and for unattended checks `--auto-exit S --screenshot FILE.png`
 (renders off screen, no window, mouse left alone).
 
 ## Headless commands
@@ -178,5 +230,5 @@ Example: a route departing 2026-01-21 (day 20).
 ```powershell
 .\x64\Release\CudaRuntime1.exe --generate-ephemeris --start-day 20 --days 7 --out out\eph_2026_day20.bin
 .\x64\Release\CudaRuntime1.exe --headless --search --ephemeris out\eph_2026_day20.bin --out-dir out\day20_2026
-.\x64\Release\CudaRuntime1.exe --ephemeris out\eph_2026_day20.bin --out-dir out\day20_2026
+.\x64\Release\CudaRuntime1.exe --viewer --ephemeris out\eph_2026_day20.bin --out-dir out\day20_2026
 ```

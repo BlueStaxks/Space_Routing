@@ -7,7 +7,7 @@
 // lightDelay 0 (default): every body at the same instant as the ship, route and trails.
 // lightDelay 1: each body where it appeared to the camera (light travel time, 3 iterations).
 __global__ void observationKernel(float4* vbo, double3* history, double* radius, int currentFrame, int step, double frac,
-                                  int numBodies, double dt, double3 camPos, int lightDelay) {
+                                  int numBodies, double dt, double3 camPos, int lightDelay, double3 origin) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= numBodies) return;
 
@@ -40,7 +40,8 @@ __global__ void observationKernel(float4* vbo, double3* history, double* radius,
     }
 
     // Final observed position sent to OpenGL
-    vbo[i] = make_float4((float)observedPos.x, (float)observedPos.y, (float)observedPos.z, (float)radius[i]);
+    vbo[i] = make_float4((float)(observedPos.x - origin.x), (float)(observedPos.y - origin.y), (float)(observedPos.z - origin.z),
+                         (float)radius[i]);
 }
 
 __global__ void updateTrailKernel(float4* trailVbo, double3* history, int currentFrame, int trailHead, int numBodies, int maxTrailLength, int trailFocusID) {
@@ -83,25 +84,26 @@ __global__ void updateShipTrailKernel(float4* shipTrailVbo, double3* shipHistory
     shipTrailVbo[trailHead] = make_float4(relX, relY, relZ, 4.0f);
 }
 
-__global__ void updateShipVboKernel(float4* shipVbo, double3* shipHistory, int currentFrame, int step, double frac) {
+__global__ void updateShipVboKernel(float4* shipVbo, double3* shipHistory, int currentFrame, int step, double frac, double3 origin, float markerR) {
     double3 a = shipHistory[currentFrame], b = shipHistory[currentFrame + step];
     double3 p = make_double3(a.x + frac * (b.x - a.x), a.y + frac * (b.y - a.y), a.z + frac * (b.z - a.z));
 
-    // .w is the drawn radius. The ship is a marker, not to scale: 30 km radius, small enough to sit
-    // clearly on the 185 km parking orbit and the 100 km lunar orbit when close up.
-    shipVbo[0] = make_float4((float)p.x, (float)p.y, (float)p.z, 0.03f);
+    // .w is the drawn radius. The ship is a marker, not to scale: 30 km radius (smaller when the camera
+    // follows it closely), small enough to sit clearly on the 185 km parking and 100 km lunar orbits.
+    shipVbo[0] = make_float4((float)(p.x - origin.x), (float)(p.y - origin.y), (float)(p.z - origin.z), markerR);
 }
 
 
 
-void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, int step, double frac, double dt, double3 camPosCUDA) {
+void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, int step, double frac, double dt, double3 camPosCUDA,
+                         double3 origin) {
     // 1. Update Planet Positions for the shader
     float4* d_vbo_pos;
     size_t num_bytes;
     cudaGraphicsMapResources(1, &res.cudaVboResource, 0);
     cudaGraphicsResourceGetMappedPointer((void**)&d_vbo_pos, &num_bytes, res.cudaVboResource);
 
-    observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, res.d_history, res.d_radius, renderFrame, step, frac, NUM_BODIES, dt, camPosCUDA, s.lightDelay ? 1 : 0);
+    observationKernel << <1, NUM_BODIES >> > (d_vbo_pos, res.d_history, res.d_radius, renderFrame, step, frac, NUM_BODIES, dt, camPosCUDA, s.lightDelay ? 1 : 0, origin);
 
     cudaGraphicsUnmapResources(1, &res.cudaVboResource, 0);
 
@@ -141,7 +143,7 @@ void updateVisualBuffers(GPUResources& res, NavState& s, int renderFrame, int st
         cudaGraphicsMapResources(1, &res.cudaShipVboResource, 0);
         cudaGraphicsResourceGetMappedPointer((void**)&d_ship_vbo_pos, &bytes, res.cudaShipVboResource);
 
-        updateShipVboKernel << <1, 1 >> > (d_ship_vbo_pos, res.d_shipHistory, renderFrame, step, frac);
+        updateShipVboKernel << <1, 1 >> > (d_ship_vbo_pos, res.d_shipHistory, renderFrame, step, frac, origin, s.shipMarkerMm);
 
         cudaGraphicsUnmapResources(1, &res.cudaShipVboResource, 0);
     }

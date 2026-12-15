@@ -1,3 +1,4 @@
+#include <algorithm>
 // Backward swarm: thread -> (t2, theta2, dv2, dir) -> lunar orbit state -> propagate back -> crossing record.
 #include "search.h"
 #include <device_launch_parameters.h>
@@ -85,6 +86,9 @@ void runBackwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmRes
     nHits = std::min(nHits, hitCap);
     out.hits.resize(nHits);
     cudaMemcpy(out.hits.data(), d_hits, (size_t)nHits * sizeof(CrossingRecord), cudaMemcpyDeviceToHost);
+    if (cfg.lunarDir != 0)   // only the chosen lunar orbit direction
+        out.hits.erase(std::remove_if(out.hits.begin(), out.hits.end(),
+                                      [&](const CrossingRecord& h) { return h.dir != cfg.lunarDir; }), out.hits.end());
     unsigned long long st[16], steps;
     cudaMemcpy(st, d_status, sizeof(st), cudaMemcpyDeviceToHost);
     cudaMemcpy(&steps, d_steps, sizeof(steps), cudaMemcpyDeviceToHost);

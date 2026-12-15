@@ -20,7 +20,8 @@ static const char* kBuildConfig = "Release";
 
 static void printUsage() {
     printf("Usage: CudaRuntime1.exe [options]\n"
-           "  (no arguments)          windowed viewer\n"
+           "  (no arguments)          run the SETTINGS block at the top of main.cpp (SIM or VIEW)\n"
+           "  --viewer                windowed viewer on --out-dir (default out/) and --ephemeris\n"
            "  --headless              run without a window, then one of:\n"
            "    --check kepler|roundtrip|forcesplit|mercury|finiteburn|all\n"
            "    --bench engine        GPU throughput of the RK4 propagator\n"
@@ -35,7 +36,11 @@ static void printUsage() {
            "  --check finiteburn      timed burns: 1000x engine must reproduce the instant route; gravity loss\n"
            "  --check horizons        29 bodies for 7 days vs JPL Horizons (--bodies, --horizons FILE)\n"
            "  --ephemeris FILE        ephemeris file (default ephemeris.bin)\n"
-           "  --out-dir DIR           where outputs go (default out/)\n");
+           "  --out-dir DIR           where outputs go (default out/)\n"
+           "  --run-settings          run the SETTINGS block in main.cpp (what a run with no arguments does);\n"
+           "                          with --mode sim|view, --push-kst, --parking-alt-km, --lunar-alt-km overriding it\n"
+           "  --parking-alt-km KM     parking orbit altitude above Earth (default 185, allowed 150-2000)\n"
+           "  --lunar-alt-km KM       lunar orbit altitude above the Moon (default 100, allowed 20-500)\n");
 }
 
 bool parseCli(int argc, char** argv, CliOptions& o) {
@@ -52,7 +57,13 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--start-frame") { std::string v; if (!next(v)) return false; o.startFrame = atoi(v.c_str()); }
         else if (a == "--auto-exit") { std::string v; if (!next(v)) return false; o.autoExit = atof(v.c_str()); }
         else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
-        else if (a == "--focus") { std::string v; if (!next(v)) return false; o.focus = v == "moon" ? 9 : (v == "earth" ? 3 : 0); }
+        else if (a == "--focus") { std::string v; if (!next(v)) return false; o.focus = v == "moon" ? 9 : (v == "earth" ? 3 : (v == "ship" ? 99 : 0)); }
+        else if (a == "--run-settings") o.runSettings = true;
+        else if (a == "--viewer") {}
+        else if (a == "--mode") { if (!next(o.mode)) return false; }
+        else if (a == "--push-kst") { if (!next(o.pushKst)) return false; }
+        else if (a == "--parking-alt-km") { std::string v; if (!next(v)) return false; o.parkingAltKm = atof(v.c_str()); }
+        else if (a == "--lunar-alt-km") { std::string v; if (!next(v)) return false; o.lunarAltKm = atof(v.c_str()); }
         else if (a == "--speed") { std::string v; if (!next(v)) return false; o.speed = atof(v.c_str()); }
         else if (a == "--cam-distance") { std::string v; if (!next(v)) return false; o.camDistance = atof(v.c_str()); }
         else if (a == "--playback-frame") { std::string v; if (!next(v)) return false; o.playbackFrame = atoi(v.c_str()); }
@@ -66,6 +77,11 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--out-dir") { if (!next(o.outDir)) return false; if (!o.outDir.empty() && o.outDir.back() != '/' && o.outDir.back() != '\\') o.outDir += "/"; }
         else if (a == "--help" || a == "-h") { printUsage(); return false; }
         else { printf("Unknown argument: %s\n", a.c_str()); printUsage(); return false; }
+    }
+    {
+        MissionConfig test = o.cfg;
+        std::string err = applyOrbitAltitudes(test, o.parkingAltKm, o.lunarAltKm);
+        if (!err.empty()) { printf("%s\n", err.c_str()); return false; }
     }
     if (o.generate && o.genOut.empty()) {
         printf("--generate-ephemeris needs --out FILE\n");
@@ -86,7 +102,8 @@ static void saveReport(const CliOptions& o, const std::string& name, const std::
 
 int runHeadless(const CliOptions& o, const BodySet& bodies) {
     std::filesystem::create_directories(o.outDir.empty() ? "." : o.outDir);
-    MissionConfig cfg;
+    MissionConfig cfg = o.cfg;
+    applyOrbitAltitudes(cfg, o.parkingAltKm, o.lunarAltKm);   // values checked in parseCli
     if (o.check == "horizons") {   // needs no ephemeris
         std::string r;
         int rc = checkHorizons(o.bodies, o.horizons, r);

@@ -42,12 +42,15 @@ void mouse_callback(GLFWwindow* window, double xpos, double ypos) {
     if (camPitch < -1.5f) camPitch = -1.5f;
 }
 
-void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
-    // Dynamic zoom speed: fast when far, slow when near
-    float zoomSpeed = camDistance * 0.1f;
-    camDistance -= yoffset * zoomSpeed;
+// Closest the camera may come to the target's centre: its surface + 1 km (ship: 0.2 km). Set each frame.
+float camMinDistance = 6.372f;
 
-    if (camDistance < 10.0f) camDistance = 10.0f;
+void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
+    // Zoom by height above the surface, 10% per notch, so it slows down near the ground
+    // and can go down to 1 km above it.
+    float h = camDistance - camMinDistance;
+    h *= (float)pow(0.9, yoffset);
+    camDistance = camMinDistance + std::max(h, 0.0f);
     if (camDistance > 10000000.0f) camDistance = 10000000.0f;
 }
 
@@ -62,6 +65,7 @@ struct ViewerRoute {
     int gradual = 0;                          // final route flown with timed burns
     double burn1Start = 0, burn1End = 0, burn2Start = 0, burn2End = 0;   // s since frame 0
     double instFlightHours = 0, instBrakeMs = 0;
+    double parkingAltKm = -1, lunarAltKm = -1;  // saved with the route (older saves: 185 / 100 km)
     std::vector<int> kind;                    // 0 forward, 1 backward, 2 final route, 3 engine burn
     std::vector<std::vector<double>> t;       // per path: times
     std::vector<std::vector<double3>> pos;    // per path: heliocentric positions
@@ -99,6 +103,8 @@ static bool readRouteInfo(ViewerRoute& r) {
         else if (k == "burn2End") r.burn2End = v;
         else if (k == "instFlightHours") r.instFlightHours = v;
         else if (k == "instBrakeMs") r.instBrakeMs = v;
+        else if (k == "parkingAltKm") r.parkingAltKm = v;
+        else if (k == "lunarAltKm") r.lunarAltKm = v;
     }
     fclose(f);
     return true;
@@ -350,6 +356,9 @@ int runWindowed(const CliOptions& cli) {
     };
 
     NavState navState;
+    navState.cfg = cli.cfg;
+    navState.swarmMode = cli.swarmMode;
+    navState.lightDelay = cli.lightDelay;
     GPUResources resources;
     navState.window = window;
 
@@ -379,12 +388,15 @@ int runWindowed(const CliOptions& cli) {
         navState.playbackFrame = std::min(std::max(cli.startFrame, 0), eph.numFrames - 1);
         if (loadRoute(route, eph, resources, navState)) {
             navState.playbackFrame = route.startFrame;
+            // Searching again (key 1) keeps the saved route's orbits unless the command line sets them.
+            applyOrbitAltitudes(navState.cfg, route.parkingAltKm, route.lunarAltKm);
             printf("Playing back the saved route. Press 1 to search again from the frame on screen.\n");
         } else {
             printf("\n--- NAV MODE: press 1 to search a route from the frame on screen ---\n");
         }
+        applyOrbitAltitudes(navState.cfg, cli.parkingAltKm, cli.lunarAltKm);   // checked in parseCli
         if (cli.playbackFrame >= 0) navState.playbackFrame = std::min(cli.playbackFrame, eph.numFrames - 1);
-        if (cli.focus >= 0) { navState.focusCameraID = cli.focus; navState.trailFocusID = cli.focus; }
+        if (cli.focus >= 0) { navState.focusCameraID = cli.focus; navState.trailFocusID = cli.focus == 99 ? 3 : cli.focus; }
         if (cli.camDistance > 0) camDistance = (float)cli.camDistance;
     }
     else {
@@ -446,6 +458,17 @@ int runWindowed(const CliOptions& cli) {
             renderFrame = (sharedHistoryHead.load() - 1 + HISTORY_FRAMES) % HISTORY_FRAMES;
         }
 
+        // " | camera: Earth, 1,234 km up" : which body the camera follows and how high above it.
+        auto cameraText = [&]() {
+            int id = navState.focusCameraID;
+            if (id == 99 && !route.loaded) id = 3;
+            const char* name = id == 99 ? "ship" : id == 3 ? "Earth" : id == 9 ? "Moon" : id == 0 ? "Sun" : "body";
+            double km = id == 99 ? camDistance * 1000.0 : (camDistance - camMinDistance) * 1000.0 + 1.0;
+            char b[96];
+            if (km < 10000) snprintf(b, sizeof b, " | camera: %s, %.1f km %s", name, km, id == 99 ? "away" : "up");
+            else snprintf(b, sizeof b, " | camera: %s, %.0f Mm %s", name, km / 1000, id == 99 ? "away" : "up");
+            return std::string(b);
+        };
         if (navState.isNavMode && currentFrameTime - lastTitle > 0.2) {
             lastTitle = currentFrameTime;
             std::stringstream ss;
@@ -457,6 +480,8 @@ int runWindowed(const CliOptions& cli) {
             } else if (route.loaded) {
                 ss << "ROUTE | departs " << frameDate(route.startFrame)
                    << " | flight " << std::setprecision(2) << route.flightHours << " h"
+                   << " | orbits " << std::setprecision(0) << (route.parkingAltKm >= 0 ? route.parkingAltKm : 185.0)
+                   << " km -> " << (route.lunarAltKm >= 0 ? route.lunarAltKm : 100.0) << " km"
                    << " | push " << std::setprecision(1) << route.pushMs << " m/s"
                    << " | brake " << route.brakeMs << " m/s"
                    << (route.gradual ? "" : " | INSTANT burns (route saved by an older version: press 1 to search again)")
@@ -470,11 +495,11 @@ int runWindowed(const CliOptions& cli) {
                 ss
                    << " | speed " << std::setprecision(0) << navState.playbackSpeed << "x real time"
                    << (navState.paused ? " | PAUSED" : "")
-                   << (navState.lightDelay ? " | LIGHT DELAY view (L)" : "");
+                   << (navState.lightDelay ? " | LIGHT DELAY view (L)" : "") << cameraText();
             } else {
                 ss << "NAV | " << frameDate(navState.playbackFrame)
                    << " | speed " << std::setprecision(0) << navState.playbackSpeed << "x real time"
-                   << (navState.paused ? " | PAUSED" : "") << " | press 1 to search a route from here";
+                   << (navState.paused ? " | PAUSED" : "") << cameraText() << " | press 1 to search a route from here";
             }
             glfwSetWindowTitle(window, ss.str().c_str());
         }
@@ -505,19 +530,31 @@ int runWindowed(const CliOptions& cli) {
             };
             if (actualTargetID == 99) h_targetPos = lerpAt(resources.d_shipHistory);
             else h_targetPos = lerpAt(resources.d_history + actualTargetID * HISTORY_FRAMES);
-            cachedCamTarget = glm::vec3((float)h_targetPos.x, (float)h_targetPos.y, (float)h_targetPos.z);
-
-            double3 camPosCUDA = make_double3(cachedCamTarget.x, cachedCamTarget.y, cachedCamTarget.z);
-            updateVisualBuffers(resources, navState, renderFrame, step, frac, navState.dt, camPosCUDA);
+            // Camera-relative drawing: everything is sent to the GPU relative to the camera target, in
+            // double before the float conversion (heliocentric floats round to ~18 km at 1 AU).
+            double3 origin = h_targetPos;
+            cachedCamTarget = glm::vec3(0.0f);
+            // Closest approach: 1 km above the surface; for the ship (a 30 km marker) 35 km from its centre.
+            camMinDistance = actualTargetID == 99 ? 0.0005f : (float)bodies.radius[actualTargetID] + 0.001f;
+            // Following the ship, the marker is 2% of the camera distance (at most 30 km), so the
+            // orbit and the burn stay visible however close the camera is.
+            navState.shipMarkerMm = actualTargetID == 99 ? std::min(0.03f, 0.02f * camDistance) : 0.03f;
+            if (camDistance < camMinDistance) camDistance = camMinDistance;
+            glm::vec3 camRel = calculateCameraPos(glm::vec3(0.0f), camDistance, camPitch, camYaw);
+            double3 camPosCUDA = make_double3(origin.x + camRel.x, origin.y + camRel.y, origin.z + camRel.z);
+            updateVisualBuffers(resources, navState, renderFrame, step, frac, navState.dt, camPosCUDA, origin);
 
             double3 h_anchorPos = lerpAt(resources.d_history + navState.trailFocusID * HISTORY_FRAMES);
-            cachedTrailAnchor = glm::vec3((float)h_anchorPos.x, (float)h_anchorPos.y, (float)h_anchorPos.z);
+            cachedTrailAnchor = glm::vec3((float)(h_anchorPos.x - origin.x), (float)(h_anchorPos.y - origin.y),
+                                          (float)(h_anchorPos.z - origin.z));
 
             firstFrame = false;
         }
 
         glm::vec3 cameraPos = calculateCameraPos(cachedCamTarget, camDistance, camPitch, camYaw);
-        glm::mat4 projection = glm::perspective(glm::radians(45.0f), 1024.0f / 768.0f, 0.1f, 100000000.0f);
+        // Near plane follows the camera's height above the target's surface (zoomed in to 1 km it is 100 m).
+        float nearPlane = std::min(0.1f, std::max(1e-5f, 0.5f * (navState.focusCameraID == 99 ? 0.5f * camDistance : camDistance - camMinDistance + 0.001f)));
+        glm::mat4 projection = glm::perspective(glm::radians(45.0f), 1024.0f / 768.0f, nearPlane, 100000000.0f);
         glm::mat4 view = glm::lookAt(cameraPos, cachedCamTarget, glm::vec3(0.0f, 1.0f, 0.0f));
 
         glUseProgram(trailShaderProgram);

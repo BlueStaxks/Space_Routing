@@ -4,6 +4,12 @@
 
 // Command-line options. Without --headless the windowed viewer runs as before.
 struct CliOptions {
+    MissionConfig cfg;        // from the SETTINGS block in main.cpp; --parking-alt-km etc. override it
+    bool runSettings = false; // --run-settings: run the main.cpp SETTINGS block (SIM/VIEW) with these overrides
+    std::string mode;         // --mode sim|view (with --run-settings)
+    std::string pushKst;      // --push-kst "YYYY-MM-DD HH:MM:SS" (with --run-settings)
+    int swarmMode = 0;        // viewer: 0 dim, 1 hidden, 2 full
+    bool lightDelay = false;  // viewer: light-delay view at start
     bool headless = false;
     bool search = false;      // --search
     std::string bench;        // --bench <name>
@@ -17,6 +23,8 @@ struct CliOptions {
     int focus = -1;           // --focus earth|moon: camera target at start (body id)
     double camDistance = 0;   // --cam-distance MM: camera distance at start (Mm)
     double speed = 0;         // --speed N: viewer playback speed, multiple of real time
+    double parkingAltKm = -1; // --parking-alt-km: parking orbit altitude (default 185 km)
+    double lunarAltKm = -1;   // --lunar-alt-km: lunar orbit altitude (default 100 km)
     bool generate = false;    // --generate-ephemeris: write a new ephemeris (see nbody.cuh)
     double startDay = 0;      // --start-day D
     double days = 7;          // --days N
