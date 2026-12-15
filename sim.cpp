@@ -51,15 +51,15 @@ std::vector<std::string> validateSettings(const RunSettings& s) {
     std::vector<std::string> e;
     long long u; int v[6];
     if (!parseKst(s.pushStartKst, u, v))
-        e.push_back("PUSH_START_KST \"" + s.pushStartKst + "\" is not a valid time: write it as \"2026-12-25 18:00:00\"");
+        e.push_back("pushStartKst \"" + s.pushStartKst + "\" is not a valid time: write it as \"2026-12-25 18:00:00\"");
     if (!(s.ephemerisDays >= 3 && s.ephemerisDays <= 30))
-        e.push_back("EPHEMERIS_DAYS " + fmtS("%g", s.ephemerisDays) + " is outside 3 to 30 days");
+        e.push_back("ephemerisDays " + fmtS("%g", s.ephemerisDays) + " is outside 3 to 30 days");
     if (!(s.parkingAltKm >= kParkAltMinKm && s.parkingAltKm <= kParkAltMaxKm))
-        e.push_back("PARKING_ALT_KM " + fmtS("%g", s.parkingAltKm) + " is outside the allowed 150 to 2000 km");
+        e.push_back("parkingAltKm " + fmtS("%g", s.parkingAltKm) + " is outside the allowed 150 to 2000 km");
     if (!(s.lunarAltKm >= kLunarAltMinKm && s.lunarAltKm <= kLunarAltMaxKm))
-        e.push_back("LUNAR_ALT_KM " + fmtS("%g", s.lunarAltKm) + " is outside the allowed 20 to 500 km");
+        e.push_back("lunarAltKm " + fmtS("%g", s.lunarAltKm) + " is outside the allowed 20 to 500 km");
     if (!(s.engineAccelMs2 >= 1 && s.engineAccelMs2 <= 100))
-        e.push_back("ENGINE_ACCEL_MS2 " + fmtS("%g", s.engineAccelMs2) + " is outside 1 to 100 m/s^2");
+        e.push_back("engineAccelMs2 " + fmtS("%g", s.engineAccelMs2) + " is outside 1 to 100 m/s^2");
     if (e.empty()) {
         // Two-body minimum push from the parking orbit to the Moon's distance (Hohmann), and the
         // smallest brake that captures into the lunar orbit at all ((sqrt 2 - 1) v_circ).
@@ -67,22 +67,23 @@ std::vector<std::string> validateSettings(const RunSettings& s) {
         double r1 = 6.371 + s.parkingAltKm * 1e-3;
         double needPush = (std::sqrt(muE * (2 / r1 - 2 / (r1 + rMoon))) - std::sqrt(muE / r1)) * 1e3;
         if (s.maxPushKms < needPush - 0.15)
-            e.push_back("MAX_PUSH_KMS " + fmtS("%.3g", s.maxPushKms) + " cannot reach the Moon from a " + fmtS("%g", s.parkingAltKm) +
+            e.push_back("maxPushKms " + fmtS("%.3g", s.maxPushKms) + " cannot reach the Moon from a " + fmtS("%g", s.parkingAltKm) +
                         " km parking orbit (about " + fmtS("%.2f", needPush - 0.1) + " km/s or more is needed)");
         double rL = 1.737 + s.lunarAltKm * 1e-3;
         double needBrake = (std::sqrt(2.0) - 1) * std::sqrt(kMuMoon / rL) * 1e3;
         if (s.maxBrakeKms < needBrake + 0.05)
-            e.push_back("MAX_BRAKE_KMS " + fmtS("%.3g", s.maxBrakeKms) + " is too small to capture into a " + fmtS("%g", s.lunarAltKm) +
+            e.push_back("maxBrakeKms " + fmtS("%.3g", s.maxBrakeKms) + " is too small to capture into a " + fmtS("%g", s.lunarAltKm) +
                         " km lunar orbit (at least " + fmtS("%.2f", needBrake + 0.05) + " km/s)");
-        if (s.maxPushKms > 12) e.push_back("MAX_PUSH_KMS " + fmtS("%g", s.maxPushKms) + " is above 12 km/s (Earth escape is about 3.2 km/s from a low orbit)");
-        if (s.maxBrakeKms > 12) e.push_back("MAX_BRAKE_KMS " + fmtS("%g", s.maxBrakeKms) + " is above 12 km/s");
+        if (s.maxPushKms > 12) e.push_back("maxPushKms " + fmtS("%g", s.maxPushKms) + " is above 12 km/s (Earth escape is about 3.2 km/s from a low orbit)");
+        if (s.maxBrakeKms > 12) e.push_back("maxBrakeKms " + fmtS("%g", s.maxBrakeKms) + " is above 12 km/s");
     }
     if (s.viewSwarms != "dim" && s.viewSwarms != "hidden" && s.viewSwarms != "full")
-        e.push_back("VIEW_SWARMS \"" + s.viewSwarms + "\" must be dim, hidden or full");
+        e.push_back("viewSwarms \"" + s.viewSwarms + "\" must be dim, hidden or full");
     if (s.viewCamera != "earth" && s.viewCamera != "moon" && s.viewCamera != "ship")
-        e.push_back("VIEW_CAMERA \"" + s.viewCamera + "\" must be earth, moon or ship");
-    if (!(s.viewSpeed > 0 && s.viewSpeed <= 500000)) e.push_back("VIEW_SPEED must be above 0 and at most 500000");
-    if (!(s.viewCameraDistanceMm > 0)) e.push_back("VIEW_CAMERA_DISTANCE_MM must be above 0");
+        e.push_back("viewCamera \"" + s.viewCamera + "\" must be earth, moon or ship");
+    if (!(s.viewSpeed > 0 && s.viewSpeed <= 500000)) e.push_back("viewSpeed must be above 0 and at most 500000");
+    if (!(s.viewCameraDistanceMm > 0)) e.push_back("viewCameraDistanceMm must be above 0");
+    if (!(s.viewMouseSensitivity > 0 && s.viewMouseSensitivity <= 0.05)) e.push_back("viewMouseSensitivity must be above 0 and at most 0.05");
     const MissionConfig& c = s.cfg;
     if (c.fwdThetaCount < 8 || c.fwdThetaCount > 65536) e.push_back("ADVANCED fwdThetaCount must be 8 to 65536");
     if (c.bwdThetaCount < 8 || c.bwdThetaCount > 65536) e.push_back("ADVANCED bwdThetaCount must be 8 to 65536");
@@ -236,10 +237,13 @@ int runFromSettings(const RunSettings& s, const CliOptions* extra) {
     cli.cfg = cfg;
     cli.ephemeris = P.eph;
     cli.outDir = P.route;
-    cli.speed = s.viewSpeed;
+    // View settings from the block, unless the command line (--run-settings tests) gave them.
+    if (!(cli.speed > 0)) cli.speed = s.viewSpeed;
     cli.swarmMode = s.viewSwarms == "hidden" ? 1 : s.viewSwarms == "full" ? 2 : 0;
     cli.lightDelay = s.viewLightDelay;
-    cli.focus = s.viewCamera == "moon" ? 9 : s.viewCamera == "ship" ? 99 : 3;
-    cli.camDistance = s.viewCameraDistanceMm;
+    if (cli.focus < 0) cli.focus = s.viewCamera == "moon" ? 9 : s.viewCamera == "ship" ? 99 : 3;
+    if (!(cli.camDistance > 0)) cli.camDistance = s.viewCameraDistanceMm;
+    cli.showFine = s.viewFineTune;
+    cli.mouseSensitivity = s.viewMouseSensitivity;
     return runWindowed(cli);
 }

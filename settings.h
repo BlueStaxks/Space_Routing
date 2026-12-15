@@ -26,6 +26,8 @@ struct RunSettings {
     bool viewLightDelay = false;
     std::string viewCamera = "earth";     // earth | moon | ship
     double viewCameraDistanceMm = 900;
+    bool viewFineTune = true;             // fine-tune paths (F key)
+    double viewMouseSensitivity = 0.0017; // radians of camera turn per pixel of mouse movement
 
     MissionConfig cfg;                    // ADVANCED block (search tuning)
 };

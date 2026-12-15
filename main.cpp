@@ -30,10 +30,12 @@ static RunSettings settings() {
 
     // Viewer at start (keys change them while it runs: [ ] R Space H L E M S).
     s.viewSpeed = 5000;                       // playback speed, multiple of real time (1 = real time)
-    s.viewSwarms = "dim";                     // search paths not chosen: "dim", "hidden" or "full"
+    s.viewSwarms = "dim";                     // coarse swarm paths not chosen: "dim", "hidden" or "full" (H key)
     s.viewLightDelay = false;                 // true: bodies where their light shows them (L key)
     s.viewCamera = "earth";                   // camera follows "earth", "moon" or "ship"
     s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
+    s.viewFineTune = true;                    // show the fine-tune paths (green: the refine's trial flights; F key)
+    s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians (was 0.005)
 
     // =====================================================================================
     //  ADVANCED: search tuning. The defaults found the routes so far; change with care.
@@ -80,6 +82,8 @@ int main(int argc, char** argv) {
 
     CliOptions cli;
     cli.cfg = missionConfig(s);
+    cli.showFine = s.viewFineTune;
+    cli.mouseSensitivity = s.viewMouseSensitivity;
     if (!parseCli(argc, argv, cli)) return 2;
     if (cli.runSettings) {
         if (cli.mode == "sim") s.mode = RunMode::SIM;

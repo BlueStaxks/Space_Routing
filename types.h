@@ -54,6 +54,8 @@ struct NavState {
     int routePathFirst = -1;         // first path that is the route (the ones before are swarm paths)
     float shipMarkerMm = 0.03f;      // drawn ship marker radius (Mm); shrinks when the camera follows it closely
     bool lightDelay = false;         // L: draw bodies where they appear (light travel time) instead of geometric
+    int fineFirst = -1, fineEnd = -1;  // fine-tune paths in the path VBO: [fineFirst, fineEnd)
+    bool showFine = true;            // F: fine-tune paths on / off
     int swarmMode = 0;               // H cycles: 0 dim (default), 1 hidden, 2 full brightness
     int swarmCounts[512] = {};       // points per path
 

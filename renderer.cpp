@@ -156,6 +156,7 @@ const char* trailFragmentShaderSource = R"(
         else if (id == 40) { FragColor = vec4(1.0, 0.25, 0.9, 1.0); return; } // engine burns (route)
         else if (id == 41) color = vec3(0.10, 0.20, 0.24);   // forward swarm (rejected paths), dim cyan
         else if (id == 42) color = vec3(0.24, 0.16, 0.08);   // backward swarm (rejected paths), dim orange
+        else if (id == 44) { FragColor = vec4(0.30, 0.75, 0.38, 1.0); return; }  // fine-tune paths (refine trial flights), soft green
         else if (id == 43) { FragColor = vec4(1.0, 0.35, 0.1, 1.0); return; }  // the chosen route, bright
         
         FragColor = vec4(color, 0.6); // 60% opacity for trails
@@ -279,9 +280,17 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         int drawCount = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
         // Swarm paths only here (dim, hidden or full); the route and the burns are drawn on top below.
         int last = s.routePathFirst >= 0 ? std::min(s.routePathFirst, drawCount) : drawCount;
-        if (s.swarmMode != 1)
-            for (int i = 0; i < last; i++)
+        // Coarse swarms (H: dim / hidden / full) first, then the fine-tune paths (F) over them. They write no
+        // depth, so the route drawn later is never hidden by a path lying on it.
+        glDepthMask(GL_FALSE);
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < last; i++) {
+                bool fine = i >= s.fineFirst && i < s.fineEnd;
+                if (fine != (pass == 1)) continue;
+                if (fine ? !s.showFine : s.swarmMode == 1) continue;
                 if (s.swarmCounts[i] > 1) glDrawArrays(GL_LINE_STRIP, i * SWARM_POINTS, s.swarmCounts[i]);
+            }
+        glDepthMask(GL_TRUE);
     }
 
     // --- 2. THE PLANETS ---

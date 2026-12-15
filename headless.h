@@ -10,6 +10,8 @@ struct CliOptions {
     std::string pushKst;      // --push-kst "YYYY-MM-DD HH:MM:SS" (with --run-settings)
     int swarmMode = 0;        // viewer: 0 dim, 1 hidden, 2 full
     bool lightDelay = false;  // viewer: light-delay view at start
+    bool showFine = true;     // viewer: fine-tune paths shown at start
+    double mouseSensitivity = 0; // viewer: radians per pixel (0: default)
     bool headless = false;
     bool search = false;      // --search
     std::string bench;        // --bench <name>

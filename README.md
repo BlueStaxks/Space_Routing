@@ -103,6 +103,8 @@ s.lunarDirection = LunarDirection::BOTH;  // BOTH, PROGRADE or RETROGRADE
 s.ephemerisDays = 7;                      // days of simulated solar system (3 to 30)
 s.viewSpeed = 5000;  s.viewSwarms = "dim";  s.viewLightDelay = false;
 s.viewCamera = "earth";  s.viewCameraDistanceMm = 900;
+s.viewFineTune = true;                    // green fine-tune paths (F key)
+s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians
 ```
 
 Below it, an ADVANCED block holds the search tuning: swarm grids, match sphere,
@@ -164,6 +166,14 @@ what is shown (see above).
   `BURNING push` or `BURNING brake` and the seconds left.
 - **Swarms:** dim cyan for the forward swarm, dim orange for the backward
   (time-reversed) swarm. These are search paths that were not chosen.
+- **Fine-tune paths:** soft green. These are the trial flights of the second stage, which
+  turns the matched seeds into the route:
+  - each refined seed's starting path;
+  - every accepted Newton step;
+  - the continuation steps up to the push limit;
+  - the timed-burn solve.
+
+  Each is flown from the push to its first perilune. At most 240 are drawn.
 - **Ship:** a 30 km marker, not to scale. When the camera follows the ship (S), the marker shrinks to 2% of the camera distance, so the burn and the orbit stay visible however close you zoom.
 
 Playback runs on the wall clock: speed N means N simulated seconds per real second.
@@ -179,7 +189,8 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 | [ / ] | slower / faster: 1, 2, 5, 10, 20, 50 ... 500000 x real time |
 | R | jump to 1x real time, and back |
 | Space | pause / resume |
-| H | swarm paths: dim (default) / hidden / full brightness |
+| H | coarse swarm paths: dim (default) / hidden / full brightness |
+| F | fine-tune paths (green) on / off |
 | L | light-delay view on / off (off by default; see below) |
 | 1 | search a new route from the moment on screen (title bar shows progress) |
 | Esc | quit |

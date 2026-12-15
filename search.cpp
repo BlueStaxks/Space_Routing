@@ -13,13 +13,15 @@ static std::string fmt(const char* f, ...) {
     return buf;
 }
 
-static void writeSwarmFile(const std::string& path, const std::vector<TracedPath>& fwd, const std::vector<TracedPath>& bwd) {
+// Kinds: 0 forward swarm, 1 backward swarm, 4 fine-tune paths (2 and 3 are the route and burns, viewer side).
+static void writeSwarmFile(const std::string& path, const std::vector<TracedPath>& fwd, const std::vector<TracedPath>& bwd,
+                           const std::vector<TracedPath>& fine) {
     FILE* f = fopen(path.c_str(), "wb");
     if (!f) return;
-    int n = (int)(fwd.size() + bwd.size());
+    int n = (int)(fwd.size() + bwd.size() + fine.size());
     fwrite(&n, sizeof(int), 1, f);
-    for (int kind = 0; kind < 2; kind++)
-        for (const TracedPath& p : kind == 0 ? fwd : bwd) {
+    for (int kind : { 0, 1, 4 })
+        for (const TracedPath& p : kind == 0 ? fwd : kind == 1 ? bwd : fine) {
             int c = (int)p.pos.size();
             fwrite(&kind, sizeof(int), 1, f);
             fwrite(&c, sizeof(int), 1, f);
@@ -49,6 +51,8 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                 m.seconds, m.pairsWithin, m.tolUsed.pos, m.tolUsed.vel * 1e6, m.tolUsed.time / 3600, m.loosenings, m.seeds.size());
     RouteResult r;
     r.f0 = f0; r.T0 = f0 * eph.dt;
+    std::vector<FineShot> fine;          // accepted refine steps, drawn as the fine-tune swarm
+    setFineTuneRecorder(&fine);
     if (!m.seeds.empty()) {
         progress("refining");
         auto tr0 = elapsed();
@@ -64,6 +68,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         auto tg0 = elapsed();
         std::string glog;
         std::vector<GradualRoute> gs = solveGradualRoutes(eph, cfg, r, cfg.engineAccel, glog);
+        setFineTuneRecorder(nullptr);
         text += fmt("timed burns (engine %.2f m/s^2): %.2f s\n", cfg.engineAccel * 1e6, elapsed() - tg0) + glog;
         progress("verifying");
         bool have = false;
@@ -172,7 +177,17 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         for (auto& h : bwd.hits) if (h.k0 == t2 && h.dir == r.dir) sameT2.push_back(h);
         const auto& pool = sameT2.empty() ? bwd.hits : sameT2;
         for (size_t i = 0; i < 128 && !pool.empty(); i++) bs.push_back(pool[i * pool.size() / 128]);
-        writeSwarmFile(outDir + "route_swarm.bin", traceForward(eph, cfg, f0, fs), traceBackward(eph, cfg, f0, bs));
+        // Fine-tune paths: every accepted step, at most kMaxFine (evenly thinned, each seed's last step kept).
+        const size_t kMaxFine = 240;
+        std::vector<FineShot> fineSel;
+        if (fine.size() <= kMaxFine) fineSel = fine;
+        else
+            for (size_t i = 0; i < fine.size(); i++) {
+                bool lastOfSeed = i + 1 == fine.size() || fine[i + 1].seed != fine[i].seed || fine[i].stage == 3;
+                if (lastOfSeed || (i * kMaxFine) / fine.size() != ((i + 1) * kMaxFine) / fine.size()) fineSel.push_back(fine[i]);
+            }
+        writeSwarmFile(outDir + "route_swarm.bin", traceForward(eph, cfg, f0, fs), traceBackward(eph, cfg, f0, bs),
+                       traceFineTune(eph, cfg, f0, fineSel, 1200));
         if (FILE* f = fopen((outDir + "route_info.txt").c_str(), "w")) {
             fprintf(f, "parkingAltKm %.3f\nlunarAltKm %.3f\n", parkingAltKm(cfg), lunarAltKm(cfg));
             fprintf(f, "startFrame %d\nflightHours %.6f\npushMs %.4f\nbrakeMs %.4f\nverified %d\n",
@@ -187,6 +202,8 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
             fclose(f);
         }
     }
+    setFineTuneRecorder(nullptr);
+    text += fmt("fine-tune swarm: %zu accepted refine steps recorded\n", fine.size());
     text += fmt("total search time %.2f s\n", elapsed());
     if (FILE* f = fopen((outDir + "route_summary.txt").c_str(), "w")) { fputs(text.c_str(), f); fclose(f); }
     printf("%s", text.c_str());

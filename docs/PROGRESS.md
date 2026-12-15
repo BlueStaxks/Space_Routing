@@ -477,3 +477,23 @@ The other 25 bodies are the same: the drawn radius is the body-file radius.
 | bad start time | rejected |
 | `--check all` | 7 PASS |
 | default search | 51.754 h, unchanged |
+
+## Mouse sensitivity, fine-tune swarm (Henry, 2026-12-15)
+
+- **Mouse sensitivity.** It was 0.005 rad per pixel and is now 0.0017, about a third. It is
+  set by `s.viewMouseSensitivity` in main.cpp. It applies per pixel of mouse movement, so the
+  frame rate does not change it. Scroll zoom is separate and unchanged.
+- **Fine-tune swarm.** The search now records every trial flight the refine accepts:
+  - each seed's start;
+  - every accepted Newton step of the instant solve;
+  - each continuation step up to the push limit;
+  - every step of the timed-burn solve.
+
+  Each is flown from the push to its first perilune and saved in `route_swarm.bin` (kind 4),
+  so VIEW shows them without searching again. There are at most 240. The Christmas run
+  records 231; the file is 9.3 MB.
+  - Drawn soft green, brighter than the coarse swarms and dimmer than the route. F toggles
+    them; `s.viewFineTune` sets the start.
+  - The swarm paths no longer write depth, so the route is never hidden by a path lying on it.
+  - From the overview they form one green band along the route. Near the Moon they split
+    into the two approach families (prograde and retrograde) and close in on the perilune.

@@ -18,6 +18,13 @@ static double moonRelDot(const NavTable& nav, const ShipState& s) {
     return dot(rho, rd);
 }
 
+static thread_local std::vector<FineShot>* tFineRec = nullptr;
+static thread_local int tFineSeed = 0;
+void setFineTuneRecorder(std::vector<FineShot>* rec) { tFineRec = rec; }
+static void recordFine(double th, double dv1, double beta, double acc, int dir, int stage) {
+    if (tFineRec) tFineRec->push_back({ th, dv1, beta, acc, dir, stage, tFineSeed });
+}
+
 // Fly from a start state to the first perilune after entering the Moon sphere.
 // states (optional) collects every step-end state, ending with the exact perilune state.
 template <class F>
@@ -209,7 +216,9 @@ static bool solveFixedDv(const Ephemeris& eph, const MissionConfig& cfg, int f0,
                 double rn[2]; Shot sn;
                 if (residual(eph, cfg, f0, stage, dir, th + lam * dth, dv1, beta + lam * dbe, rn, &sn, acc) &&
                     fmax(fabs(rn[0]), fabs(rn[1])) < nr) {
-                    th += lam * dth; beta += lam * dbe; r[0] = rn[0]; r[1] = rn[1]; shot = sn; improved = true; break;
+                    th += lam * dth; beta += lam * dbe; r[0] = rn[0]; r[1] = rn[1]; shot = sn; improved = true;
+                    recordFine(th, dv1, beta, acc, dir, acc > 0 ? 3 : 1);
+                    break;
                 }
             }
             if (!improved) return false;
@@ -241,9 +250,11 @@ RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, 
         if ((int)distinct.size() >= cfg.refineMaxSeeds) break;
     }
     for (const Seed& sd : distinct) {
+        tFineSeed = best.seedsTried;
         best.seedsTried++;
         int dir = sd.bwd.dir;
         double th = sd.fwd.k0, beta = 0.0, dv1 = sd.fwd.k1;
+        recordFine(th, dv1, beta, 0.0, dir, 0);
         Shot shot; int iters;
         bool ok = solveFixedDv(eph, cfg, f0, dir, dv1, th, beta, shot, iters);
         best.log += fmt("seed flight %.1f h, push %.1f m/s, dir %+d: %s after %d Newton steps",
@@ -263,6 +274,7 @@ RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, 
                 && sN.tPeri <= shot.tPeri + 1.0) {
                 thPrev = th; bePrev = beta; dvPrev = dv1;
                 th = thN; beta = beN; dv1 = dvN; shot = sN;
+                recordFine(th, dv1, beta, 0.0, dir, 2);
                 step *= 1.5;
             } else step *= 0.5;
         }
@@ -388,7 +400,9 @@ static bool solveGradualBrake(const Ephemeris& eph, const MissionConfig& cfg, in
             for (int j = 0; j < 4; j++) y[j] = x[j] + lam * dx[j];
             if (eval(y, cn) && maxAbs4(cn.res) < nr) {
                 for (int j = 0; j < 4; j++) x[j] = y[j];
-                cut = cn; improved = true; break;
+                cut = cn; improved = true;
+                recordFine(x[0], dv1, x[1], acc, dir, 3);
+                break;
             }
         }
         if (!improved) return false;
@@ -557,4 +571,24 @@ void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r,
         double3 p, v; hermite(a.r, a.v, b.r, b.v, h, (t - a.t) / h, p, v);
         (*framePos)[i] = p;
     }
+}
+
+std::vector<TracedPath> traceFineTune(const Ephemeris& eph, const MissionConfig& cfg, int f0,
+                                      const std::vector<FineShot>& shots, int maxPoints) {
+    std::vector<TracedPath> out;
+    ShipForceNear f{ eph.hostNav() };
+    Basis B = searchBasis(eph, cfg, f0);
+    for (const FineShot& k : shots) {
+        std::vector<ShipState> st;
+        ShipState s0 = k.acc > 0 ? timedPush(f, eph, cfg, B, f0, k.th, k.dv1, k.beta, k.acc, &st, nullptr)
+                                 : departure(eph, cfg, B, f0, k.th, k.dv1, k.beta);
+        flyToPerilune(f, cfg, B, s0, f0 * eph.dt + cfg.maxFlightDays * 86400.0, &st);
+        TracedPath p;
+        int n = (int)st.size();
+        int stride = std::max(1, (n + maxPoints - 2) / (maxPoints - 1));
+        for (int i = 0; i < n; i += stride) { p.pos.push_back(st[i].r); p.t.push_back(st[i].t); }
+        if (n > 0 && (n - 1) % stride != 0) { p.pos.push_back(st[n - 1].r); p.t.push_back(st[n - 1].t); }
+        out.push_back(std::move(p));
+    }
+    return out;
 }

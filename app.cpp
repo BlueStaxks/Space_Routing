@@ -21,6 +21,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
+float mouseSensitivity = 0.0017f;   // set from the SETTINGS block (viewMouseSensitivity)
 float camDistance = 40000.0f; // Zoomed WAY out to see the inner solar system
 float camYaw = 0.0f;
 float camPitch = 0.5f;
@@ -34,7 +35,7 @@ void mouse_callback(GLFWwindow* window, double xpos, double ypos) {
     float yoffset = lastY - ypos;
     lastX = xpos; lastY = ypos;
 
-    float sensitivity = 0.005f;
+    float sensitivity = mouseSensitivity;   // radians per pixel of mouse movement (not per frame)
     camYaw -= xoffset * sensitivity;
     camPitch += yoffset * sensitivity;
 
@@ -185,7 +186,7 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
         const auto& P = r.pos[i]; const auto& T = r.t[i];
         int c = (int)P.size();
         int stride = std::max(1, (c + SWARM_POINTS - 1) / SWARM_POINTS);
-        float color = r.kind[i] == 0 ? 41.0f : (r.kind[i] == 1 ? 42.0f : (r.kind[i] == 2 ? 43.0f : 40.0f));
+        float color = r.kind[i] == 0 ? 41.0f : r.kind[i] == 1 ? 42.0f : r.kind[i] == 2 ? 43.0f : r.kind[i] == 4 ? 44.0f : 40.0f;
         int k = 0;
         for (int j = 0; j < c && k < SWARM_POINTS; j += stride) {
             int fr = std::min(eph.numFrames - 1, std::max(0, (int)lround(T[j] / eph.dt)));
@@ -198,7 +199,9 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
     s.swarmPathCount = n;
     s.burnPathFirst = -1;
     s.routePathFirst = -1;
-    for (int i = 0; i < n; i++) if (r.kind[i] >= 2) { s.routePathFirst = i; break; }
+    for (int i = 0; i < n; i++) if (r.kind[i] == 2 || r.kind[i] == 3) { s.routePathFirst = i; break; }
+    s.fineFirst = s.fineEnd = -1;
+    for (int i = 0; i < n; i++) if (r.kind[i] == 4) { if (s.fineFirst < 0) s.fineFirst = i; s.fineEnd = i + 1; }
     for (int i = 0; i < n; i++) if (r.kind[i] == 3) { s.burnPathFirst = i; break; }
     glBindBuffer(GL_ARRAY_BUFFER, res.swarmVBO);
     glBufferSubData(GL_ARRAY_BUFFER, 0, buf.size() * sizeof(float4), buf.data());
@@ -255,6 +258,11 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
     bool hDown = glfwGetKey(window, GLFW_KEY_H) == GLFW_PRESS;
     if (hDown && !hWasDown) s.swarmMode = (s.swarmMode + 1) % 3;
     hWasDown = hDown;
+    // F: fine-tune paths (the refine's trial flights) on / off
+    static bool fWasDown = false;
+    bool fDown = glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS;
+    if (fDown && !fWasDown) s.showFine = !s.showFine;
+    fWasDown = fDown;
 
     // 1: route search from the frame on screen
     if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS && s.isNavMode && !job.running) {
@@ -359,6 +367,8 @@ int runWindowed(const CliOptions& cli) {
     navState.cfg = cli.cfg;
     navState.swarmMode = cli.swarmMode;
     navState.lightDelay = cli.lightDelay;
+    navState.showFine = cli.showFine;
+    if (cli.mouseSensitivity > 0) mouseSensitivity = (float)cli.mouseSensitivity;
     GPUResources resources;
     navState.window = window;
 

@@ -147,6 +147,19 @@ int checkFiniteBurn(Ephemeris& eph, const MissionConfig& cfg, int f0, std::strin
 // Seeds -> converged, continued route (best flight time).
 RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<Seed>& seeds);
 
+// Fine-tune stage, for display: every trial flight the refine accepted on its way to the route.
+struct FineShot {
+    double th, dv1, beta, acc;   // departure angle, push, tilt, engine acceleration (0: instant push)
+    int dir;                     // lunar orbit direction
+    int stage;                   // 0 seed, 1 Newton step (instant), 2 continuation toward the push limit, 3 timed-burn solve
+    int seed;                    // which refined seed
+};
+// While set (non-null), refineSeeds and solveGradualRoutes on this thread append their accepted steps.
+void setFineTuneRecorder(std::vector<FineShot>* rec);
+// Flies each shot from the push to its first perilune (at most maxPoints points per path).
+std::vector<TracedPath> traceFineTune(const Ephemeris& eph, const MissionConfig& cfg, int f0,
+                                      const std::vector<FineShot>& shots, int maxPoints);
+
 // Full-sum flight of the route (with timed burns when r.gradual); fills the verify fields and the ship positions at every frame
 // from 0 to the end of the data (parking orbit before T0, lunar orbit after the brake).
 void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r, std::vector<double3>* framePositions);
