@@ -9,6 +9,7 @@ struct CliOptions {
     std::string check;        // --check <name>
     std::string outDir = "out/";
     std::string ephemeris = "ephemeris.bin";
+    int startFrame = 0;       // --start-frame: departure frame T0
 };
 
 bool parseCli(int argc, char** argv, CliOptions& o);

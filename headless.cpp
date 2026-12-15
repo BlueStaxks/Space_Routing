@@ -4,6 +4,7 @@
 #include "ephemeris.h"
 #include "checks.h"
 #include "bench_engine.h"
+#include "search.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +23,8 @@ static void printUsage() {
            "  --headless              run without a window, then one of:\n"
            "    --check kepler|roundtrip|forcesplit|mercury|all\n"
            "    --bench engine        GPU throughput of the RK4 propagator\n"
+           "    --bench swarm         run both swarms at --start-frame, with their checks\n"
+           "  --start-frame N         departure frame T0 (default 0)\n"
            "  --ephemeris FILE        ephemeris file (default ephemeris.bin)\n"
            "  --out-dir DIR           where outputs go (default out/)\n");
 }
@@ -36,6 +39,7 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         if (a == "--headless") o.headless = true;
         else if (a == "--bench") { if (!next(o.bench)) return false; }
         else if (a == "--check") { if (!next(o.check)) return false; }
+        else if (a == "--start-frame") { std::string v; if (!next(v)) return false; o.startFrame = atoi(v.c_str()); }
         else if (a == "--ephemeris") { if (!next(o.ephemeris)) return false; }
         else if (a == "--out-dir") { if (!next(o.outDir)) return false; if (!o.outDir.empty() && o.outDir.back() != '/' && o.outDir.back() != '\\') o.outDir += "/"; }
         else if (a == "--help" || a == "-h") { printUsage(); return false; }
@@ -75,6 +79,25 @@ int runHeadless(const CliOptions& o, const double* h_mass, const double* h_radiu
     }
     else if (o.bench == "engine") {
         saveReport(o, "bench_engine", benchEngine(eph, cfg, 10000, 7.0));
+    }
+    else if (o.bench == "swarm") {
+        SwarmResult fwd, bwd;
+        runForwardSwarm(eph, cfg, o.startFrame, fwd);
+        runBackwardSwarm(eph, cfg, o.startFrame, bwd);
+        std::string text = swarmSummary("forward", fwd) + swarmSummary("backward", bwd), r;
+        rc |= checkForwardCpuGpu(eph, cfg, o.startFrame, fwd, r); text += r;
+        {   // Pruning must not lose routes: same swarm with the angle and apogee pruning off.
+            MissionConfig open = cfg; open.fwdPruneAngle = 10.0; open.fwdPruneApogeeMargin = 1e9;
+            SwarmResult all;
+            runForwardSwarm(eph, open, o.startFrame, all);
+            long long lost = all.statusCount[PS_SPHERE] - fwd.statusCount[PS_SPHERE];
+            char b[256];
+            snprintf(b, sizeof(b), "forward pruning: without it %lld paths reach the sphere (%.2f s); pruning lost %lld  %s\n",
+                     all.statusCount[PS_SPHERE], all.seconds, lost, lost == 0 ? "PASS" : "FAIL");
+            text += b; rc |= (lost != 0);
+        }
+        rc |= checkBackFlight(eph, cfg, o.startFrame, bwd, r); text += r;
+        saveReport(o, "bench_swarm", text);
     }
     else if (!o.bench.empty()) { printf("Unknown bench: %s\n", o.bench.c_str()); rc = 2; }
     else { printf("Nothing to do. Give --bench or --check.\n"); rc = 2; }

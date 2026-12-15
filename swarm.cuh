@@ -1,0 +1,133 @@
+#pragma once
+// Shared path loops for the two swarms (host and device). The kernels in swarm_forward.cu and
+// swarm_backward.cu only map a thread to its knobs and call these; CPU checks call them too.
+#include "propagator.cuh"
+
+// What a path leaves at the Moon sphere (or why it stopped). Moon-relative, physical velocity.
+struct CrossingRecord {
+    double t;            // crossing time (s since frame 0)
+    double3 rho, rhoDot; // ship - Moon, ship velocity - Moon velocity
+    double k0, k1, k2;   // knobs. forward: theta, dv1, 0. backward: t2, theta2, dv2
+    int dir;             // backward: lunar orbit direction +1 / -1. forward: 0
+    int status;          // PathStatus
+    int steps;
+};
+
+// Optional recording of a path for the viewer: positions and times at every step end.
+struct TraceSink {
+    double3* pos = nullptr;
+    double* t = nullptr;
+    int* count = nullptr;
+    int maxPts = 0;
+    int slot = -1;       // -1: not traced
+    HD void put(const ShipState& s) const {
+        if (slot < 0) return;
+        int c = count[slot];
+        if (c < maxPts) { pos[(size_t)slot * maxPts + c] = s.r; t[(size_t)slot * maxPts + c] = s.t; count[slot] = c + 1; }
+    }
+};
+
+// Plane basis and body states the start states need.
+struct Basis { double3 U, V, n; };
+
+// Departure from the circular parking orbit: position angle theta, push dv1 (tilted beta out of plane).
+HD inline ShipState departureState(const Basis& B, double3 earthP, double3 earthV, double radius, double vCirc,
+                                   double t0, double theta, double dv1, double beta) {
+    double3 radial = cos(theta) * B.U + sin(theta) * B.V;
+    double3 tang = -sin(theta) * B.U + cos(theta) * B.V;
+    ShipState s;
+    s.t = t0;
+    s.r = earthP + radius * radial;
+    s.v = earthV + vCirc * tang + dv1 * (cos(beta) * tang + sin(beta) * B.n);
+    return s;
+}
+
+// State just before the brake on the lunar orbit at t2: perilune angle theta2, direction dir,
+// speed vCircMoon + dv2 along the orbit.
+HD inline ShipState arrivalState(const Basis& B, double3 moonP, double3 moonV, double radius, double vCircMoon,
+                                 double t2, double theta2, double dv2, int dir) {
+    double3 radial = cos(theta2) * B.U + sin(theta2) * B.V;
+    double3 tang = (double)dir * (-sin(theta2) * B.U + cos(theta2) * B.V);
+    ShipState s;
+    s.t = t2;
+    s.r = moonP + radius * radial;
+    s.v = moonV + (vCircMoon + dv2) * tang;
+    return s;
+}
+
+// Forward path: from the departure state until it crosses the Moon sphere inbound,
+// crashes, escapes, falls back toward Earth, or runs out of time/data.
+template <class F>
+HD inline int flyForward(const F& f, const MissionConfig& cfg, ShipState s, double tLimit,
+                         CrossingRecord& rec, const TraceSink& trace) {
+    const NavTable& nav = f.nav;
+    double tLo = s.t, tHi = fmin(tLimit, nav.tEnd());
+    double3 rho0, rhoDot0;
+    relativeTo(nav, s, NB_MOON, rho0, rhoDot0);
+    rec.status = PS_RUNNING; rec.steps = 0;
+    trace.put(s);
+    while (true) {
+        double h = chooseStep(nav, s, 1, cfg.stepEta, cfg.stepMaxK, tLo, tHi);
+        if (h == 0.0) { rec.status = (tHi < nav.tEnd()) ? PS_TIME_LIMIT : PS_END_OF_DATA; break; }
+        rk4Step(f, s, h);
+        rec.steps++;
+        trace.put(s);
+        double3 rho1, rhoDot1;
+        relativeTo(nav, s, NB_MOON, rho1, rhoDot1);
+        double rM = norm(rho1);
+        if (norm(rho0) > cfg.moonSphereRadius && rM <= cfg.moonSphereRadius) {
+            double u = locateRadius(rho0, rhoDot0, rho1, rhoDot1, h, cfg.moonSphereRadius);
+            hermite(rho0, rhoDot0, rho1, rhoDot1, h, u, rec.rho, rec.rhoDot);
+            rec.t = s.t - h + u * h;
+            rec.status = PS_SPHERE;
+            break;
+        }
+        double3 e, ev;
+        relativeTo(nav, s, NB_EARTH, e, ev);
+        double rE = norm(e);
+        if (rE < cfg.earthRadius) { rec.status = PS_EARTH_CRASH; break; }
+        if (rM < cfg.moonRadius) { rec.status = PS_MOON_CRASH; break; }
+        if (rE > cfg.escapeRadius) { rec.status = PS_ESCAPE; break; }
+        if (rE > cfg.fallBackRadius && dot(e, ev) < 0.0) { rec.status = PS_FELL_BACK; break; }
+        rho0 = rho1; rhoDot0 = rhoDot1;
+    }
+    rec.t = (rec.status == PS_SPHERE) ? rec.t : s.t;
+    return rec.status;
+}
+
+// Backward path: from the arrival state, time reversed, until it leaves the Moon sphere.
+// lastOutside returns the frame-aligned state at the end of the exit step (outside the sphere).
+template <class F>
+HD inline int flyBackward(const F& f, const MissionConfig& cfg, ShipState s, double tFloor,
+                          CrossingRecord& rec, const TraceSink& trace, ShipState* lastOutside) {
+    const NavTable& nav = f.nav;
+    double tLo = fmax(tFloor, 0.0), tHi = s.t;
+    double3 rho0, rhoDot0;
+    relativeTo(nav, s, NB_MOON, rho0, rhoDot0);
+    rec.status = PS_RUNNING; rec.steps = 0;
+    trace.put(s);
+    while (true) {
+        double h = chooseStep(nav, s, -1, cfg.stepEta, cfg.stepMaxK, tLo, tHi);
+        if (h == 0.0) { rec.status = PS_END_OF_DATA; break; }
+        rk4Step(f, s, h);
+        rec.steps++;
+        trace.put(s);
+        double3 rho1, rhoDot1;
+        relativeTo(nav, s, NB_MOON, rho1, rhoDot1);
+        double rM = norm(rho1);
+        if (norm(rho0) <= cfg.moonSphereRadius && rM > cfg.moonSphereRadius) {
+            double u = locateRadius(rho0, rhoDot0, rho1, rhoDot1, h, cfg.moonSphereRadius);
+            hermite(rho0, rhoDot0, rho1, rhoDot1, h, u, rec.rho, rec.rhoDot);
+            rec.t = s.t - h + u * h;
+            rec.status = PS_SPHERE;
+            if (lastOutside) *lastOutside = s;
+            break;
+        }
+        if (rM < cfg.moonRadius) { rec.status = PS_MOON_CRASH; break; }
+        double rE, rMoon; earthMoonDistances(nav, s, rE, rMoon);
+        if (rE < cfg.earthRadius) { rec.status = PS_EARTH_CRASH; break; }
+        rho0 = rho1; rhoDot0 = rhoDot1;
+    }
+    if (rec.status != PS_SPHERE) rec.t = s.t;
+    return rec.status;
+}

@@ -110,6 +110,8 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <CudaCompile Include="bench_engine.cu" />
+    <CudaCompile Include="swarm_backward.cu" />
+    <CudaCompile Include="swarm_forward.cu" />
     <CudaCompile Include="nbody.cu" />
     <CudaCompile Include="viz_kernels.cu" />
   </ItemGroup>
@@ -125,6 +127,8 @@
     <ClInclude Include="force_model.cuh" />
     <ClInclude Include="bench_engine.h" />
     <ClInclude Include="checks.h" />
+    <ClInclude Include="search.h" />
+    <ClInclude Include="swarm.cuh" />
     <ClInclude Include="ephemeris.h" />
     <ClInclude Include="nav_table.cuh" />
     <ClInclude Include="vec3.cuh" />
@@ -141,6 +145,7 @@
   <ItemGroup>
     <ClCompile Include="app.cpp" />
     <ClCompile Include="checks.cpp" />
+    <ClCompile Include="checks_swarm.cpp" />
     <ClCompile Include="ephemeris.cpp" />
     <ClCompile Include="data_io.cpp" />
     <ClCompile Include="headless.cpp" />

@@ -94,3 +94,37 @@ ran 10 000 paths for at most 7 days in 29.7 s (at most 2 400 path-days/s), so
 the engine is at least 250x faster per simulated day.
 
 GPU use for step 2: two `--bench engine` runs of 0.1 s; the checks run on the CPU.
+
+## Steps 3 and 4: forward and backward swarms
+
+One commit for both (the headless driver and checks use both swarms).
+
+- `swarm.cuh`: the shared path loops `flyForward` / `flyBackward`, the start
+  states (`departureState`, `arrivalState`) and the crossing record. The kernels
+  in `swarm_forward.cu` / `swarm_backward.cu` only map a thread to its knobs;
+  the CPU checks call the same loops.
+- Forward: 4096 departure angles x push from 15 m/s below the vis-viva minimum
+  to 3.2 km/s (1 m/s spacing, +1 m/s per 40 m/s). Analytic pruning before launch
+  (2-body conic vs the Moon's direction when the conic reaches the Moon's
+  distance), compacted list, launched in batches of 32 768 (Windows GPU
+  watchdog). Paths stop at the sphere, Earth/Moon crash, escape (500 Mm), falling
+  back past apogee, or 6 days.
+- Backward: arrival every 2 h from T0 + 12 h to 22 h before the end of the data,
+  180 perilune angles, brake 0.68 to 5.25 km/s every 25 m/s, both orbit
+  directions; time reversed to the sphere. Only sphere crossings are kept
+  (atomic compaction), batches of 65 536.
+- **Tuning:** the prune window started at 0.45 rad and lost 14% of the paths that
+  reach the sphere (2422 of 17 254). At 1.0 rad it lost none; it is set to 1.2 rad.
+  `--bench swarm` re-runs the forward swarm unpruned and fails if any are lost.
+
+Results, Release, T0 = frame 0 (`--headless --bench swarm`):
+
+| | value |
+| --- | --- |
+| forward | 89 177 paths launched (160 679 pruned before launch), 0.53 s, 169 000 paths/s; 17 254 reach the sphere |
+| backward | 4 413 960 paths, 4.52 s, 978 000 paths/s; 4 394 590 reach the sphere (19 370 still inside at T0) |
+| forward CPU vs GPU | 20 crossings re-flown on the CPU agree within 1.8 cm |
+| pruning loss | 0 of 17 254 |
+| step 4 done-check | 50 backward paths flown forward again return to their lunar orbit within 0.24 m (limit 10 m) |
+
+GPU use for steps 3-4: four `--bench swarm` runs of about 7 s each.

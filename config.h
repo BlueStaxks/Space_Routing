@@ -30,6 +30,27 @@ struct MissionConfig {
     double escapeRadius = 500.0;            // from Earth (Mm)
     double fallBackRadius = 50.0;           // a forward path past apogee beyond this is falling back
 
+    // --- Forward swarm (from the parking orbit at T0) ---
+    int fwdThetaCount = 4096;               // departure angles around the parking orbit
+    double fwdDvBelowMin = 0.015e-3;        // start this far below the vis-viva minimum (Mm/s)
+    double fwdDvStep0 = 0.001e-3;           // 1 m/s spacing at the minimum ...
+    double fwdDvStepGrowth = 0.040e-3;      // ... growing by 1 m/s for every 40 m/s above it
+    double fwdPruneAngle = 1.2;            // rad: keep paths whose 2-body conic reaches the Moon's
+                                            //      distance within this angle of the Moon
+    double fwdPruneApogeeMargin = 30.0;     // Mm: 2-body apogee may fall this far short of the sphere
+    double maxFlightDays = 6.0;             // forward paths stop after this long
+
+    // --- Backward swarm (from the lunar orbit at t2, time reversed) ---
+    double bwdT2FirstHours = 12.0;          // first arrival time after T0
+    double bwdT2StepHours = 2.0;
+    double bwdThetaCount = 180;             // perilune angles around the lunar orbit
+    double bwdDvMin = 0.68e-3;              // about the Moon escape excess at the LLO (Mm/s)
+    double bwdDvStep = 0.025e-3;            // 25 m/s
+    double reserveAfterArrivalHours = 22.0; // ephemeris kept after t2 for the brake and 10 lunar orbits
+
+    // --- Display ---
+    int tracePoints = 4096;                 // stored points per traced (drawn) swarm path
+
     // --- Basis ---
     int planeLeadFrames = 25920;            // r2 for the plane normal is taken this many frames after T0
 };
