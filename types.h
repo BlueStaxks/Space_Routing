@@ -1,6 +1,7 @@
 #pragma once
 
 #include <thread>
+#include <string>
 #include <atomic>
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
@@ -11,6 +12,8 @@ struct NavState {
     // --- Application & UI State ---
     GLFWwindow* window;
     bool isNavMode = true;
+    bool headless = false;          // --headless: no window, no OpenGL
+    std::string outDir;             // prefix for search outputs ("" = project folder, as before)
 
     // --- Time & Playback Controls ---
     double dt = 10.0;
@@ -47,6 +50,9 @@ struct NavState {
     bool isSearchingPhase1 = false;
     bool phase1Complete = false;
     int survivorCount = 0;
+    int coarseSurvivorCount = 0;    // Phase 1A intersectors (for --bench)
+    double coarseSeconds = 0.0;     // Phase 1A wall time (for --bench)
+    double fineSeconds = 0.0;       // Phase 1B wall time (for --bench)
 
     // --- Phase 2 (LOI Search) State ---
     bool isSearchingPhase2 = false;

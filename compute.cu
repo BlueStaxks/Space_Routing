@@ -8,6 +8,8 @@
 #include "stb_image_write.h"
 #include <vector>
 #include <cstdint>
+#include <chrono>
+#include <string>
 
 void exportPorkchopPlot(double* d_heatmapDistances, int totalSims, const char* filename) {
     int gridDim = round(sqrt((double)totalSims));
@@ -560,7 +562,8 @@ __global__ void phase1TLI_Kernel(
 
     // --- HEATMAP RECORDER ---
     // Save the final distance for EVERY thread (1e9 if crashed/pruned)
-    heatmapDistances[globalTid] = crashed ? 1e9 : min_dM;
+    // The fine pass passes no heatmap (NULL); writing to it crashed the old code.
+    if (heatmapDistances) heatmapDistances[globalTid] = crashed ? 1e9 : min_dM;
 
     if (!crashed && min_dM < 66.0) {
         int idx = atomicAdd(survivorCount, 1);
@@ -969,8 +972,12 @@ void physicsWorker(double3* d_pos, double3* d_vel, double* d_mass, double3* d_sp
     }
 }
 
+// Headless runs have no window; a null window never asks to close.
+static bool windowWantsClose(GLFWwindow* w) { return w != nullptr && glfwWindowShouldClose(w); }
+
 void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
     state->isSearchingPhase1 = true;
+    auto tCoarse = std::chrono::steady_clock::now();
     int threadsPerBlock = 256;
     int blocks = (BATCH_SIZE + threadsPerBlock - 1) / threadsPerBlock;
 
@@ -1011,7 +1018,7 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
     double* d_heatmapDistances;
     cudaMalloc(&d_heatmapDistances, TOTAL_SIMS * sizeof(double));
 
-    while (state->currentSearchBatch.load() < TOTAL_SIMS && !glfwWindowShouldClose(state->window)) {
+    while (state->currentSearchBatch.load() < TOTAL_SIMS && !windowWantsClose(state->window)) {
         phase1TLI_Kernel << <blocks, threadsPerBlock >> > (
             res->d_history, res->d_mass, res->d_spin, res->d_radius,
             state->ephemerisFrames, dt,
@@ -1032,8 +1039,16 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
         fflush(stdout);
     }
     printf("\n");
+    state->coarseSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - tCoarse).count();
     // --- EXPORT THE PNG ---
-    exportPorkchopPlot(d_heatmapDistances, TOTAL_SIMS, "tli_porkchop_coarse.png");
+    exportPorkchopPlot(d_heatmapDistances, TOTAL_SIMS, (state->outDir + "tli_porkchop_coarse.png").c_str());
+    if (state->headless) {
+        // Raw coarse heatmap, so later refactors can be compared bit for bit.
+        std::vector<double> h(TOTAL_SIMS);
+        cudaMemcpy(h.data(), d_heatmapDistances, TOTAL_SIMS * sizeof(double), cudaMemcpyDeviceToHost);
+        FILE* f = fopen((state->outDir + "phase1_coarse_heatmap.bin").c_str(), "wb");
+        if (f) { fwrite(h.data(), sizeof(double), h.size(), f); fclose(f); }
+    }
     // Free the memory since we don't need the massive array anymore
     cudaFree(d_heatmapDistances);
 
@@ -1043,9 +1058,11 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
     int coarseCount = 0;
     cudaMemcpy(&coarseCount, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
     if (coarseCount > SURVIVOR_CAP) coarseCount = SURVIVOR_CAP;
+    state->coarseSurvivorCount = coarseCount;
 
     if (coarseCount == 0) {
         printf("ERROR: Coarse search failed to find any intersectors.\n");
+        state->isSearchingPhase1 = false;
         return;
     }
 
@@ -1063,10 +1080,11 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
     // PASS 2: HIGH-RESOLUTION REFINEMENT
     // ==========================================
     printf("\n--- EXECUTING PHASE 1B: MICRO-GRID REFINEMENT ---\n");
+    auto tFine = std::chrono::steady_clock::now();
     state->currentSearchBatch = 0;
     cudaMemcpy(res->d_survivorCount, &zero, sizeof(int), cudaMemcpyHostToDevice); // Reset counter for Phase 1B!
 
-    while (state->currentSearchBatch.load() < TOTAL_SIMS && !glfwWindowShouldClose(state->window)) {
+    while (state->currentSearchBatch.load() < TOTAL_SIMS && !windowWantsClose(state->window)) {
         phase1TLI_Kernel << <blocks, threadsPerBlock >> > (
             res->d_history, res->d_mass, res->d_spin, res->d_radius,
             state->ephemerisFrames, dt,
@@ -1088,6 +1106,8 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
     }
     printf("\n");
 
+    state->fineSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - tFine).count();
+
     // Save and Finish
     int finalCount = 0;
     cudaMemcpy(&finalCount, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
@@ -1095,7 +1115,7 @@ void searchWorkerPhase1(NavState* state, GPUResources* res, double dt) {
     // --- SAFETY CLAMP ---
     if (finalCount > SURVIVOR_CAP) finalCount = SURVIVOR_CAP;
     state->survivorCount = finalCount;
-    exportSurvivors(*res, "phase1_survivors.bin");
+    exportSurvivors(*res, state->outDir + "phase1_survivors.bin");
     cudaMemcpy(&state->survivorCount, res->d_survivorCount, sizeof(int), cudaMemcpyDeviceToHost);
     state->isSearchingPhase1 = false;
     state->phase1Complete = true;

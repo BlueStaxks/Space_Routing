@@ -3,6 +3,7 @@
 #include "compute.cuh"
 #include "renderer.h"
 #include "data_io.h"
+#include "headless.h"
 
 #include <sstream>
 #include <iomanip>
@@ -93,31 +94,13 @@ void checkAutoSave(GPUResources& res, NavState& s) {
 
 
 // --------------------------------------------------------
-// MAIN APPLICATION
+// SOLAR SYSTEM INITIAL STATE (shared by windowed and headless runs)
 // --------------------------------------------------------
-int main() {
-    glfwInit();
-    GLFWwindow* window = glfwCreateWindow(4 * 600, 3 * 600, "Full Solar System Orbit", NULL, NULL);
-    glfwMakeContextCurrent(window);
-    glfwSetCursorPosCallback(window, mouse_callback);
-    glfwSetScrollCallback(window, scroll_callback);
-    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-
-    glewExperimental = GL_TRUE;
-    glewInit();
-
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glEnable(GL_PROGRAM_POINT_SIZE);
-
-    // --- 1. PLANET SHADERS ---
-    GLuint shaderProgram, trailShaderProgram;
-    initShaders(shaderProgram, trailShaderProgram);
-
+static void initSolarSystem(double* h_mass, double* h_radius, double3* h_spin, double3* h_pos, double3* h_vel) {
     // --- TRUE SCALE INITIALIZATION (NASA JPL DE440 - J2000.0 EPOCH) ---
         // Mass in 10^24 kg (NASA Planetary Fact Sheet)
     // Mass in 10^24 kg
-    double h_mass[NUM_BODIES] = {
+    const double massInit[NUM_BODIES] = {
         1988500.0, 0.330103, 4.86731, 5.972167, 0.641691, 1898.125, 568.317, 86.8103, 102.410, // Sun + Planets
         0.07346,                                 // 9: Moon (Earth)
         1.0659e-8, 1.4762e-9,                    // 10-11: Phobos, Deimos (Mars)
@@ -128,7 +111,7 @@ int main() {
     };
 
     // Radius in Mm
-    double h_radius[NUM_BODIES] = {
+    const double radiusInit[NUM_BODIES] = {
         695.700, 2.4397, 6.0518, 6.3710, 3.3895, 69.911, 58.232, 25.362, 24.622, // Sun + Planets
         1.7374,                                  // Moon
         0.0111, 0.0062,                          // Phobos, Deimos
@@ -151,7 +134,7 @@ int main() {
     };
 
     // --- CALCULATE ANGULAR MOMENTUM (SPIN VECTORS) ---
-    double3 h_spin[NUM_BODIES];
+    for (int i = 0; i < NUM_BODIES; i++) { h_mass[i] = massInit[i]; h_radius[i] = radiusInit[i]; }
     for (int i = 0; i < NUM_BODIES; i++) {
         double T_sec = h_rot_period_days[i] * 86400.0;
         // S = (2/5) * M * R^2 * (2*pi / T)
@@ -161,8 +144,6 @@ int main() {
         h_spin[i] = make_double3(0.0, S_val, 0.0);
     }
 
-    double3 h_pos[NUM_BODIES];
-    double3 h_vel[NUM_BODIES];
 
     // Heliocentric J2000 State Vectors (Mapped: X, Z, Y -> OpenGL X, Y, Z)
     // 0: Sun
@@ -266,6 +247,80 @@ int main() {
     h_vel[0].y = -netMomentum.y / h_mass[0];
     h_vel[0].z = -netMomentum.z / h_mass[0];
 
+}
+
+// Ship start state and the Earth-Moon plane basis from the loaded ephemeris.
+static void computeNavStart(GPUResources& res, NavState& s) {
+    double3 earthStartPos, earthStartVel, earthNextPos;
+    cudaMemcpy(&earthStartPos, &res.d_history[3 * HISTORY_FRAMES + 0], sizeof(double3), cudaMemcpyDeviceToHost);
+    cudaMemcpy(&earthNextPos, &res.d_history[3 * HISTORY_FRAMES + 1], sizeof(double3), cudaMemcpyDeviceToHost);
+
+    earthStartVel.x = (earthNextPos.x - earthStartPos.x) / s.dt;
+    earthStartVel.y = (earthNextPos.y - earthStartPos.y) / s.dt;
+    earthStartVel.z = (earthNextPos.z - earthStartPos.z) / s.dt;
+
+    s.initialPos = make_double3(earthStartPos.x, earthStartPos.y, earthStartPos.z);
+    s.initialVel = make_double3(earthStartVel.x, earthStartVel.y, earthStartVel.z);
+
+    // --- ADD THIS BLOCK HERE: Calculate Orbital Basis BEFORE generating the swarm ---
+    int leadFrame = 25920;
+    if (leadFrame >= s.ephemerisFrames) leadFrame = s.ephemerisFrames - 1;
+    double3 moonStart, earthFuture, moonFuture;
+    cudaMemcpy(&moonStart, &res.d_history[9 * HISTORY_FRAMES + 0], sizeof(double3), cudaMemcpyDeviceToHost);
+    cudaMemcpy(&earthFuture, &res.d_history[3 * HISTORY_FRAMES + leadFrame], sizeof(double3), cudaMemcpyDeviceToHost);
+    cudaMemcpy(&moonFuture, &res.d_history[9 * HISTORY_FRAMES + leadFrame], sizeof(double3), cudaMemcpyDeviceToHost);
+
+    double3 r1 = make_double3(moonStart.x - earthStartPos.x, moonStart.y - earthStartPos.y, moonStart.z - earthStartPos.z);
+    double3 r2 = make_double3(moonFuture.x - earthFuture.x, moonFuture.y - earthFuture.y, moonFuture.z - earthFuture.z);
+
+    double3 n = make_double3(r1.y * r2.z - r1.z * r2.y, r1.z * r2.x - r1.x * r2.z, r1.x * r2.y - r1.y * r2.x);
+    double n_mag = sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+    n.x /= n_mag; n.y /= n_mag; n.z /= n_mag;
+
+    double r1_mag = sqrt(r1.x * r1.x + r1.y * r1.y + r1.z * r1.z);
+    s.planeU = make_double3(r1.x / r1_mag, r1.y / r1_mag, r1.z / r1_mag);
+    s.planeV = make_double3(
+        n.y * s.planeU.z - n.z * s.planeU.y,
+        n.z * s.planeU.x - n.x * s.planeU.z,
+        n.x * s.planeU.y - n.y * s.planeU.x
+    );
+}
+
+// --------------------------------------------------------
+// MAIN APPLICATION
+// --------------------------------------------------------
+int main(int argc, char** argv) {
+    CliOptions cli;
+    if (!parseCli(argc, argv, cli)) return 2;
+    if (cli.headless) {
+        double h_mass[NUM_BODIES], h_radius[NUM_BODIES];
+        double3 h_spin[NUM_BODIES], h_pos[NUM_BODIES], h_vel[NUM_BODIES];
+        initSolarSystem(h_mass, h_radius, h_spin, h_pos, h_vel);
+        return runHeadless(cli, h_mass, h_radius, h_spin, computeNavStart);
+    }
+
+    glfwInit();
+    GLFWwindow* window = glfwCreateWindow(4 * 600, 3 * 600, "Full Solar System Orbit", NULL, NULL);
+    glfwMakeContextCurrent(window);
+    glfwSetCursorPosCallback(window, mouse_callback);
+    glfwSetScrollCallback(window, scroll_callback);
+    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+
+    glewExperimental = GL_TRUE;
+    glewInit();
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_PROGRAM_POINT_SIZE);
+
+    // --- 1. PLANET SHADERS ---
+    GLuint shaderProgram, trailShaderProgram;
+    initShaders(shaderProgram, trailShaderProgram);
+
+    double h_mass[NUM_BODIES], h_radius[NUM_BODIES];
+    double3 h_spin[NUM_BODIES], h_pos[NUM_BODIES], h_vel[NUM_BODIES];
+    initSolarSystem(h_mass, h_radius, h_spin, h_pos, h_vel);
+
     // 1. Instantiate state and resource containers
     NavState navState;
     GPUResources resources;
@@ -296,40 +351,8 @@ int main() {
         printf("--- NAV COMPUTER: INITIALIZING ---\n");
         loadAndUnpackEphemeris("ephemeris.bin", resources, navState);
 
-        double3 earthStartPos, earthStartVel, earthNextPos;
-        cudaMemcpy(&earthStartPos, &resources.d_history[3 * HISTORY_FRAMES + 0], sizeof(double3), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&earthNextPos, &resources.d_history[3 * HISTORY_FRAMES + 1], sizeof(double3), cudaMemcpyDeviceToHost);
-
-        earthStartVel.x = (earthNextPos.x - earthStartPos.x) / navState.dt;
-        earthStartVel.y = (earthNextPos.y - earthStartPos.y) / navState.dt;
-        earthStartVel.z = (earthNextPos.z - earthStartPos.z) / navState.dt;
-
-        navState.initialPos = make_double3(earthStartPos.x, earthStartPos.y, earthStartPos.z);
-        navState.initialVel = make_double3(earthStartVel.x, earthStartVel.y, earthStartVel.z);
+        computeNavStart(resources, navState);
         camDistance = 1000.0f;
-
-        // --- ADD THIS BLOCK HERE: Calculate Orbital Basis BEFORE generating the swarm ---
-        int leadFrame = 25920;
-        if (leadFrame >= navState.ephemerisFrames) leadFrame = navState.ephemerisFrames - 1;
-        double3 moonStart, earthFuture, moonFuture;
-        cudaMemcpy(&moonStart, &resources.d_history[9 * HISTORY_FRAMES + 0], sizeof(double3), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&earthFuture, &resources.d_history[3 * HISTORY_FRAMES + leadFrame], sizeof(double3), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&moonFuture, &resources.d_history[9 * HISTORY_FRAMES + leadFrame], sizeof(double3), cudaMemcpyDeviceToHost);
-
-        double3 r1 = make_double3(moonStart.x - earthStartPos.x, moonStart.y - earthStartPos.y, moonStart.z - earthStartPos.z);
-        double3 r2 = make_double3(moonFuture.x - earthFuture.x, moonFuture.y - earthFuture.y, moonFuture.z - earthFuture.z);
-
-        double3 n = make_double3(r1.y * r2.z - r1.z * r2.y, r1.z * r2.x - r1.x * r2.z, r1.x * r2.y - r1.y * r2.x);
-        double n_mag = sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-        n.x /= n_mag; n.y /= n_mag; n.z /= n_mag;
-
-        double r1_mag = sqrt(r1.x * r1.x + r1.y * r1.y + r1.z * r1.z);
-        navState.planeU = make_double3(r1.x / r1_mag, r1.y / r1_mag, r1.z / r1_mag);
-        navState.planeV = make_double3(
-            n.y * navState.planeU.z - n.z * navState.planeU.y,
-            n.z * navState.planeU.x - n.x * navState.planeU.z,
-            n.x * navState.planeU.y - n.y * navState.planeU.x
-        );
 
         if (fileExists("ship_trajectory.bin")) {
             printf("\n--- FOUND EXISTING PHASE 2 DATA. AUTO-LOADING PLAYBACK ---\n");
