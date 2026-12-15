@@ -187,6 +187,7 @@ what is shown (see above).
   - the timed-burn solve.
 
   Each is flown from the push to its first perilune. At most 240 are drawn.
+- **Lighting:** planets and moons are lit from the Sun as drawn, with a faint night side; the Sun is unlit at full brightness.
 - **Ship:** a 30 km marker, not to scale. When the camera follows the ship (S), the marker shrinks to 2% of the camera distance, so the burn and the orbit stay visible however close you zoom.
 
 Playback runs on the wall clock: speed N means N simulated seconds per real second.

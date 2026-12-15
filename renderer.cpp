@@ -68,6 +68,7 @@ const char* fragmentShaderSource = R"(
     in float fragPlanetID;
     out vec4 FragColor;
     uniform mat4 projection;
+    uniform vec3 sunView;   // the Sun as drawn, in view space
 
     void main() {
         // Ray from the eye through this pixel against the sphere (centre fragCenter, radius fragR).
@@ -82,7 +83,7 @@ const char* fragmentShaderSource = R"(
         vec4 clip = projection * vec4(P, 1.0);
         gl_FragDepth = (clip.z / clip.w) * 0.5 + 0.5;   // true depth of the surface point
         vec3 normal = normalize(P - fragCenter);
-        vec3 lightDir = normalize(vec3(1.0, 1.0, 1.0));
+        vec3 lightDir = normalize(sunView - P);   // lit from the Sun's direction
 
         int id = int(fragPlanetID + 0.5);
         vec3 baseColor;
@@ -100,7 +101,7 @@ const char* fragmentShaderSource = R"(
         else if (id >= 9) baseColor = vec3(0.7, 0.7, 0.7); // Moon (Silver/Gray)
         
         float diffuse = max(dot(normal, lightDir), 0.0);
-        float ambient = 0.15;
+        float ambient = 0.06;   // night side dark but visible
         
         // Make the Sun glow instead of receiving shadows
         if (id == 0) { diffuse = 1.0; ambient = 1.0; }
@@ -382,6 +383,10 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
     glUseProgram(planetShader);
     glUniformMatrix4fv(glGetUniformLocation(planetShader, "projection"), 1, GL_FALSE, glm::value_ptr(proj));
     glUniformMatrix4fv(glGetUniformLocation(planetShader, "view"), 1, GL_FALSE, glm::value_ptr(view));
+    {
+        glm::vec4 sv = view * glm::vec4(s.sunRel[0], s.sunRel[1], s.sunRel[2], 1.0f);
+        glUniform3f(glGetUniformLocation(planetShader, "sunView"), sv.x, sv.y, sv.z);
+    }
 
     glUniform1f(glGetUniformLocation(planetShader, "overrideID"), -1.0f); // Default behavior
     glBindVertexArray(res.VAO);

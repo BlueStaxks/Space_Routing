@@ -74,6 +74,7 @@ struct NavState {
     // in persistent drawing, faint ghosts where the cruise line ends.
     std::vector<float> rings;
     bool showMarkers = true;
+    float sunRel[3] = { 0, 0, 0 };    // the Sun as drawn, relative to the camera target (body lighting)
     int pathPieces[512][2] = {};                // per path: [first, end) into the piece lists
     float shipMarkerMm = 0.03f;      // drawn ship marker radius (Mm); shrinks when the camera follows it closely
     bool lightDelay = false;         // L: draw bodies where they appear (light travel time) instead of geometric

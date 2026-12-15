@@ -597,6 +597,7 @@ int runWindowed(const CliOptions& cli) {
         // Speed 0 (automatic): the whole flight in about a minute (5000x with no route).
         if (!(cli.speed > 0)) navState.playbackSpeed = route.loaded && route.flightHours > 0 ? route.flightHours * 3600.0 / 60.0 : 5000.0;
         if (cli.camDistance > 0) camDistance = (float)cli.camDistance;
+        if (cli.camYawDeg > -999) camYaw = (float)(cli.camYawDeg * 3.14159265358979 / 180.0);
     }
     else {
         printf("--- STARTING LIVE PHYSICS MODE ---\n");
@@ -838,6 +839,10 @@ int runWindowed(const CliOptions& cli) {
                     };
                     if (routeExitT > 0 && nowSec > routeExitT) ghost(3, routeExitT, 47.0f);
                     if (routeEntryT > 0 && nowSec < routeEntryT) ghost(tgt, routeEntryT, 48.0f);
+                }
+                {   // body lighting: the Sun as drawn (same instant as everything else)
+                    double3 b = lerpAt(resources.d_history);
+                    navState.sunRel[0] = (float)(b.x - origin.x); navState.sunRel[1] = (float)(b.y - origin.y); navState.sunRel[2] = (float)(b.z - origin.z);
                 }
                 // Body markers: the Sun, the planets and the Moon, when drawn smaller than 3 pixels across.
                 if (navState.showMarkers)
