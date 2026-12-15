@@ -218,3 +218,55 @@ int checkMercury(const MissionConfig& cfg, std::string& report) {
                  orbits, 20000, newton, expect, fixed, arcsecPerCentury, pass ? "PASS" : "FAIL", old);
     return pass ? 0 : 1;
 }
+
+// =====================================================================
+// --check horizons: 7 days of the live N-body physics vs JPL Horizons
+// =====================================================================
+#include "nbody.cuh"
+#include "solar_system_data.h"
+#include <fstream>
+#include <sstream>
+
+int checkHorizons(const std::string& bodyFile, const std::string& horizonsFile, std::string& report) {
+    char buf[512];
+    report = "check horizons: " + bodyFile + " run 7 days (10 s steps) vs " + horizonsFile + "\n";
+    BodySet b;
+    if (!loadBodyFile(bodyFile, b)) { report += "  cannot read the body file  FAIL\n"; return 1; }
+    std::ifstream in(horizonsFile);
+    if (!in) { report += "  cannot read the Horizons file  FAIL\n"; return 1; }
+    double3 ref[NUM_BODIES], refV[NUM_BODIES]; std::string names[NUM_BODIES]; int got = 0;
+    for (std::string line; std::getline(in, line); ) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream ss(line); int i; std::string nm; double p[3], v[3];
+        if (!(ss >> i >> nm >> p[0] >> p[1] >> p[2] >> v[0] >> v[1] >> v[2]) || i < 0 || i >= NUM_BODIES) continue;
+        ref[i] = make_double3(p[0], p[1], p[2]); refV[i] = make_double3(v[0], v[1], v[2]); names[i] = nm; got++;
+    }
+    if (got != NUM_BODIES) { report += "  Horizons file incomplete  FAIL\n"; return 1; }
+    double3 pos[NUM_BODIES], vel[NUM_BODIES];
+    for (int i = 0; i < NUM_BODIES; i++) { pos[i] = b.pos[i]; vel[i] = b.vel[i]; }
+    const double T = 7 * 86400.0;
+    if (!runNBody(b, pos, vel, 60480, 10.0)) { report += "  GPU run failed  FAIL\n"; return 1; }
+    // Back to the barycentric frame Horizons uses (the loader removed the 29-body mean velocity).
+    for (int i = 0; i < NUM_BODIES; i++) { pos[i] = pos[i] + T * b.removedVel; vel[i] = vel[i] + b.removedVel; }
+    const int parent[NUM_BODIES] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 8 };
+    report += "  body       error vs Horizons   relative to parent (moons)\n";
+    for (int i = 0; i < NUM_BODIES; i++) {
+        double e = norm(pos[i] - ref[i]) * 1000.0;   // km
+        if (parent[i] >= 0) {
+            int p = parent[i];
+            double3 rel = pos[i] - pos[p], relRef = ref[i] - ref[p];
+            double er = norm(rel - relRef) * 1000.0;
+            double along = norm(relRef) * 1000.0;
+            snprintf(buf, sizeof(buf), "  %-9s  %12.3f km     %12.3f km of %.0f km orbit radius (%.2e)\n",
+                     names[i].c_str(), e, er, along, er / along);
+        } else snprintf(buf, sizeof(buf), "  %-9s  %12.3f km\n", names[i].c_str(), e);
+        report += buf;
+    }
+    double3 rel = pos[9] - pos[3], relRef = ref[9] - ref[3];
+    double moonErr = norm(rel - relRef) * 1000.0;
+    double3 relV = vel[9] - vel[3], relVRef = refV[9] - refV[3];
+    snprintf(buf, sizeof(buf), "  Moon relative to Earth after 7 days: %.3f km, %.3f mm/s (flag above 10 km)  %s\n",
+             moonErr, norm(relV - relVRef) * 1e9, moonErr <= 10.0 ? "PASS" : "FLAG");
+    report += buf;
+    return moonErr <= 10.0 ? 0 : 1;
+}

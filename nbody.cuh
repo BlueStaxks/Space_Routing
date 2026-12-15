@@ -3,10 +3,12 @@
 
 void physicsWorker(double3* d_pos, double3* d_vel, double* d_mass, double3* d_spin, double3* d_history, int numBodies, double dt, int stepsPerFrame);
 
-// Fast-forwards the live N-body physics from the initial state (h_pos/h_vel, J2000)
-// by startDay days, then records `days` days, one frame per 10 s step, and writes
-// them in ephemeris.bin's format (int numBodies, int frames, body-major double3).
-// Frame 0 is the state one step after day startDay, as in ephemeris.bin.
-// Returns false (and writes nothing) on a CUDA or file error.
-bool generateEphemeris(const double* h_mass, const double3* h_spin, const double3* h_pos, const double3* h_vel,
-    double startDay, double days, double dt, const char* outPath);
+#include "solar_system_data.h"
+
+// Advances the 29-body state (pos/vel in and out) by `steps` steps of dt with physicsKernel.
+bool runNBody(const BodySet& b, double3* pos, double3* vel, long long steps, double dt);
+
+// Runs the live N-body physics from the body set's epoch for startDay days, then records `days`
+// days (one frame per 10 s step; frame 0 = the state at epoch + startDay) in ephemeris.bin's
+// format, and writes <outPath>.bodies.txt (masses, spins, the epoch of frame 0) beside it.
+bool generateEphemeris(const BodySet& b, double startDay, double days, double dt, const char* outPath);

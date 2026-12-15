@@ -145,49 +145,75 @@ void physicsWorker(double3* d_pos, double3* d_vel, double* d_mass, double3* d_sp
 #include <chrono>
 #include <algorithm>
 
-bool generateEphemeris(const double* h_mass, const double3* h_spin, const double3* h_pos, const double3* h_vel,
-    double startDay, double days, double dt, const char* outPath) {
+struct NBodyGpu {
+    double3 *pos = nullptr, *vel = nullptr, *spin = nullptr, *hist = nullptr; double* mass = nullptr;
+    NBodyGpu(const BodySet& b, const double3* p, const double3* v) {
+        const int n = NUM_BODIES;
+        cudaMalloc(&pos, n * sizeof(double3)); cudaMalloc(&vel, n * sizeof(double3));
+        cudaMalloc(&spin, n * sizeof(double3)); cudaMalloc(&mass, n * sizeof(double));
+        cudaMalloc(&hist, (size_t)n * HISTORY_FRAMES * sizeof(double3));
+        cudaMemcpy(pos, p, n * sizeof(double3), cudaMemcpyHostToDevice);
+        cudaMemcpy(vel, v, n * sizeof(double3), cudaMemcpyHostToDevice);
+        cudaMemcpy(spin, b.spin, n * sizeof(double3), cudaMemcpyHostToDevice);
+        cudaMemcpy(mass, b.mass, n * sizeof(double), cudaMemcpyHostToDevice);
+    }
+    ~NBodyGpu() { cudaFree(pos); cudaFree(vel); cudaFree(spin); cudaFree(mass); cudaFree(hist); }
+    // k <= HISTORY_FRAMES steps; history slots 0..k-1 hold the states after each step.
+    bool steps(int k, double dt) {
+        physicsKernel<<<1, NUM_BODIES>>>(pos, vel, mass, spin, hist, 0, NUM_BODIES, dt, k);
+        return cudaDeviceSynchronize() == cudaSuccess;
+    }
+    bool advance(long long n, double dt) {
+        for (long long done = 0; done < n; ) {
+            int k = (int)std::min<long long>(8640, n - done);   // one day per launch: under the watchdog
+            if (!steps(k, dt)) return false;
+            done += k;
+        }
+        return true;
+    }
+    void get(double3* p, double3* v) {
+        cudaMemcpy(p, pos, NUM_BODIES * sizeof(double3), cudaMemcpyDeviceToHost);
+        cudaMemcpy(v, vel, NUM_BODIES * sizeof(double3), cudaMemcpyDeviceToHost);
+    }
+};
+
+bool runNBody(const BodySet& b, double3* pos, double3* vel, long long steps, double dt) {
+    NBodyGpu g(b, pos, vel);
+    bool ok = g.advance(steps, dt);
+    if (ok) g.get(pos, vel);
+    else printf("CUDA error: %s\n", cudaGetErrorString(cudaGetLastError()));
+    return ok;
+}
+
+bool generateEphemeris(const BodySet& b, double startDay, double days, double dt, const char* outPath) {
     const int n = NUM_BODIES;
     const long long skipSteps = llround(startDay * 86400.0 / dt);
     const long long frames = llround(days * 86400.0 / dt);
-    if (skipSteps < 0 || frames <= 0 || frames > 0x7fffffff / 2) { printf("Bad --start-day/--days\n"); return false; }
-    const int chunk = 8640;  // one day per launch: well under the display watchdog
+    if (skipSteps < 0 || frames < 2 || frames > 0x7fffffff / 2) { printf("Bad --start-day/--days\n"); return false; }
+    const int chunk = 8640;
 
-    double3 *d_pos, *d_vel, *d_spin, *d_hist; double* d_mass;
-    cudaMalloc(&d_pos, n * sizeof(double3)); cudaMalloc(&d_vel, n * sizeof(double3));
-    cudaMalloc(&d_spin, n * sizeof(double3)); cudaMalloc(&d_mass, n * sizeof(double));
-    cudaMalloc(&d_hist, (size_t)n * HISTORY_FRAMES * sizeof(double3));
-    cudaMemcpy(d_pos, h_pos, n * sizeof(double3), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_vel, h_vel, n * sizeof(double3), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_spin, h_spin, n * sizeof(double3), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_mass, h_mass, n * sizeof(double), cudaMemcpyHostToDevice);
-
+    NBodyGpu g(b, b.pos, b.vel);
     auto t0 = std::chrono::steady_clock::now();
-    for (long long done = 0; done < skipSteps; ) {
-        int k = (int)std::min<long long>(chunk, skipSteps - done);
-        physicsKernel<<<1, n>>>(d_pos, d_vel, d_mass, d_spin, d_hist, 0, n, dt, k);
-        done += k;
-        if (cudaDeviceSynchronize() != cudaSuccess) break;
-    }
+    bool ok = g.advance(skipSteps, dt);
     auto t1 = std::chrono::steady_clock::now();
 
+    BodySet start = b;
+    g.get(start.pos, start.vel);
+    start.epochJD = b.epochJD + (b.frame0OffsetSec + skipSteps * dt) / 86400.0;
+    start.frame0OffsetSec = 0;
+
     std::vector<double3> out((size_t)n * frames);
-    std::vector<double3> buf((size_t)n * HISTORY_FRAMES);
-    bool ok = cudaGetLastError() == cudaSuccess;
-    for (long long done = 0; ok && done < frames; ) {
+    for (int i = 0; i < n; i++) out[(size_t)i * frames] = start.pos[i];   // frame 0 = start state
+    for (long long done = 1; ok && done < frames; ) {
         int k = (int)std::min<long long>(chunk, frames - done);
-        physicsKernel<<<1, n>>>(d_pos, d_vel, d_mass, d_spin, d_hist, 0, n, dt, k);
-        ok = cudaDeviceSynchronize() == cudaSuccess;
+        ok = g.steps(k, dt);
         if (!ok) break;
-        // Only the first k slots of each body's ring are new; copy those.
-        for (int b = 0; b < n; b++)
-            cudaMemcpy(&out[(size_t)b * frames + done], d_hist + (size_t)b * HISTORY_FRAMES, k * sizeof(double3), cudaMemcpyDeviceToHost);
+        for (int i = 0; i < n; i++)
+            cudaMemcpy(&out[(size_t)i * frames + done], g.hist + (size_t)i * HISTORY_FRAMES, k * sizeof(double3), cudaMemcpyDeviceToHost);
         done += k;
     }
     auto t2 = std::chrono::steady_clock::now();
-    if (!ok) printf("CUDA error: %s\n", cudaGetErrorString(cudaGetLastError()));
-    cudaFree(d_pos); cudaFree(d_vel); cudaFree(d_spin); cudaFree(d_mass); cudaFree(d_hist);
-    if (!ok) return false;
+    if (!ok) { printf("CUDA error: %s\n", cudaGetErrorString(cudaGetLastError())); return false; }
 
     FILE* f = fopen(outPath, "wb");
     if (!f) { printf("Cannot write %s\n", outPath); return false; }
@@ -196,8 +222,12 @@ bool generateEphemeris(const double* h_mass, const double3* h_spin, const double
         && fwrite(out.data(), sizeof(double3), out.size(), f) == out.size();
     fclose(f);
     if (!w) { printf("Write to %s failed\n", outPath); return false; }
-    printf("Ephemeris: fast-forward %.3f days (%lld steps) in %.1f s, recorded %.3f days (%d frames) in %.1f s -> %s\n",
-        startDay, skipSteps, std::chrono::duration<double>(t1 - t0).count(), days, nf,
-        std::chrono::duration<double>(t2 - t1).count(), outPath);
+    char note[256];
+    snprintf(note, sizeof(note), "ephemeris %s: frame 0 is this epoch, 10 s per frame, %d frames", outPath, nf);
+    if (!writeBodyFile(bodySidecar(outPath), start, note)) return false;
+    printf("Ephemeris: from %s, fast-forward %.3f days (%lld steps) in %.1f s, recorded %.3f days (%d frames) in %.1f s -> %s\n"
+           "  frame 0 = %s; masses, spins and epoch in %s\n",
+        b.source.c_str(), startDay, skipSteps, std::chrono::duration<double>(t1 - t0).count(), days, nf,
+        std::chrono::duration<double>(t2 - t1).count(), outPath, calendarTDB(start.epochJD).c_str(), bodySidecar(outPath).c_str());
     return true;
 }

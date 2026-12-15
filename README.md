@@ -29,21 +29,43 @@ The executable is `x64\Release\CudaRuntime1.exe`. Run it with this folder
 With CUDA 13.2 the build defines `_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`,
 because the newest MSVC STL asks for CUDA 13.4. Updating CUDA removes the need.
 
+## Body data (NASA/JPL, epoch 2026-01-01 00:00 TDB)
+
+`data/bodies_2026-01-01.txt` holds the starting state, mass, radius and spin of
+all 29 bodies, each value labelled with its source and retrieval date:
+
+| quantity | source |
+| --- | --- |
+| position, velocity | JPL Horizons (DE441 + JPL satellite ephemerides), solar-system barycentre, ecliptic J2000 |
+| mass | GM from NAIF `gm_de440.tpc`, stored as GM / G (G = 6.674e-5 in sim units) |
+| radius, spin axis, rotation rate | IAU 2015 values from NAIF `pck00011.tpc` |
+| moment of inertia factor C/MR^2 | NASA planetary fact sheets (Sun, planets, Moon); Neptune and the other moons: old value 0.4 |
+
+`tools/fetch_nasa_bodies.py` rebuilds it for another epoch
+(`--jd`, Julian date TDB) and also writes `data/horizons_2026-01-08.txt`, the
+Horizons states 7 days later, used by `--check horizons`. Simulator axes are
+ecliptic J2000 rotated so +Y is ecliptic north: (x, z, -y).
+
 ## Ephemeris data (needed before anything runs)
 
 Every mode reads an ephemeris: body positions every 10 s
-(`int numBodies, int frames`, then body-major `double3` in Mm). It is not in the
-repository (`*.bin` is ignored). Either copy `ephemeris.bin` (29 bodies, 7 days
-from J2000) into this folder, or generate one from the built-in N-body physics:
+(`int numBodies, int frames`, then body-major `double3` in Mm), and beside it
+`<file>.bodies.txt` with the masses, spins and the date of frame 0. Neither is in
+the repository (`*.bin` is ignored). Generate the default one (7 days from
+2026-01-01 00:00 TDB) with:
 
 ```powershell
-.\x64\Release\CudaRuntime1.exe --generate-ephemeris --start-day 0 --days 7 --out out\eph_day0.bin
+.d\Release\CudaRuntime1.exe --generate-ephemeris --start-day 0 --days 7 --out ephemeris.bin
 ```
 
-`--start-day D` fast-forwards the physics from J2000 to day D first (about
-0.75 s of GPU time per simulated day), so routes can be searched at any date.
-Use another ephemeris with `--ephemeris FILE`. The generator never overwrites an
-existing file outside `out\`.
+`--start-day D` fast-forwards the physics from the body data's epoch to day D
+first (about 0.7 s of GPU time per simulated day), so routes can be searched at
+any date; for example `--start-day 348` starts on 2026-12-15. `--bodies FILE`
+picks other body data. The generator never overwrites an existing file outside `out\`.
+
+The old J2000 ephemeris (hand-typed starting data) is kept as
+`ephemeris_j2000_legacy.bin`; a file without a `.bodies.txt` beside it is read
+with those old tables. Use any ephemeris with `--ephemeris FILE`.
 
 ## Viewer
 
@@ -82,15 +104,16 @@ Options: `--ephemeris FILE`, `--out-dir DIR` (where routes are read and written)
 - `--search --start-frame F`: route search departing at frame F (10 s per
   frame); prints the route and writes `out\route*.bin`, `route_info.txt`,
   `route_summary.txt`. Exit code 0 when a verified route is found.
-- `--check kepler|roundtrip|forcesplit|mercury|all`: numerical checks with
-  pass limits; reports in `out\check_*_Release.txt`.
+- `--check kepler|roundtrip|forcesplit|mercury|horizons|all`: numerical checks
+  with pass limits; reports in `out\check_*_Release.txt`. `horizons` runs the 29
+  bodies for 7 days and compares them with JPL Horizons.
 - `--bench engine|swarm|match`: speed of the propagator, the two swarms and the
   matcher.
 
-Example: a route 20 days after J2000.
+Example: a route departing 2026-01-21 (day 20).
 
 ```powershell
-.\x64\Release\CudaRuntime1.exe --generate-ephemeris --start-day 20 --days 7 --out out\eph_day20.bin
-.\x64\Release\CudaRuntime1.exe --headless --search --ephemeris out\eph_day20.bin --out-dir out\day20
-.\x64\Release\CudaRuntime1.exe --ephemeris out\eph_day20.bin --out-dir out\day20
+.\x64\Release\CudaRuntime1.exe --generate-ephemeris --start-day 20 --days 7 --out out\eph_2026_day20.bin
+.\x64\Release\CudaRuntime1.exe --headless --search --ephemeris out\eph_2026_day20.bin --out-dir out\day20_2026
+.\x64\Release\CudaRuntime1.exe --ephemeris out\eph_2026_day20.bin --out-dir out\day20_2026
 ```

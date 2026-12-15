@@ -20,3 +20,8 @@ std::string swarmSummary(const char* name, const SwarmResult& r);
 int checkForwardCpuGpu(const Ephemeris& eph, const MissionConfig& cfg, int f0, const SwarmResult& fwd, std::string& report);
 // Backward paths flown forward again must return to their lunar orbit.
 int checkBackFlight(const Ephemeris& eph, const MissionConfig& cfg, int f0, const SwarmResult& bwd, std::string& report);
+
+// 29 bodies run for 7 days from the body file's epoch with the live N-body physics, compared with
+// JPL Horizons states 7 days later. Reports per-body position error; fails if the Moon relative
+// to Earth is off by more than 10 km.
+int checkHorizons(const std::string& bodyFile, const std::string& horizonsFile, std::string& report);

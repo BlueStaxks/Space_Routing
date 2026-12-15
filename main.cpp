@@ -22,16 +22,17 @@ int main(int argc, char** argv) {
     CliOptions cli;
     if (!parseCli(argc, argv, cli)) return 2;
     if (cli.headless) {
-        double h_mass[NUM_BODIES], h_radius[NUM_BODIES];
-        double3 h_spin[NUM_BODIES], h_pos[NUM_BODIES], h_vel[NUM_BODIES];
-        initSolarSystem(h_mass, h_radius, h_spin, h_pos, h_vel);
+        BodySet bodies;
         if (cli.generate) {
-            if (!safeToWrite(cli.genOut)) return 1;
+            if (cli.bodies == "legacy") legacyBodySet(bodies);
+            else if (!loadBodyFile(cli.bodies, bodies)) return 1;
+            if (!safeToWrite(cli.genOut) || !safeToWrite(bodySidecar(cli.genOut))) return 1;
             std::filesystem::path parent = std::filesystem::path(cli.genOut).parent_path();
             if (!parent.empty()) std::filesystem::create_directories(parent);
-            return generateEphemeris(h_mass, h_spin, h_pos, h_vel, cli.startDay, cli.days, 10.0, cli.genOut.c_str()) ? 0 : 1;
+            return generateEphemeris(bodies, cli.startDay, cli.days, 10.0, cli.genOut.c_str()) ? 0 : 1;
         }
-        return runHeadless(cli, h_mass, h_radius, h_spin);
+        if (!bodySetForEphemeris(cli.ephemeris, bodies)) return 1;
+        return runHeadless(cli, bodies);
     }
     return runWindowed(cli);
 }

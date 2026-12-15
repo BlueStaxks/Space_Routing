@@ -6,3 +6,4 @@ CudaRuntime1/
 # Large data and run outputs (kept on disk, never deleted)
 *.bin
 out/
+*.bin.bodies.txt

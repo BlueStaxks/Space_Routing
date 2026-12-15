@@ -247,3 +247,44 @@ solar radiation pressure. Those dominate a real 100 km lunar orbit, which needs
 periodic small correction burns; this simulation cannot show that.
 
 GPU use: 10 s ephemeris generation, one 12 s search.
+
+## NASA/JPL body data, epoch 2026-01-01 00:00 TDB
+
+- `tools/fetch_nasa_bodies.py` fetches and writes `data/bodies_2026-01-01.txt`
+  (every value labelled with source and retrieval date) and
+  `data/horizons_2026-01-08.txt` (Horizons states 7 days later).
+- Sources: states JPL Horizons (DE441; satellites mar099, jup365, sat441l,
+  ura184, nep098), barycentric, ecliptic J2000, TDB. GM NAIF gm_de440.tpc, mass
+  = GM / 6.674e-5. Radii, pole, rotation rate: IAU 2015 via NAIF pck00011.tpc,
+  pole evaluated at the epoch with its precession/nutation terms. C/MR^2: NASA
+  planetary fact sheets for the Sun, 8 planets except Neptune, and the Moon.
+- Filled from the old table (Henry's rule): C/MR^2 = 0.4 for Neptune and all
+  19 other moons. Every pole and rotation rate is from IAU data.
+- Axes: the old tables used (x_ecl, z_ecl, y_ecl), a mirror image, with spins
+  along +Y; in that mirror the spins were effectively reversed. New axes
+  (x_ecl, z_ecl, -y_ecl), a rotation: Earth's orbital angular momentum is +Y,
+  Earth's spin 23.44 deg from +Y, Sun 7.25 deg, Uranus 97.7 deg.
+- Loader removes the 29-body mean velocity (zero momentum); the old Sun-wobble
+  adjustment applies only to the legacy tables.
+- `ephemeris.bin` renamed to `ephemeris_j2000_legacy.bin` (unchanged). New
+  `ephemeris.bin` generated from the 2026 data; `ephemeris.bin.bodies.txt` beside
+  it records masses, spins and the epoch of frame 0. Frame 0 of new files is the
+  start state itself. The viewer title shows the calendar date (TDB).
+
+Results, Release:
+
+| check | value |
+| --- | --- |
+| kepler / roundtrip / forcesplit / mercury | 7.07e-10 / 0.196 m / 0.0046 m / +42.98"/century: all PASS |
+| horizons: Moon relative to Earth after 7 days | 0.199 km, 0.6 mm/s (flag above 10 km): PASS |
+| horizons: planets after 7 days | Sun, Mercury, Venus, Mars < 1 m; Earth 2 m; Jupiter 0.82 km; Saturn 0.06 km; Uranus 4.9 km; Neptune 1.8 km |
+| horizons: moons (no planetary oblateness in the model) | Phobos 964, Deimos 102, Io 13 432, Europa 4 187, Ganymede 1 328, Callisto 278, Titan 399, Rhea 3 407, Iapetus 4, Dione 7 735, Tethys 14 686, Enceladus 23 665, Mimas 44 566, Titania 80, Oberon 44, Umbriel 297, Ariel 664, Miranda 1 649, Triton 93 km (relative to parent) |
+| route, 2026-01-01 00:00 | flight 49.810 h, push 3200.00 m/s, tilt 0.117 deg, brake 1116.74 m/s prograde; verify 99.99-100.12 km PASS; 60 orbits to end of data 99.98-100.12 km |
+| route, 2026-01-21 00:00 | flight 54.171 h, push 3200.00 m/s, tilt -0.062 deg, brake 1108.56 m/s prograde; verify 100.00-100.10 km PASS |
+
+The non-zero push tilt is new: with real data the Moon's orbit is inclined to
+the plane through Earth and the Moon's positions at T0 and T0+3 days, so a small
+out-of-plane push keeps the perilune in that plane.
+
+GPU use: Horizons check 5 s, two 7-day generations (5 s, 18 s), two searches
+(6 s each), one 5 s off-screen viewer run.

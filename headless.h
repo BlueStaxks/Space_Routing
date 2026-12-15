@@ -18,8 +18,11 @@ struct CliOptions {
     double startDay = 0;      // --start-day D
     double days = 7;          // --days N
     std::string genOut;       // --out FILE (must not exist outside out/)
+    std::string bodies = "data/bodies_2026-01-01.txt";      // --bodies FILE|legacy: start data for --generate-ephemeris
+    std::string horizons = "data/horizons_2026-01-08.txt";  // --horizons FILE: reference states for --check horizons
 };
 
 bool parseCli(int argc, char** argv, CliOptions& o);
 
-int runHeadless(const CliOptions& o, const double* h_mass, const double* h_radius, const double3* h_spin);
+struct BodySet;
+int runHeadless(const CliOptions& o, const BodySet& bodies);

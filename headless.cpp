@@ -1,5 +1,6 @@
 // Headless commands: no window, no OpenGL. Run with the project folder as the working directory.
 #include "headless.h"
+#include "solar_system_data.h"
 #include "globals.h"
 #include "ephemeris.h"
 #include "checks.h"
@@ -29,7 +30,9 @@ static void printUsage() {
            "  --start-frame N         departure frame T0 (default 0)\n"
            "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N\n"
            "  --generate-ephemeris --start-day D --days N --out FILE\n"
-           "                          run the live N-body physics from J2000 to day D and record N days\n"
+           "                          run the N-body physics from the --bodies epoch (default data/bodies_2026-01-01.txt,\n"
+           "                          2026-01-01 00:00 TDB; 'legacy' = old J2000 tables) to day D and record N days\n"
+           "  --check horizons        29 bodies for 7 days vs JPL Horizons (--bodies, --horizons FILE)\n"
            "  --ephemeris FILE        ephemeris file (default ephemeris.bin)\n"
            "  --out-dir DIR           where outputs go (default out/)\n");
 }
@@ -53,6 +56,8 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--start-day") { std::string v; if (!next(v)) return false; o.startDay = atof(v.c_str()); }
         else if (a == "--days") { std::string v; if (!next(v)) return false; o.days = atof(v.c_str()); }
         else if (a == "--out") { if (!next(o.genOut)) return false; }
+        else if (a == "--bodies") { if (!next(o.bodies)) return false; }
+        else if (a == "--horizons") { if (!next(o.horizons)) return false; }
         else if (a == "--ephemeris") { if (!next(o.ephemeris)) return false; }
         else if (a == "--out-dir") { if (!next(o.outDir)) return false; if (!o.outDir.empty() && o.outDir.back() != '/' && o.outDir.back() != '\\') o.outDir += "/"; }
         else if (a == "--help" || a == "-h") { printUsage(); return false; }
@@ -75,12 +80,18 @@ static void saveReport(const CliOptions& o, const std::string& name, const std::
     if (FILE* f = fopen(path.c_str(), "w")) { fputs(text.c_str(), f); fclose(f); }
 }
 
-int runHeadless(const CliOptions& o, const double* h_mass, const double* h_radius, const double3* h_spin) {
-    (void)h_radius;
+int runHeadless(const CliOptions& o, const BodySet& bodies) {
     std::filesystem::create_directories(o.outDir.empty() ? "." : o.outDir);
     MissionConfig cfg;
+    if (o.check == "horizons") {   // needs no ephemeris
+        std::string r;
+        int rc = checkHorizons(o.bodies, o.horizons, r);
+        saveReport(o, "check_horizons", r);
+        return rc;
+    }
     Ephemeris eph;
-    if (!eph.load(o.ephemeris, h_mass, h_spin, cfg)) return 1;
+    if (!eph.load(o.ephemeris, bodies.mass, bodies.spin, cfg)) return 1;
+    printf("Bodies: %s, frame 0 = %s\n", bodies.source.c_str(), calendarTDB(bodies.epochJD + bodies.frame0OffsetSec / 86400.0).c_str());
 
     int rc = 0;
     if (o.search) {
@@ -95,6 +106,7 @@ int runHeadless(const CliOptions& o, const double* h_mass, const double* h_radiu
         if (o.check == "roundtrip" || o.check == "all") run("roundtrip", checkRoundTrip(eph, cfg, r));
         if (o.check == "forcesplit" || o.check == "all") run("forcesplit", checkForceSplit(eph, cfg, r));
         if (o.check == "mercury" || o.check == "all") run("mercury", checkMercury(cfg, r));
+        if (o.check == "all" && std::filesystem::exists(o.horizons)) run("horizons", checkHorizons(o.bodies, o.horizons, r));
         if (!any) { printf("Unknown check: %s\n", o.check.c_str()); return 2; }
         saveReport(o, "check_" + o.check, all);
     }

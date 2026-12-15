@@ -282,9 +282,14 @@ int runWindowed(const CliOptions& cli) {
     GLuint shaderProgram, trailShaderProgram;
     initShaders(shaderProgram, trailShaderProgram);
 
-    double h_mass[NUM_BODIES], h_radius[NUM_BODIES];
-    double3 h_spin[NUM_BODIES], h_pos[NUM_BODIES], h_vel[NUM_BODIES];
-    initSolarSystem(h_mass, h_radius, h_spin, h_pos, h_vel);
+    // Body data of the ephemeris being shown (its .bodies.txt sidecar, or the legacy tables).
+    BodySet bodies;
+    if (!bodySetForEphemeris(cli.ephemeris, bodies)) return 1;
+    double* h_mass = bodies.mass; double* h_radius = bodies.radius;
+    double3* h_spin = bodies.spin; double3* h_pos = bodies.pos; double3* h_vel = bodies.vel;
+    auto frameDate = [&](double frame) {
+        return calendarTDB(bodies.epochJD + (bodies.frame0OffsetSec + frame * 10.0) / 86400.0);
+    };
 
     NavState navState;
     GPUResources resources;
@@ -379,18 +384,18 @@ int runWindowed(const CliOptions& cli) {
             ss << std::fixed;
             if (job.running) {
                 std::lock_guard<std::mutex> l(job.mtx);
-                ss << "ROUTE SEARCH from frame " << job.startFrame << " (day " << std::setprecision(2) << job.startFrame * eph.dt / 86400
+                ss << "ROUTE SEARCH from " << frameDate(job.startFrame) << " (frame " << job.startFrame << ", day " << std::setprecision(2) << job.startFrame * eph.dt / 86400
                    << ") | " << job.stage << "...";
             } else if (route.loaded) {
-                ss << "ROUTE | start day " << std::setprecision(3) << route.startFrame * eph.dt / 86400
+                ss << "ROUTE | departs " << frameDate(route.startFrame)
                    << " | flight " << std::setprecision(2) << route.flightHours << " h"
                    << " | push " << std::setprecision(1) << route.pushMs << " m/s"
                    << " | brake " << route.brakeMs << " m/s"
                    << (route.verified ? "" : " | VERIFY FAILED")
-                   << " | day " << std::setprecision(3) << renderFrame * eph.dt / 86400
+                   << " | " << frameDate(renderFrame)
                    << " | speed " << std::setprecision(3) << navState.playbackSpeed << "x";
             } else {
-                ss << "NAV | day " << std::setprecision(3) << renderFrame * eph.dt / 86400
+                ss << "NAV | " << frameDate(renderFrame)
                    << " | speed " << navState.playbackSpeed << "x | press 1 to search a route from here";
             }
             glfwSetWindowTitle(window, ss.str().c_str());

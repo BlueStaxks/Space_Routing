@@ -1,14 +1,20 @@
-// Masses, radii, spins and J2000 states of the 29 bodies.
+// Body data sets: the sourced data files (data/bodies_*.txt, from tools/fetch_nasa_bodies.py)
+// and the old hand-typed J2000 tables, kept only to read ephemeris_j2000_legacy.bin.
 #include "solar_system_data.h"
 #include "globals.h"
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <filesystem>
 
 // --------------------------------------------------------
-// SOLAR SYSTEM INITIAL STATE (shared by windowed and headless runs)
+// LEGACY: the original hand-typed tables. Approximate J2000 planets; moons placed on +X of
+// their planet; axes (x_ecl, z_ecl, y_ecl), a mirror image; spins along +Y. ephemeris.bin was
+// recorded from these before the 2026 data, so they stay to interpret that file.
 // --------------------------------------------------------
-void initSolarSystem(double* h_mass, double* h_radius, double3* h_spin, double3* h_pos, double3* h_vel) {
-    // --- TRUE SCALE INITIALIZATION (NASA JPL DE440 - J2000.0 EPOCH) ---
-        // Mass in 10^24 kg (NASA Planetary Fact Sheet)
+static void initSolarSystemLegacy(double* h_mass, double* h_radius, double3* h_spin, double3* h_pos, double3* h_vel) {
     // Mass in 10^24 kg
     const double massInit[NUM_BODIES] = {
         1988500.0, 0.330103, 4.86731, 5.972167, 0.641691, 1898.125, 568.317, 86.8103, 102.410, // Sun + Planets
@@ -157,4 +163,94 @@ void initSolarSystem(double* h_mass, double* h_radius, double3* h_spin, double3*
     h_vel[0].y = -netMomentum.y / h_mass[0];
     h_vel[0].z = -netMomentum.z / h_mass[0];
 
+}
+
+void legacyBodySet(BodySet& b) {
+    initSolarSystemLegacy(b.mass, b.radius, b.spin, b.pos, b.vel);
+    b.epochJD = 2451545.0;
+    b.frame0OffsetSec = 10.0;   // the live recorder stored the state after each 10 s step
+    b.source = "legacy hand-typed J2000 tables";
+}
+
+bool loadBodyFile(const std::string& path, BodySet& b) {
+    std::ifstream in(path);
+    if (!in) { printf("Could not open body data file %s\n", path.c_str()); return false; }
+    std::string line;
+    int got = 0;
+    b.epochJD = 0;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        if (line[0] == '#') {
+            size_t k = line.find("epoch JD ");
+            if (k != std::string::npos && b.epochJD == 0) b.epochJD = atof(line.c_str() + k + 9);
+            continue;
+        }
+        std::istringstream ss(line);
+        int i; std::string name;
+        double m, r, s[3], p[3], v[3];
+        if (!(ss >> i >> name >> m >> r >> s[0] >> s[1] >> s[2] >> p[0] >> p[1] >> p[2] >> v[0] >> v[1] >> v[2]) ||
+            i < 0 || i >= NUM_BODIES) {
+            printf("%s: bad line: %s\n", path.c_str(), line.c_str()); return false;
+        }
+        b.mass[i] = m; b.radius[i] = r;
+        b.spin[i] = make_double3(s[0], s[1], s[2]);
+        b.pos[i] = make_double3(p[0], p[1], p[2]);
+        b.vel[i] = make_double3(v[0], v[1], v[2]);
+        got++;
+    }
+    if (got != NUM_BODIES || b.epochJD == 0) { printf("%s: expected %d bodies and an epoch\n", path.c_str(), NUM_BODIES); return false; }
+    // Barycentric states from JPL include bodies the simulator leaves out (Pluto, asteroids):
+    // remove the 29-body mean velocity so the total momentum is zero.
+    double M = 0; double3 P = make_double3(0, 0, 0);
+    for (int i = 0; i < NUM_BODIES; i++) {
+        M += b.mass[i];
+        P.x += b.mass[i] * b.vel[i].x; P.y += b.mass[i] * b.vel[i].y; P.z += b.mass[i] * b.vel[i].z;
+    }
+    for (int i = 0; i < NUM_BODIES; i++) { b.vel[i].x -= P.x / M; b.vel[i].y -= P.y / M; b.vel[i].z -= P.z / M; }
+    b.removedVel = make_double3(P.x / M, P.y / M, P.z / M);
+    b.frame0OffsetSec = 0;
+    b.source = path;
+    return true;
+}
+
+bool writeBodyFile(const std::string& path, const BodySet& b, const std::string& note) {
+    FILE* f = fopen(path.c_str(), "w");
+    if (!f) { printf("Cannot write %s\n", path.c_str()); return false; }
+    fprintf(f, "# Space_Sim body data, epoch JD %.9f TDB (%s)\n# %s\n# from %s\n"
+               "# index name mass radius spinX spinY spinZ posX posY posZ velX velY velZ\n",
+            b.epochJD, calendarTDB(b.epochJD).c_str(), note.c_str(), b.source.c_str());
+    static const char* names[NUM_BODIES] = { "Sun", "Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus",
+        "Neptune", "Moon", "Phobos", "Deimos", "Io", "Europa", "Ganymede", "Callisto", "Titan", "Rhea", "Iapetus",
+        "Dione", "Tethys", "Enceladus", "Mimas", "Titania", "Oberon", "Umbriel", "Ariel", "Miranda", "Triton" };
+    for (int i = 0; i < NUM_BODIES; i++)
+        fprintf(f, "%d %s %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", i, names[i],
+                b.mass[i], b.radius[i], b.spin[i].x, b.spin[i].y, b.spin[i].z,
+                b.pos[i].x, b.pos[i].y, b.pos[i].z, b.vel[i].x, b.vel[i].y, b.vel[i].z);
+    fclose(f);
+    return true;
+}
+
+std::string bodySidecar(const std::string& ephemerisPath) { return ephemerisPath + ".bodies.txt"; }
+
+bool bodySetForEphemeris(const std::string& ephemerisPath, BodySet& b) {
+    std::string side = bodySidecar(ephemerisPath);
+    if (std::filesystem::exists(side)) return loadBodyFile(side, b);
+    legacyBodySet(b);
+    return true;
+}
+
+std::string calendarTDB(double jd) {
+    // Julian date -> Gregorian calendar (Meeus), TDB.
+    double z = floor(jd + 0.5), f = jd + 0.5 - z;
+    double alpha = floor((z - 1867216.25) / 36524.25);
+    double a = z + 1 + alpha - floor(alpha / 4);
+    double bb = a + 1524, c = floor((bb - 122.1) / 365.25), d = floor(365.25 * c), e = floor((bb - d) / 30.6001);
+    int day = (int)(bb - d - floor(30.6001 * e));
+    int month = (int)(e < 14 ? e - 1 : e - 13);
+    int year = (int)(month > 2 ? c - 4716 : c - 4715);
+    int sec = (int)floor(f * 86400.0 + 0.5);
+    if (sec >= 86400) sec = 86399;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d TDB", year, month, day, sec / 3600, (sec / 60) % 60, sec % 60);
+    return buf;
 }
