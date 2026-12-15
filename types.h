@@ -3,6 +3,7 @@
 #include <thread>
 #include <string>
 #include <atomic>
+#include <vector>
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #include <cuda_runtime.h>
@@ -46,18 +47,13 @@ struct NavState {
     std::atomic<int> currentSearchBatch{ 0 };
 
     // --- Route search display ---
-    int swarmPathCount = 0;          // sampled swarm paths currently in the swarm VBO
-    bool keyOneNoticeShown = false;
+    int swarmPathCount = 0;          // paths currently in the swarm VBO
+    int swarmCounts[512] = {};       // points per path
+
 
     // --- Mission constants ---
     MissionConfig cfg;
 
-    // --- Ship Initialization Parameters ---
-    double engineAccel = 0.0000105;
-    double3 initialPos;
-    double3 initialVel;
-    double3 planeU;
-    double3 planeV;
 };
 
 struct GPUResources {

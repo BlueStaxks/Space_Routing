@@ -60,3 +60,51 @@ struct MatchResult {
 
 MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
                         const SwarmResult& fwd, const SwarmResult& bwd, int keep);
+
+// ---------------------------------------------------------------------------
+// Refine (forward single shooting, CPU) and verify (full 29-body sum).
+// ---------------------------------------------------------------------------
+struct Shot {
+    bool ok = false;
+    int status = PS_RUNNING;
+    double tEntry = 0;                 // sphere entry time
+    double3 rhoEntry, vEntry;          // Moon-relative at entry
+    double tPeri = 0;                  // first perilune after entry
+    ShipState peri;                    // heliocentric state at perilune
+    double3 rho, rhoDot;               // Moon-relative at perilune
+    double rp = 0, z = 0;              // perilune radius and out-of-plane offset (T0 basis)
+    double hn = 0;                     // (rho x rhoDot) . n at perilune: + prograde, - retrograde
+};
+
+struct RouteResult {
+    bool found = false;
+    int f0 = 0;
+    double T0 = 0;
+    double theta = 0, dv1 = 0, beta = 0;
+    int dir = 1;                        // lunar orbit direction (+1 prograde)
+    double flightTime = 0;              // perilune time - T0
+    double brakeDv = 0;
+    double rp = 0, z = 0;               // refined perilune radius, out-of-plane offset
+    // verify (full 29-body sum)
+    bool verified = false;
+    double verifyFlightTime = 0, verifyBrakeDv = 0, verifyRp = 0;
+    double altMinKm = 0, altMaxKm = 0;
+    int seedsTried = 0, seedsConverged = 0;
+    std::string log;
+};
+
+// Forward single shot from T0 to the first perilune inside the sphere.
+Shot shootNear(const Ephemeris& eph, const MissionConfig& cfg, int f0, double theta, double dv1, double beta);
+
+// Seeds -> converged, continued route (best flight time).
+RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<Seed>& seeds);
+
+// Full-sum flight of the route; fills the verify fields and the ship positions at every frame
+// from 0 to the end of the data (parking orbit before T0, lunar orbit after the brake).
+void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r, std::vector<double3>* framePositions);
+
+// Whole pipeline for one start frame. progress(stage text) is called as it goes.
+// Writes out/route.bin (ship position per frame), out/route_swarm.bin and out/route_summary.txt.
+#include <functional>
+RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::string& outDir,
+                           const std::function<void(const std::string&)>& progress);

@@ -11,6 +11,14 @@
 #include <sstream>
 #include <filesystem>
 #include <iomanip>
+#include <mutex>
+#include <vector>
+#include <cstdio>
+#include "ephemeris.h"
+#include "search.h"
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 float camDistance = 40000.0f; // Zoomed WAY out to see the inner solar system
 float camYaw = 0.0f;
@@ -42,30 +50,169 @@ void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
     if (camDistance > 10000000.0f) camDistance = 10000000.0f;
 }
 
-void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res) {
+// --------------------------------------------------------
+// ROUTE SEARCH AND DISPLAY STATE (viewer side)
+// --------------------------------------------------------
+struct ViewerRoute {
+    bool loaded = false;
+    int startFrame = 0;
+    double flightHours = 0, pushMs = 0, brakeMs = 0;
+    int verified = 0;
+    std::vector<int> kind;                    // 0 forward, 1 backward, 2 final route
+    std::vector<std::vector<double>> t;       // per path: times
+    std::vector<std::vector<double3>> pos;    // per path: heliocentric positions
+    int vboFocus = -1;                        // trail focus the VBO was built for
+};
+
+struct SearchJob {
+    std::thread thread;
+    std::atomic<bool> running{ false };
+    std::atomic<bool> finished{ false };
+    std::mutex mtx;
+    std::string stage;
+    int startFrame = 0;
+    bool found = false;
+};
+
+static const char* kOutDir = "out/";
+
+static bool readRouteInfo(ViewerRoute& r) {
+    FILE* f = fopen((std::string(kOutDir) + "route_info.txt").c_str(), "r");
+    if (!f) return false;
+    char key[64]; double v;
+    while (fscanf(f, "%63s %lf", key, &v) == 2) {
+        std::string k = key;
+        if (k == "startFrame") r.startFrame = (int)v;
+        else if (k == "flightHours") r.flightHours = v;
+        else if (k == "pushMs") r.pushMs = v;
+        else if (k == "brakeMs") r.brakeMs = v;
+        else if (k == "verified") r.verified = (int)v;
+    }
+    fclose(f);
+    return true;
+}
+
+static void readSwarmPaths(ViewerRoute& r) {
+    r.kind.clear(); r.t.clear(); r.pos.clear();
+    FILE* f = fopen((std::string(kOutDir) + "route_swarm.bin").c_str(), "rb");
+    if (!f) return;
+    int n = 0;
+    if (fread(&n, sizeof(int), 1, f) != 1) { fclose(f); return; }
+    for (int i = 0; i < n; i++) {
+        int kind = 0, c = 0;
+        if (fread(&kind, sizeof(int), 1, f) != 1 || fread(&c, sizeof(int), 1, f) != 1) break;
+        std::vector<double> t(c); std::vector<double3> p(c);
+        for (int j = 0; j < c; j++) { fread(&t[j], sizeof(double), 1, f); fread(&p[j], sizeof(double3), 1, f); }
+        r.kind.push_back(kind); r.t.push_back(std::move(t)); r.pos.push_back(std::move(p));
+    }
+    fclose(f);
+}
+
+// Loads out/route*.bin into the ship history and the path list. Returns false if there is none
+// or it was made for a different ephemeris length.
+static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, NavState& s) {
+    std::string p = std::string(kOutDir) + "route.bin";
+    if (!fileExists(p) || !readRouteInfo(r)) return false;
+    FILE* f = fopen(p.c_str(), "rb");
+    int frames = 0;
+    if (f) { fread(&frames, sizeof(int), 1, f); }
+    std::vector<double3> ship(frames > 0 ? frames : 0);
+    if (f && frames > 0) fread(ship.data(), sizeof(double3), frames, f);
+    if (f) fclose(f);
+    if (frames != eph.numFrames) {
+        printf("out/route.bin has %d frames, the ephemeris has %d: ignoring it\n", frames, eph.numFrames);
+        return false;
+    }
+    loadShipTrajectory(p, res, s);
+    readSwarmPaths(r);
+    // The final route as one more path (every 30th frame from T0).
+    std::vector<double> t; std::vector<double3> q;
+    for (int i = r.startFrame; i < frames; i += 30) { t.push_back(i * eph.dt); q.push_back(ship[i]); }
+    r.kind.push_back(2); r.t.push_back(t); r.pos.push_back(q);
+    r.loaded = true;
+    r.vboFocus = -1;
+    printf("Route loaded: start frame %d, flight %.2f h, push %.1f m/s, brake %.1f m/s%s\n",
+           r.startFrame, r.flightHours, r.pushMs, r.brakeMs, r.verified ? "" : " (verify FAILED)");
+    return true;
+}
+
+// Fills the swarm VBO with the paths, relative to the trail focus body at each point's own time
+// (the trail shader adds the focus body's current position back).
+static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, NavState& s) {
+    std::vector<float4> buf((size_t)SWARM_SIZE * SWARM_POINTS, make_float4(0, 0, 0, 0));
+    int n = std::min((int)r.pos.size(), SWARM_SIZE);
+    for (int i = 0; i < n; i++) {
+        const auto& P = r.pos[i]; const auto& T = r.t[i];
+        int c = (int)P.size();
+        int stride = std::max(1, (c + SWARM_POINTS - 1) / SWARM_POINTS);
+        float color = r.kind[i] == 0 ? 7.0f : (r.kind[i] == 1 ? 5.0f : 4.0f);
+        int k = 0;
+        for (int j = 0; j < c && k < SWARM_POINTS; j += stride) {
+            int fr = std::min(eph.numFrames - 1, std::max(0, (int)lround(T[j] / eph.dt)));
+            double3 focus = eph.bodyPos(s.trailFocusID, fr);
+            double3 d = P[j] - focus;
+            buf[(size_t)i * SWARM_POINTS + k++] = make_float4((float)d.x, (float)d.y, (float)d.z, color);
+        }
+        s.swarmCounts[i] = k;
+    }
+    s.swarmPathCount = n;
+    glBindBuffer(GL_ARRAY_BUFFER, res.swarmVBO);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, buf.size() * sizeof(float4), buf.data());
+    r.vboFocus = s.trailFocusID;
+}
+
+static void saveScreenshot(GLFWwindow* window, const std::string& path, bool offscreen, int fbW, int fbH) {
+    int w, h;
+    glfwGetFramebufferSize(window, &w, &h);
+    if (offscreen) { w = fbW; h = fbH; }
+    std::vector<unsigned char> px((size_t)w * h * 3), flip((size_t)w * h * 3);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadBuffer(offscreen ? GL_COLOR_ATTACHMENT0 : GL_BACK);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+    for (int y = 0; y < h; y++) memcpy(&flip[(size_t)y * w * 3], &px[(size_t)(h - 1 - y) * w * 3], (size_t)w * 3);
+    std::filesystem::path pp(path);
+    if (pp.has_parent_path()) std::filesystem::create_directories(pp.parent_path());
+    stbi_write_png(path.c_str(), w, h, 3, flip.data(), w * 3);
+    printf("Screenshot saved to %s (%dx%d)\n", path.c_str(), w, h);
+}
+
+static void startSearch(SearchJob& job, Ephemeris& eph, const MissionConfig& cfg, int f0) {
+    if (job.running) return;
+    if (job.thread.joinable()) job.thread.join();
+    job.running = true; job.finished = false; job.startFrame = f0;
+    { std::lock_guard<std::mutex> l(job.mtx); job.stage = "starting"; }
+    job.thread = std::thread([&job, &eph, cfg, f0]() {
+        RouteResult r = runRouteSearch(eph, cfg, f0, kOutDir, [&job](const std::string& st) {
+            std::lock_guard<std::mutex> l(job.mtx); job.stage = st; });
+        job.found = r.found;
+        job.finished = true;
+        job.running = false;
+    });
+}
+
+void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob& job, Ephemeris& eph) {
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) glfwSetWindowShouldClose(window, true);
 
-    // Camera Focus
+    // Camera focus
     if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS) s.focusCameraID = 3;  // Earth
     if (glfwGetKey(window, GLFW_KEY_M) == GLFW_PRESS) s.focusCameraID = 9;  // Moon
     if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) s.focusCameraID = 99; // Ship
 
-    // Trail Focus
+    // Trail focus
     if (glfwGetKey(window, GLFW_KEY_T) == GLFW_PRESS && s.trailFocusID != 3) {
-        s.trailFocusID = 3;
-        s.validTrailPoints = 0;
-        s.trailHead = 0;
+        s.trailFocusID = 3; s.validTrailPoints = 0; s.trailHead = 0;
     }
     if (glfwGetKey(window, GLFW_KEY_Y) == GLFW_PRESS && s.trailFocusID != 0) {
-        s.trailFocusID = 0;
-        s.validTrailPoints = 0;
-        s.trailHead = 0;
+        s.trailFocusID = 0; s.validTrailPoints = 0; s.trailHead = 0;
     }
 
-    // Phase Execution Triggers
-    if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS && !s.keyOneNoticeShown) {
-        printf("Route search is being rebuilt (work order steps 3-6); key 1 is not wired yet.\n");
-        s.keyOneNoticeShown = true;
+    // 1: route search from the frame on screen
+    if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS && s.isNavMode && !job.running) {
+        int f0 = (int)s.playbackFrame;
+        int latest = eph.numFrames - 1 - (int)((s.cfg.bwdT2FirstHours + s.cfg.reserveAfterArrivalHours) * 3600 / eph.dt);
+        if (f0 > latest) { printf("Too close to the end of the ephemeris; starting the search at frame %d instead.\n", latest); f0 = latest; }
+        printf("\n--- ROUTE SEARCH from frame %d (day %.3f) ---\n", f0, f0 * eph.dt / 86400);
+        startSearch(job, eph, s.cfg, f0);
     }
 
     // Speed
@@ -91,61 +238,44 @@ void checkAutoSave(GPUResources& res, NavState& s) {
 
 
 // Ship start state and the Earth-Moon plane basis from the loaded ephemeris.
-void computeNavStart(GPUResources& res, NavState& s) {
-    double3 earthStartPos, earthStartVel, earthNextPos;
-    cudaMemcpy(&earthStartPos, &res.d_history[3 * HISTORY_FRAMES + 0], sizeof(double3), cudaMemcpyDeviceToHost);
-    cudaMemcpy(&earthNextPos, &res.d_history[3 * HISTORY_FRAMES + 1], sizeof(double3), cudaMemcpyDeviceToHost);
-
-    earthStartVel.x = (earthNextPos.x - earthStartPos.x) / s.dt;
-    earthStartVel.y = (earthNextPos.y - earthStartPos.y) / s.dt;
-    earthStartVel.z = (earthNextPos.z - earthStartPos.z) / s.dt;
-
-    s.initialPos = make_double3(earthStartPos.x, earthStartPos.y, earthStartPos.z);
-    s.initialVel = make_double3(earthStartVel.x, earthStartVel.y, earthStartVel.z);
-
-    // --- ADD THIS BLOCK HERE: Calculate Orbital Basis BEFORE generating the swarm ---
-    int leadFrame = 25920;
-    if (leadFrame >= s.ephemerisFrames) leadFrame = s.ephemerisFrames - 1;
-    double3 moonStart, earthFuture, moonFuture;
-    cudaMemcpy(&moonStart, &res.d_history[9 * HISTORY_FRAMES + 0], sizeof(double3), cudaMemcpyDeviceToHost);
-    cudaMemcpy(&earthFuture, &res.d_history[3 * HISTORY_FRAMES + leadFrame], sizeof(double3), cudaMemcpyDeviceToHost);
-    cudaMemcpy(&moonFuture, &res.d_history[9 * HISTORY_FRAMES + leadFrame], sizeof(double3), cudaMemcpyDeviceToHost);
-
-    double3 r1 = make_double3(moonStart.x - earthStartPos.x, moonStart.y - earthStartPos.y, moonStart.z - earthStartPos.z);
-    double3 r2 = make_double3(moonFuture.x - earthFuture.x, moonFuture.y - earthFuture.y, moonFuture.z - earthFuture.z);
-
-    double3 n = make_double3(r1.y * r2.z - r1.z * r2.y, r1.z * r2.x - r1.x * r2.z, r1.x * r2.y - r1.y * r2.x);
-    double n_mag = sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-    n.x /= n_mag; n.y /= n_mag; n.z /= n_mag;
-
-    double r1_mag = sqrt(r1.x * r1.x + r1.y * r1.y + r1.z * r1.z);
-    s.planeU = make_double3(r1.x / r1_mag, r1.y / r1_mag, r1.z / r1_mag);
-    s.planeV = make_double3(
-        n.y * s.planeU.z - n.z * s.planeU.y,
-        n.z * s.planeU.x - n.x * s.planeU.z,
-        n.x * s.planeU.y - n.y * s.planeU.x
-    );
-}
-
 // --------------------------------------------------------
 // WINDOWED APPLICATION
 // --------------------------------------------------------
 int runWindowed(const CliOptions& cli) {
     glfwInit();
+    // Unattended runs (--auto-exit) never show a window: they render off screen into a framebuffer object.
+    const bool offscreen = cli.autoExit > 0;
+    if (offscreen) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     GLFWwindow* window = glfwCreateWindow(4 * 600, 3 * 600, "Full Solar System Orbit", NULL, NULL);
     glfwMakeContextCurrent(window);
     glfwSetCursorPosCallback(window, mouse_callback);
     glfwSetScrollCallback(window, scroll_callback);
-    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    if (!offscreen) glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 
     glewExperimental = GL_TRUE;
     glewInit();
+
+    GLuint fbo = 0, fboColor = 0, fboDepth = 0;
+    int fbW = 4 * 600, fbH = 3 * 600;
+    if (offscreen) {
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glGenRenderbuffers(1, &fboColor);
+        glBindRenderbuffer(GL_RENDERBUFFER, fboColor);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, fbW, fbH);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, fboColor);
+        glGenRenderbuffers(1, &fboDepth);
+        glBindRenderbuffer(GL_RENDERBUFFER, fboDepth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, fbW, fbH);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, fboDepth);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) printf("Off-screen framebuffer is incomplete\n");
+        glViewport(0, 0, fbW, fbH);
+    }
 
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glEnable(GL_PROGRAM_POINT_SIZE);
 
-    // --- 1. PLANET SHADERS ---
     GLuint shaderProgram, trailShaderProgram;
     initShaders(shaderProgram, trailShaderProgram);
 
@@ -153,85 +283,71 @@ int runWindowed(const CliOptions& cli) {
     double3 h_spin[NUM_BODIES], h_pos[NUM_BODIES], h_vel[NUM_BODIES];
     initSolarSystem(h_mass, h_radius, h_spin, h_pos, h_vel);
 
-    // 1. Instantiate state and resource containers
     NavState navState;
     GPUResources resources;
-    navState.window = window; // Store it here!
+    navState.window = window;
 
-    // 2. Global Physics Memory Allocation
     cudaMalloc(&resources.d_mass, NUM_BODIES * sizeof(double));
     cudaMalloc(&resources.d_radius, NUM_BODIES * sizeof(double));
     cudaMalloc(&resources.d_pos, NUM_BODIES * sizeof(double3));
     cudaMalloc(&resources.d_vel, NUM_BODIES * sizeof(double3));
-    cudaMalloc(&resources.d_history, NUM_BODIES * HISTORY_FRAMES * sizeof(double3));
+    cudaMalloc(&resources.d_history, (size_t)NUM_BODIES * HISTORY_FRAMES * sizeof(double3));
     cudaMalloc(&resources.d_spin, NUM_BODIES * sizeof(double3));
-
     cudaMemcpy(resources.d_mass, h_mass, NUM_BODIES * sizeof(double), cudaMemcpyHostToDevice);
     cudaMemcpy(resources.d_radius, h_radius, NUM_BODIES * sizeof(double), cudaMemcpyHostToDevice);
     cudaMemcpy(resources.d_pos, h_pos, NUM_BODIES * sizeof(double3), cudaMemcpyHostToDevice);
     cudaMemcpy(resources.d_vel, h_vel, NUM_BODIES * sizeof(double3), cudaMemcpyHostToDevice);
     cudaMemcpy(resources.d_spin, h_spin, NUM_BODIES * sizeof(double3), cudaMemcpyHostToDevice);
 
-    // 3. OpenGL Buffer Allocation & CUDA Interop
     setupOpenGLBuffers(resources);
 
-    // 4. Navigation Search Memory Allocation
+    Ephemeris eph;
+    ViewerRoute route;
+    SearchJob job;
 
-    // 5. Mode-Specific Setup
     if (navState.isNavMode) {
         printf("--- NAV COMPUTER: INITIALIZING ---\n");
-        loadAndUnpackEphemeris("ephemeris.bin", resources, navState);
-
-        computeNavStart(resources, navState);
-        camDistance = 1000.0f;
-
-        if (fileExists("ship_trajectory.bin")) {
-            printf("\n--- FOUND EXISTING PHASE 2 DATA. AUTO-LOADING PLAYBACK ---\n");
-            loadShipTrajectory("ship_trajectory.bin", resources, navState);
-            navState.focusCameraID = 99;
-            navState.trailFocusID = 3;
-            navState.playbackSavedMode = true;
-            navState.hasSavedShip = true;
+        loadAndUnpackEphemeris(cli.ephemeris, resources, navState);
+        if (!eph.load(cli.ephemeris, h_mass, h_spin, navState.cfg)) return 1;
+        camDistance = 900.0f;
+        navState.playbackFrame = std::min(std::max(cli.startFrame, 0), eph.numFrames - 1);
+        if (loadRoute(route, eph, resources, navState)) {
+            navState.playbackFrame = route.startFrame;
+            printf("Playing back the saved route. Press 1 to search again from the frame on screen.\n");
+        } else {
+            printf("\n--- NAV MODE: press 1 to search a route from the frame on screen ---\n");
         }
-        else {
-            printf("\n--- NAV MODE: planet playback ---\n");
-        }
+        if (cli.playbackFrame >= 0) navState.playbackFrame = std::min(cli.playbackFrame, eph.numFrames - 1);
     }
     else {
         printf("--- STARTING LIVE PHYSICS MODE ---\n");
         navState.physThread = std::thread(physicsWorker,
             resources.d_pos, resources.d_vel, resources.d_mass, resources.d_spin,
-            resources.d_history, NUM_BODIES, navState.dt, navState.stepsPerFrame
-        );
+            resources.d_history, NUM_BODIES, navState.dt, navState.stepsPerFrame);
     }
 
-    // -------------------------------------------------------------------------------------------
-    // --- MAIN RENDER LOOP ---
-    // -------------------------------------------------------------------------------------------
-    bool hasExported = false;
-    const double SECONDS_IN_WEEK = 7.0 * 24.0 * 60.0 * 60.0;
-    int focusCameraID = 3;
-    double lastFrameTime = glfwGetTime();
-
+    double startTime = glfwGetTime();
+    double lastFrameTime = startTime;
+    double lastTitle = 0;
     glm::vec3 cachedCamTarget(0.0f);
     glm::vec3 cachedTrailAnchor(0.0f);
     bool firstFrame = true;
 
     while (!glfwWindowShouldClose(window)) {
-        handleInputs(window, navState, resources);
+        handleInputs(window, navState, resources, job, eph);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         if (!navState.isNavMode) checkAutoSave(resources, navState);
 
-        if (glfwGetKey(window, GLFW_KEY_O) == GLFW_PRESS && navState.searchComplete && !navState.hasSavedShip) {
-            exportShipTrajectory(resources.d_shipHistory, navState.ephemerisFrames, "ship_trajectory.bin");
-            navState.hasSavedShip = true;
+        // A finished search: load what it saved and play it from its start.
+        if (job.finished.exchange(false)) {
+            if (job.thread.joinable()) job.thread.join();
+            if (job.found && loadRoute(route, eph, resources, navState)) {
+                navState.playbackFrame = route.startFrame;
+                navState.validTrailPoints = 0; navState.trailHead = 0;
+            }
         }
-
-        if (glfwGetKey(window, GLFW_KEY_I) == GLFW_PRESS && !navState.searchComplete && !navState.hasLoadedShip) {
-            loadShipTrajectory("ship_trajectory.bin", resources, navState);
-            navState.hasLoadedShip = true;
-        }
+        if (route.loaded && route.vboFocus != navState.trailFocusID) buildPathVbo(route, eph, resources, navState);
 
         double currentFrameTime = glfwGetTime();
         double deltaTime = currentFrameTime - lastFrameTime;
@@ -244,25 +360,36 @@ int runWindowed(const CliOptions& cli) {
         }
 
         int renderFrame = 0;
-
         if (navState.isNavMode) {
             renderFrame = (int)navState.playbackFrame;
-
-            if (true) {
-                navState.playbackFrame += (navState.playbackSpeed * 60.0) * deltaTime;
-                if (navState.playbackFrame >= navState.ephemerisFrames)
-                    navState.playbackFrame = 0;
-            }
+            navState.playbackFrame += (navState.playbackSpeed * 60.0) * deltaTime;
+            if (navState.playbackFrame >= navState.ephemerisFrames)
+                navState.playbackFrame = route.loaded ? route.startFrame : 0;
         }
         else {
             renderFrame = (sharedHistoryHead.load() - 1 + HISTORY_FRAMES) % HISTORY_FRAMES;
         }
 
-        if (navState.isNavMode && (true)) {
+        if (navState.isNavMode && currentFrameTime - lastTitle > 0.2) {
+            lastTitle = currentFrameTime;
             std::stringstream ss;
-            std::string status = navState.searchComplete ? "[ROUTE PLAYBACK]" : "[PLAYBACK]";
-            ss << "NAV COMPUTER " << status << " | Frame: " << (int)navState.playbackFrame
-                << " | Speed: " << std::fixed << std::setprecision(3) << navState.playbackSpeed << "x";
+            ss << std::fixed;
+            if (job.running) {
+                std::lock_guard<std::mutex> l(job.mtx);
+                ss << "ROUTE SEARCH from frame " << job.startFrame << " (day " << std::setprecision(2) << job.startFrame * eph.dt / 86400
+                   << ") | " << job.stage << "...";
+            } else if (route.loaded) {
+                ss << "ROUTE | start day " << std::setprecision(3) << route.startFrame * eph.dt / 86400
+                   << " | flight " << std::setprecision(2) << route.flightHours << " h"
+                   << " | push " << std::setprecision(1) << route.pushMs << " m/s"
+                   << " | brake " << route.brakeMs << " m/s"
+                   << (route.verified ? "" : " | VERIFY FAILED")
+                   << " | day " << std::setprecision(3) << renderFrame * eph.dt / 86400
+                   << " | speed " << std::setprecision(3) << navState.playbackSpeed << "x";
+            } else {
+                ss << "NAV | day " << std::setprecision(3) << renderFrame * eph.dt / 86400
+                   << " | speed " << navState.playbackSpeed << "x | press 1 to search a route from here";
+            }
             glfwSetWindowTitle(window, ss.str().c_str());
         }
 
@@ -303,6 +430,12 @@ int runWindowed(const CliOptions& cli) {
         glUniform3fv(glGetUniformLocation(trailShaderProgram, "trailAnchorPos"), 1, glm::value_ptr(cachedTrailAnchor));
         renderScene(navState, resources, projection, view, shaderProgram, trailShaderProgram, cachedTrailAnchor);
 
+        // Unattended check: screenshot and close after --auto-exit seconds.
+        if (cli.autoExit > 0 && currentFrameTime - startTime >= cli.autoExit && !job.running) {
+            if (!cli.screenshot.empty()) saveScreenshot(window, cli.screenshot, offscreen, fbW, fbH);
+            glfwSetWindowShouldClose(window, true);
+        }
+
         glfwSwapBuffers(window);
         glfwPollEvents();
     }
@@ -312,9 +445,7 @@ int runWindowed(const CliOptions& cli) {
         simulationRunning = false;
         if (navState.physThread.joinable()) navState.physThread.join();
     }
-    else {
-        if (navState.searchThread.joinable()) navState.searchThread.join();
-    }
+    if (job.thread.joinable()) job.thread.join();
 
     cudaFree(resources.d_mass);
     cudaFree(resources.d_radius);
@@ -335,6 +466,7 @@ int runWindowed(const CliOptions& cli) {
     glDeleteVertexArrays(1, &resources.swarmVAO);
     glDeleteBuffers(1, &resources.swarmVBO);
 
+    if (fbo) { glDeleteFramebuffers(1, &fbo); glDeleteRenderbuffers(1, &fboColor); glDeleteRenderbuffers(1, &fboDepth); }
     glfwTerminate();
     return 0;
 }

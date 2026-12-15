@@ -48,6 +48,16 @@ struct MissionConfig {
     double bwdDvStep = 0.025e-3;            // 25 m/s
     double reserveAfterArrivalHours = 22.0; // ephemeris kept after t2 for the brake and 10 lunar orbits
 
+    // --- Refine ---
+    int refineMaxSeeds = 12;                // distinct seeds refined (best flight time first)
+    double refineTolRadius = 1e-6;          // Mm (1 m) on perilune radius and out-of-plane offset
+    int refineMaxIter = 40;
+    double refineContinuationStep = 2e-6;   // Mm/s (2 m/s) per continuation step toward maxPushDv
+
+    // --- Verify ---
+    int verifyLunarOrbits = 10;
+    double verifyAltTolKm = 20.0;           // altitude must stay within this of the nominal 100 km
+
     // --- Display ---
     int tracePoints = 4096;                 // stored points per traced (drawn) swarm path
 

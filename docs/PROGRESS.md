@@ -142,3 +142,42 @@ GPU use for steps 3-4: four `--bench swarm` runs of about 7 s each.
   within the starting tolerances (no loosening), 64 seeds. Best seeds: flight
   54 h (t2 grid is 2 h), push 3199.4 m/s at 222.6 deg, brake about 1105 m/s,
   prograde lunar orbit; gaps 0-2 Mm, 33-46 m/s, 0.5-0.9 h; out-of-plane gap < 0.01 Mm.
+
+## Step 6: refine, verify, viewer
+
+- `refine.cpp`: each seed (up to 12, duplicates removed) is solved by a damped
+  Newton iteration on (push angle, out-of-plane tilt) at a fixed push, using the
+  near-field model: stage 0 aims the signed B-plane miss, stage 1 the signed
+  perilune radius (target 1.837 Mm), with the out-of-plane offset as the second
+  residual. The push is then walked up toward the 3.2 km/s limit while the brake
+  stays below 5.25 km/s and the flight does not get longer. The shortest result wins.
+- `verifyRoute`: the winner is flown again with the full 29-body 1.5PN sum, braked
+  to circular in-plane speed at perilune, and followed for 10 lunar orbits.
+- `search.cpp` (`--headless --search --start-frame F`): runs both swarms, matcher,
+  refine, verify; writes `out/route.bin` (same format as ship_trajectory.bin),
+  `out/route_swarm.bin`, `out/route_info.txt`, `out/route_summary.txt`.
+- Viewer (`app.cpp`): loads `out/route.bin` and the swarm paths at start and plays
+  the route back (cyan = forward swarm sample, orange = backward swarm sample,
+  red = the route). Key 1 runs a new search from the frame on screen in a worker
+  thread (title bar shows progress); the result replaces what is shown.
+  `--auto-exit S --screenshot file` renders off screen (hidden window, framebuffer
+  object), so checks never show a window or capture the mouse.
+- Old Phase 1/Phase 2 code (`compute.cu`, `legacy_phase1.*`) removed; Phase 1
+  baseline numbers stay above for reference.
+
+Results, Release:
+
+| start frame | flight | push | brake | verify, 10 orbits (limit 100 +/- 20 km) | search time |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 54.847 h | 3200.00 m/s at 222.81 deg | 1087.96 m/s, prograde | 100.00-100.10 km PASS | 6.1 s |
+| 20000 (2.31 days) | 54.562 h | 3200.00 m/s at 222.90 deg | 1091.43 m/s, prograde | 100.00-100.10 km PASS | 3.9 s |
+
+The near-field result and the full-sum re-flight agree to the shown digits.
+12 of 12 seeds converged (4-5 Newton steps each) at frame 0. The best route uses
+the whole push budget: a faster push shortens the flight, so the limit is active.
+
+Viewer check: `CudaRuntime1.exe --auto-exit 6 --screenshot out/viewer_check.png`
+exited 0 and saved a 2400x1800 image showing Earth, both swarms meeting at the
+arrival point and the route ending in lunar orbit. Debug x64 also builds.
+
+GPU use for step 6: three searches (6 s, 6 s, 4 s) and one 6 s off-screen viewer run.

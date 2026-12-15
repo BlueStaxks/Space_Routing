@@ -9,8 +9,8 @@
 #define C_SPEED 299.792458
 #define TRAIL_LENGTH 2000
 
-// --- FIX: Put the constants directly in the header using constexpr ---
-constexpr int SWARM_SIZE = 128;
+constexpr int SWARM_SIZE = 257;     // 128 forward + 128 backward search paths + the final route
+constexpr int SWARM_POINTS = 1200;  // points per drawn path
 
 // Thread-Safe Globals (Leave these as extern)
 extern std::atomic<int> sharedHistoryHead;

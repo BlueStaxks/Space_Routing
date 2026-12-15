@@ -25,7 +25,9 @@ static void printUsage() {
            "    --bench engine        GPU throughput of the RK4 propagator\n"
            "    --bench swarm         run both swarms at --start-frame, with their checks\n"
            "    --bench match         swarms + matcher, prints the best seeds\n"
+           "    --search              full route search at --start-frame; writes out/route*.bin\n"
            "  --start-frame N         departure frame T0 (default 0)\n"
+           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N\n"
            "  --ephemeris FILE        ephemeris file (default ephemeris.bin)\n"
            "  --out-dir DIR           where outputs go (default out/)\n");
 }
@@ -38,16 +40,20 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
             dst = argv[++i]; return true;
         };
         if (a == "--headless") o.headless = true;
+        else if (a == "--search") o.search = true;
         else if (a == "--bench") { if (!next(o.bench)) return false; }
         else if (a == "--check") { if (!next(o.check)) return false; }
         else if (a == "--start-frame") { std::string v; if (!next(v)) return false; o.startFrame = atoi(v.c_str()); }
+        else if (a == "--auto-exit") { std::string v; if (!next(v)) return false; o.autoExit = atof(v.c_str()); }
+        else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
+        else if (a == "--playback-frame") { std::string v; if (!next(v)) return false; o.playbackFrame = atoi(v.c_str()); }
         else if (a == "--ephemeris") { if (!next(o.ephemeris)) return false; }
         else if (a == "--out-dir") { if (!next(o.outDir)) return false; if (!o.outDir.empty() && o.outDir.back() != '/' && o.outDir.back() != '\\') o.outDir += "/"; }
         else if (a == "--help" || a == "-h") { printUsage(); return false; }
         else { printf("Unknown argument: %s\n", a.c_str()); printUsage(); return false; }
     }
-    if ((!o.bench.empty() || !o.check.empty()) && !o.headless) {
-        printf("--bench and --check need --headless\n");
+    if ((!o.bench.empty() || !o.check.empty() || o.search) && !o.headless) {
+        printf("--bench, --check and --search need --headless\n");
         return false;
     }
     return true;
@@ -59,7 +65,7 @@ static void saveReport(const CliOptions& o, const std::string& name, const std::
     if (FILE* f = fopen(path.c_str(), "w")) { fputs(text.c_str(), f); fclose(f); }
 }
 
-int runHeadless(const CliOptions& o, const double* h_mass, const double* h_radius, const double3* h_spin, NavStartFn) {
+int runHeadless(const CliOptions& o, const double* h_mass, const double* h_radius, const double3* h_spin) {
     (void)h_radius;
     std::filesystem::create_directories(o.outDir.empty() ? "." : o.outDir);
     MissionConfig cfg;
@@ -67,7 +73,11 @@ int runHeadless(const CliOptions& o, const double* h_mass, const double* h_radiu
     if (!eph.load(o.ephemeris, h_mass, h_spin, cfg)) return 1;
 
     int rc = 0;
-    if (!o.check.empty()) {
+    if (o.search) {
+        RouteResult r = runRouteSearch(eph, cfg, o.startFrame, o.outDir, [](const std::string& st) { printf("[search] %s\n", st.c_str()); });
+        rc = (r.found && r.verified) ? 0 : 1;
+    }
+    else if (!o.check.empty()) {
         std::string all, r;
         bool any = false;
         auto run = [&](const char* name, int code) { all += r; rc |= code; any = true; (void)name; };

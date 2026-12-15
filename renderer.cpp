@@ -241,9 +241,8 @@ void setupOpenGLBuffers(GPUResources& res) {
     glBindVertexArray(res.swarmVAO);
     glBindBuffer(GL_ARRAY_BUFFER, res.swarmVBO);
 
-    // We skip every 100 frames to save memory and match your original logic
-    int pointsPerPath = (60480 - 1) / 100 + 1; // Assumes ephemerisFrames is ~60480
-    glBufferData(GL_ARRAY_BUFFER, SWARM_SIZE * pointsPerPath * sizeof(float4), NULL, GL_DYNAMIC_DRAW);
+    // Search paths for display: SWARM_SIZE paths of up to SWARM_POINTS points each (filled from the host).
+    glBufferData(GL_ARRAY_BUFFER, (size_t)SWARM_SIZE * SWARM_POINTS * sizeof(float4), NULL, GL_DYNAMIC_DRAW);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)0);
     glEnableVertexAttribArray(0);
 
@@ -263,22 +262,8 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         glBindVertexArray(res.swarmVAO);
 
         int drawCount = s.swarmPathCount < SWARM_SIZE ? s.swarmPathCount : SWARM_SIZE;
-
-        // --- FIXED: THE PLAYBACK LOGIC ---
-        // Adjust for the 100-frame memory saving stride used in setupOpenGLBuffers
-        int pointsPerPath = (s.ephemerisFrames - 1) / 100 + 1;
-        int framesToDraw = (int)(s.playbackFrame / 100.0);
-
-        // Safety bounds for OpenGL
-        if (framesToDraw < 2) framesToDraw = 2;
-        if (framesToDraw > pointsPerPath) framesToDraw = pointsPerPath;
-
         for (int i = 0; i < drawCount; i++) {
-            // 1. Draw the growing trail behind the ship up to the current time
-            glDrawArrays(GL_LINE_STRIP, i * pointsPerPath, framesToDraw);
-
-            // 2. Draw the "Ship" (a single bright dot at the leading edge of the trail)
-            glDrawArrays(GL_POINTS, (i * pointsPerPath) + framesToDraw - 1, 1);
+            if (s.swarmCounts[i] > 1) glDrawArrays(GL_LINE_STRIP, i * SWARM_POINTS, s.swarmCounts[i]);
         }
     }
 
