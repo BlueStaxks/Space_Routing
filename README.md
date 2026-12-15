@@ -67,6 +67,21 @@ The old J2000 ephemeris (hand-typed starting data) is kept as
 `ephemeris_j2000_legacy.bin`; a file without a `.bodies.txt` beside it is read
 with those old tables. Use any ephemeris with `--ephemeris FILE`.
 
+## Route for any date and time (one command)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\route_at.ps1 -Kst "2026-12-25 18:00"
+```
+
+The time is Korea Standard Time (UTC+9). The script fetches the real state of
+all 29 bodies at that instant from JPL Horizons (UTC is converted to TDB, the
+time scale the physics uses; the conversion is cross-checked against Horizons),
+generates a 7-day ephemeris starting there, compares a 7-day run with Horizons
+(`--check horizons`), searches the route departing at that instant, and prints
+the command to watch it. Everything goes to `out\route_YYYYMMDD_HHMMKST\`
+(`route_summary.txt` has the departure and arrival times). It needs Python 3 and
+internet access; about 20 s of GPU time.
+
 ## Viewer
 
 ```powershell
@@ -86,6 +101,8 @@ forward swarm, orange the backward (time-reversed) swarm.
 | [ / ] | slower / faster playback |
 | 1 | search a new route from the frame on screen (title bar shows progress) |
 | Esc | quit |
+
+The title bar shows the time on screen in KST, UTC and TDB.
 
 Options: `--ephemeris FILE`, `--out-dir DIR` (where routes are read and written),
 `--playback-frame N`, and for unattended checks `--auto-exit S --screenshot FILE.png`

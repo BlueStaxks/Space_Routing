@@ -239,6 +239,23 @@ bool bodySetForEphemeris(const std::string& ephemerisPath, BodySet& b) {
     return true;
 }
 
+double tdbMinusUtc(double jdTdb) {
+    // TAI - UTC steps (JD of the UTC day the new value starts).
+    double taiUtc = 32;
+    if (jdTdb >= 2453736.5) taiUtc = 33;   // 2006-01-01
+    if (jdTdb >= 2454832.5) taiUtc = 34;   // 2009-01-01
+    if (jdTdb >= 2456109.5) taiUtc = 35;   // 2012-07-01
+    if (jdTdb >= 2457204.5) taiUtc = 36;   // 2015-07-01
+    if (jdTdb >= 2457754.5) taiUtc = 37;   // 2017-01-01 (no leap second announced since)
+    return taiUtc + 32.184;
+}
+
+std::string calendarAll(double jdTdb) {
+    double jdUtc = jdTdb - tdbMinusUtc(jdTdb) / 86400.0;
+    std::string kst = calendarTDB(jdUtc + 9.0 / 24.0), utc = calendarTDB(jdUtc), tdb = calendarTDB(jdTdb);
+    return kst.substr(0, 19) + " KST (" + utc.substr(11, 8) + " UTC, " + tdb.substr(11, 8) + " TDB)";
+}
+
 std::string calendarTDB(double jd) {
     // Julian date -> Gregorian calendar (Meeus), TDB.
     double z = floor(jd + 0.5), f = jd + 0.5 - z;

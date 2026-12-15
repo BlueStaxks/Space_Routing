@@ -296,3 +296,29 @@ message and master on Space_Routing was replaced once (force-with-lease from
 a43a8e3 to 781bfb6). File contents, authors and dates are unchanged; the
 commit hashes above were updated to the new history. The old history is kept
 locally as the tag backup/before-attribution-rewrite (not pushed).
+
+## Christmas 2026 run: departure 2026-12-25 18:00 KST
+
+- `tools/fetch_nasa_bodies.py --utc "YYYY-MM-DD HH:MM"`: states at a UTC instant.
+  TDB = UTC + 69.184 s (37 leap seconds + 32.184 s); Horizons' own UT -> TDB
+  conversion agrees within -0.28 ms (checked on Earth's position). Both epochs are
+  written to the data file.
+- `tools/route_at.ps1 -Kst "..."`: fetch, 7-day ephemeris, Horizons check, search,
+  into `out/route_<date>_<time>KST/`. Search output now ends with the departure and
+  arrival times in KST/UTC/TDB; the viewer title shows KST, UTC and TDB.
+
+Results (Release, T0 = 2026-12-25 18:00:00 KST = 09:00:00 UTC = 09:01:09.184 TDB):
+
+| item | value |
+| --- | --- |
+| Horizons check, Moon relative to Earth after 7 days | 0.201 km, 0.72 mm/s: PASS |
+| swarms / matcher / refine | 97 002 forward paths (165 142 pruned), 4 413 960 backward; 4 877 pairs, 64 seeds; 12 of 12 converged |
+| prograde seeds (9) | all to flight 50.701 h, brake 1090.8 m/s |
+| retrograde seeds (3) | all to flight 51.647 h, brake 1079.6 m/s |
+| route | push 3200.00 m/s at 224.7259 deg on the parking orbit (from the Earth-to-Moon direction, in the direction of motion), tilt 0.077 deg |
+| arrival | 2026-12-27 20:42:05 KST, brake 1090.84 m/s into a prograde 100 km lunar orbit |
+| verify, 10 orbits | 99.99-100.12 km: PASS |
+| whole stay to end of data | 117.3 h, 59.8 orbits, 99.98-100.12 km, eccentricity 5.0e-8 -> 2.6e-5 |
+| viewer (off screen, 5 s) | exit 0, route and swarms shown |
+
+GPU use: 5 s ephemeris, 5 s Horizons check, 6 s search, 5 s viewer.

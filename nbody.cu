@@ -228,6 +228,6 @@ bool generateEphemeris(const BodySet& b, double startDay, double days, double dt
     printf("Ephemeris: from %s, fast-forward %.3f days (%lld steps) in %.1f s, recorded %.3f days (%d frames) in %.1f s -> %s\n"
            "  frame 0 = %s; masses, spins and epoch in %s\n",
         b.source.c_str(), startDay, skipSteps, std::chrono::duration<double>(t1 - t0).count(), days, nf,
-        std::chrono::duration<double>(t2 - t1).count(), outPath, calendarTDB(start.epochJD).c_str(), bodySidecar(outPath).c_str());
+        std::chrono::duration<double>(t2 - t1).count(), outPath, calendarAll(start.epochJD).c_str(), bodySidecar(outPath).c_str());
     return true;
 }

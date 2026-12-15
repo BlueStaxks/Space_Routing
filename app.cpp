@@ -288,7 +288,7 @@ int runWindowed(const CliOptions& cli) {
     double* h_mass = bodies.mass; double* h_radius = bodies.radius;
     double3* h_spin = bodies.spin; double3* h_pos = bodies.pos; double3* h_vel = bodies.vel;
     auto frameDate = [&](double frame) {
-        return calendarTDB(bodies.epochJD + (bodies.frame0OffsetSec + frame * 10.0) / 86400.0);
+        return calendarAll(bodies.epochJD + (bodies.frame0OffsetSec + frame * 10.0) / 86400.0);
     };
 
     NavState navState;

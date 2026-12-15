@@ -91,11 +91,19 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
     }
     Ephemeris eph;
     if (!eph.load(o.ephemeris, bodies.mass, bodies.spin, cfg)) return 1;
-    printf("Bodies: %s, frame 0 = %s\n", bodies.source.c_str(), calendarTDB(bodies.epochJD + bodies.frame0OffsetSec / 86400.0).c_str());
+    printf("Bodies: %s, frame 0 = %s\n", bodies.source.c_str(), calendarAll(bodies.epochJD + bodies.frame0OffsetSec / 86400.0).c_str());
 
     int rc = 0;
     if (o.search) {
         RouteResult r = runRouteSearch(eph, cfg, o.startFrame, o.outDir, [](const std::string& st) { printf("[search] %s\n", st.c_str()); });
+        if (r.found) {
+            double jd0 = bodies.epochJD + (bodies.frame0OffsetSec + o.startFrame * eph.dt) / 86400.0;
+            char line[512];
+            snprintf(line, sizeof(line), "departure (push)  %s\narrival (brake)   %s\n",
+                     calendarAll(jd0).c_str(), calendarAll(jd0 + r.verifyFlightTime / 86400.0).c_str());
+            printf("%s", line);
+            if (FILE* f = fopen((o.outDir + "route_summary.txt").c_str(), "a")) { fputs(line, f); fclose(f); }
+        }
         rc = (r.found && r.verified) ? 0 : 1;
     }
     else if (!o.check.empty()) {
