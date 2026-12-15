@@ -156,6 +156,8 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
         if (o.check == "planes" || o.check == "all") run("planes", checkPlanes(eph, cfg, r));
         if (o.check == "lambert" || o.check == "all") run("lambert", checkLambert(r));
         if (o.check == "matcher" || o.check == "all") run("matcher", checkMatcher(eph, cfg, o.startFrame, r));
+        if (o.check == "planetilt" || (o.check == "all" && !targetOrbitsOrigin(eph, cfg, o.startFrame)))
+            run("planetilt", checkPlaneTilt(eph, cfg, o.startFrame, r));
         if (o.check == "arrival" || (o.check == "all" && !targetOrbitsOrigin(eph, cfg, o.startFrame)))
             run("arrival", checkTargetArrival(eph, cfg, o.startFrame, r));
         if (o.check == "all" && std::filesystem::exists(o.horizons)) run("horizons", checkHorizons(o.bodies, o.horizons, r));

@@ -78,7 +78,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         fullFrameState(E, cfg.sunId, fa, s1, sv1); fullFrameState(E, cfg.targetId, fa, t1, tv1);
         double3 v1, v2;
         double muS = G_CONST * eph.mass[cfg.sunId], muE = G_CONST * eph.mass[cfg.earthId], muT = G_CONST * eph.mass[cfg.targetId];
-        if (lambert(e0 - s0, t1 - s1, (fa - f0) * eph.dt, muS, true, v1, v2)) {
+        if (lambert(e0 - s0, t1 - s1, (fa - f0) * eph.dt, muS, true, unit(cross(e0 - s0, ev0 - sv0)), v1, v2)) {
             double vinfE = norm(v1 - (ev0 - sv0)), vinfT = norm(v2 - (tv1 - sv1));
             double push = sqrt(vinfE * vinfE + 2 * muE / cfg.parkingRadius) - sqrt(muE / cfg.parkingRadius);
             double brake = sqrt(vinfT * vinfT + 2 * muT / cfg.targetOrbitRadius) - sqrt(muT / cfg.targetOrbitRadius);
@@ -188,6 +188,16 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         text += "\nNO ROUTE FOUND\n";
     }
 
+    if (r.found && !targetOrbitsOrigin(eph, cfg, f0)) {
+        // Departure and arrival planes (targets beside the origin).
+        Basis Bb = searchBasis(eph, cfg, f0), Ba = arrivalBasis(eph, cfg, f0);
+        double knob = r.gradual ? r.grad.beta : r.beta;
+        double3 an = r.gradual ? r.grad.inst.arrN : r.inst[r.dir > 0 ? 0 : 1].arrN;
+        text += fmt("planes: parking orbit tilted %+.4f deg to Earth's orbital plane (about the Sun-Earth line);\n"
+                    "        arrival orbit %.4f deg to %s's orbital plane (%s)\n",
+                    knob * deg, acos(fmin(1.0, fabs(dot(an, Ba.n)))) * deg, targetName(cfg), r.dir > 0 ? "prograde" : "retrograde");
+        (void)Bb;
+    }
     // Files for the viewer.
     if (r.found) {
         progress("saving");

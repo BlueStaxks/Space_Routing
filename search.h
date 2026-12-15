@@ -28,6 +28,7 @@ Basis searchBasis(const Ephemeris& eph, const MissionConfig& cfg, int f0);
 Basis arrivalBasis(const Ephemeris& eph, const MissionConfig& cfg, int f0);
 // True when the target orbits the origin (inside its Hill sphere), as the Moon does.
 bool targetOrbitsOrigin(const Ephemeris& eph, const MissionConfig& cfg, int f0);
+int checkPlaneTilt(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report);
 
 // Forward swarm from the parking orbit at frame f0.
 void runForwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmResult& out);

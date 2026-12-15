@@ -26,6 +26,7 @@ const char* pathStatusName(int s) {
 Basis searchBasis(const Ephemeris& eph, const MissionConfig& cfg, int f0) {
     Basis B;
     eph.planeBasis(f0, cfg, B.U, B.V, B.n);
+    B.planeTilt = (cfg.planeRule == 1 && !targetOrbitsOrigin(eph, cfg, f0)) ? 1 : 0;
     return B;
 }
 
@@ -151,6 +152,27 @@ struct ConicPrune {
     double muE, muS, tMax;
     double3 E0, VE0;                     // origin, heliocentric
     std::vector<double3> targetAt;       // target position every 2 days from T0
+    // Outgoing asymptote (unit) of the Earth hyperbola and the excess speed; false if bound.
+    static bool asymptote(double muE, double3 r, double3 v, double3& a, double& vinf) {
+        double rn = norm(r), eps = 0.5 * dot(v, v) - muE / rn;
+        if (eps <= 0) return false;
+        double3 h = cross(r, v);
+        double3 ev = (1.0 / muE) * (cross(v, h) - (muE / rn) * r);
+        double e = norm(ev);
+        if (e <= 1) return false;
+        double3 eh = (1.0 / e) * ev, q = unit(cross(h, eh));
+        double c = -1.0 / e, sn = sqrt(1 - c * c);
+        a = c * eh + sn * q; vinf = sqrt(2 * eps);
+        return true;
+    }
+    // Ship's heliocentric conic position k*2 days after T0 (k >= 1); false if it does not escape Earth.
+    bool track(const ShipState& s, std::vector<double3>& R) const {
+        double3 a; double vinf;
+        if (!asymptote(muE, s.r - E0, s.v - VE0, a, vinf)) return false;
+        R.assign(targetAt.size(), E0);
+        for (size_t k = 1; k < targetAt.size(); k++) { double3 V; keplerStep(E0, VE0 + vinf * a, k * 2 * 86400.0, muS, R[k], V); }
+        return true;
+    }
     double miss(const ShipState& s) const {
         double3 r = s.r - (E0), v = s.v - VE0;   // here E0 is still heliocentric; s is heliocentric too
         double rn = norm(r), eps = 0.5 * dot(v, v) - muE / rn;
@@ -229,6 +251,63 @@ static void levelOneHelio(const Ephemeris& eph, const MissionConfig& cfg, int f0
         });
     for (auto& t : pool) t.join();
     for (size_t i = 0; i < all.size(); i++) if (keep[i]) cells.push_back(all[i]);
+}
+
+// Plane-tilt departure (targets beside the origin): (1) a push along the velocity from the tilted parking
+// orbit leaves on an asymptote lying in that orbit's plane, and the plane's tilt to the base plane is the
+// knob (2-body, exact); (2) how far the arrival moves per degree of plane tilt (patched conic), around
+// the push angle that comes nearest the target at a 5.4 km/s push.
+int checkPlaneTilt(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report) {
+    const double deg = 180.0 / kPi;
+    Basis B = searchBasis(eph, cfg, f0);
+    char buf[1024];
+    if (!B.planeTilt) { report = "plane tilt: the target orbits the origin, so the parking plane is not tilted (nothing to check)\n"; return 0; }
+    double muE = G_CONST * eph.mass[cfg.earthId], rp = cfg.parkingRadius, vc = sqrt(muE / rp);
+    double3 zero = make_double3(0, 0, 0);
+    double worstOut = 0, worstTilt = 0;
+    const double psis[8] = { -80, -30, -15, 0, 7, 15, 45, 89 };
+    for (double pd : psis) for (int k = 0; k < 6; k++) for (double dv : { 3.6e-3, 5.4e-3 }) {
+        double psi = pd / deg, th = k * kPi / 3 + 0.2;
+        ShipState s = departureState(B, zero, zero, rp, vc, 0.0, th, dv, psi);
+        Basis D; double tt; departureFrame(B, psi, D, tt);
+        double3 a; double vinf;
+        if (!ConicPrune::asymptote(muE, s.r, s.v, a, vinf)) continue;
+        worstOut = fmax(worstOut, fabs(asin(fmax(-1.0, fmin(1.0, dot(a, D.n))))) * deg);
+        worstTilt = fmax(worstTilt, fabs(acos(fmax(-1.0, fmin(1.0, dot(D.n, B.n)))) * deg - fabs(pd)));
+    }
+    bool pass = worstOut < 1e-9 && worstTilt < 1e-9;
+    // Arrival shift per degree of tilt.
+    MissionConfig cl = cfg;
+    cl.maxFlightDays = fmax(cfg.maxFlightDays, 200.0);   // conics only: the ephemeris length does not matter
+    ConicPrune P = makeConicPrune(eph, cl, f0);
+    const NavFrame& F = eph.nav[f0];
+    double3 eP = F.p[NB_EARTH] - F.p[NB_SUN], eV = F.v[NB_EARTH] - F.v[NB_SUN];
+    double dv = 5.4e-3, bestTh = 0, bestMiss = 1e300, bestPsi = 0;
+    for (int pi = -15; pi <= 15; pi++)
+        for (int k = 0; k < 1440; k++) {
+            double th = k * kPi / 720, m = P.miss(departureState(B, eP, eV, rp, vc, 0.0, th, dv, pi / deg));
+            if (m < bestMiss) { bestMiss = m; bestTh = th; bestPsi = pi / deg; }
+        }
+    std::vector<double3> R0, Rp, Rm;
+    P.track(departureState(B, eP, eV, rp, vc, 0.0, bestTh, dv, bestPsi), R0);
+    P.track(departureState(B, eP, eV, rp, vc, 0.0, bestTh, dv, bestPsi + 1 / deg), Rp);
+    P.track(departureState(B, eP, eV, rp, vc, 0.0, bestTh, dv, bestPsi - 1 / deg), Rm);
+    size_t kBest = 1; double dBest = 1e300;
+    for (size_t k = 1; k < R0.size(); k++) { double d = norm(R0[k] - P.targetAt[k]); if (d < dBest) { dBest = d; kBest = k; } }
+    double shift = 0.5 * (norm(Rp[kBest] - R0[kBest]) + norm(Rm[kBest] - R0[kBest]));
+    double3 a0, a1; double v0, v1;
+    ShipState s0 = departureState(B, zero, zero, rp, vc, 0.0, bestTh, dv, bestPsi), s1 = departureState(B, zero, zero, rp, vc, 0.0, bestTh, dv, bestPsi + 1 / deg);
+    ConicPrune::asymptote(muE, s0.r, s0.v, a0, v0); ConicPrune::asymptote(muE, s1.r, s1.v, a1, v1);
+    double3 nE = B.n;
+    snprintf(buf, sizeof(buf),
+             "plane tilt (2-body): push along the velocity from the tilted parking orbit, 96 cases (tilt -80 to +89 deg):\n"
+             "  asymptote out of the tilted plane %.2e deg, plane tilt vs knob %.2e deg  %s (limit 1e-9 deg)\n"
+             "  arrival shift (patched conic, push 5.4 km/s, nearest at angle %.2f deg, tilt %+.0f deg, miss %.0f Mm at day %d):\n"
+             "    per degree of plane tilt: %.0f Mm at %s; asymptote turns %.3f deg; asymptote %.3f deg out of Earth's orbit plane\n",
+             worstOut, worstTilt, pass ? "PASS" : "FAIL", bestTh * deg, bestPsi * deg, bestMiss, (int)(2 * kBest),
+             shift, targetName(cfg), acos(fmin(1.0, dot(a0, a1))) * deg, asin(fabs(dot(a0, nE))) * deg);
+    report = buf;
+    return pass ? 0 : 1;
 }
 
 static const int kBatch = 32768;   // keep each launch well under the Windows GPU watchdog

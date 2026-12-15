@@ -130,14 +130,16 @@ static void fixedSteps(const G& g, ShipState& s, double dur, double hMax, std::v
 template <class F>
 static ShipState timedPush(const F& f, const Ephemeris& eph, const MissionConfig& cfg, const Basis& B, int f0,
                            double th, double dv1, double beta, double acc, std::vector<ShipState>* st, double* arc) {
-    ShipState s = departure(eph, cfg, B, f0, th, 0.0, 0.0);
+    ShipState s = departure(eph, cfg, B, f0, th, 0.0, beta);
     if (st) st->push_back(s);
-    ThrustForce<F> thr{ f, NB_EARTH, 1.0, acc, beta, B.n };
+    Basis D; double tilt;
+    departureFrame(B, beta, D, tilt);
+    ThrustForce<F> thr{ f, NB_EARTH, 1.0, acc, tilt, D.n };
     fixedSteps(thr, s, dv1 / acc, cfg.burnStepMax, st);
     if (arc) {
         NearState n = navSample(f.nav, s.t);
         double3 d = s.r - n.p[NB_EARTH];
-        double a = atan2(dot(d, B.V), dot(d, B.U)) - th;
+        double a = atan2(dot(d, D.V), dot(d, D.U)) - th;
         *arc = a - 2 * kPi * floor(a / (2 * kPi));
     }
     double tNext = ceil(s.t / eph.dt - 1e-9) * eph.dt;
@@ -474,8 +476,10 @@ std::vector<GradualRoute> solveGradualRoutes(const Ephemeris& eph, const Mission
         g.brakeAtPeri = brakeA;
         {   // Gravity loss of the push: energy (2-body, Earth) right after the burn vs an instant push.
             ShipForceNear fn{ eph.hostNav() };
-            ShipState sp = departure(eph, cfg, B, f0, g.theta, 0.0, 0.0);
-            ThrustForce<ShipForceNear> thr{ fn, NB_EARTH, 1.0, acc, g.beta, B.n };
+            ShipState sp = departure(eph, cfg, B, f0, g.theta, 0.0, g.beta);
+            Basis D; double tilt;
+            departureFrame(B, g.beta, D, tilt);
+            ThrustForce<ShipForceNear> thr{ fn, NB_EARTH, 1.0, acc, tilt, D.n };
             fixedSteps(thr, sp, g.tau1, cfg.burnStepMax, nullptr);
             NearState n = navSample(fn.nav, sp.t);
             double3 d = sp.r - n.p[NB_EARTH], v = sp.v - n.v[NB_EARTH];

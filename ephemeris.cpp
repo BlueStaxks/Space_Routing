@@ -116,9 +116,21 @@ void Ephemeris::freeDevice() {
 void Ephemeris::planeBasis(int frame, const MissionConfig& cfg, double3& U, double3& V, double3& n) const {
     double3 r1 = bodyPos(cfg.targetId, frame) - bodyPos(cfg.earthId, frame);
     if (cfg.planeRule == 1) {
-        // Universal rule: the plane of the target's motion relative to the origin at T0,
-        // n = (r_target - r_origin) x (v_target - v_origin).
+        // Universal rule, by hierarchy. A target that orbits the origin (inside its Hill sphere, the
+        // Moon): their mutual orbital plane, n = (r_target - r_origin) x (v_target - v_origin), U toward
+        // the target. Origin and target orbiting the same parent (Earth and Mars around the Sun): the
+        // origin's own orbital plane about the parent at T0, U along the parent-to-origin line.
         FullEphem E = hostFull();
+        double3 ps, vs, pe, ve;
+        fullFrameState(E, cfg.sunId, frame, ps, vs);
+        fullFrameState(E, cfg.earthId, frame, pe, ve);
+        double hill = norm(pe - ps) * cbrt(mass[cfg.earthId] / (3 * mass[cfg.sunId]));
+        if (norm(r1) >= hill) {
+            n = unit(cross(pe - ps, ve - vs));
+            U = unit(pe - ps);
+            V = cross(n, U);
+            return;
+        }
         double3 pt, vt, po, vo;
         fullFrameState(E, cfg.targetId, frame, pt, vt);
         fullFrameState(E, cfg.earthId, frame, po, vo);

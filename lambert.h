@@ -12,12 +12,12 @@ inline void lambertStumpff(double z, double& C, double& S) {
 }
 
 // r1, r2 relative to the central body, dt > 0, mu its gravitational parameter. prograde: the transfer
-// turns the same way as the z axis (h.z > 0). Returns false when it does not converge.
-inline bool lambert(double3 r1, double3 r2, double dt, double mu, bool prograde, double3& v1, double3& v2) {
+// turns the same way as the reference normal nRef (h . nRef > 0). Returns false when it does not converge.
+inline bool lambert(double3 r1, double3 r2, double dt, double mu, bool prograde, double3 nRef, double3& v1, double3& v2) {
     double R1 = norm(r1), R2 = norm(r2);
     double c = fmax(-1.0, fmin(1.0, dot(r1, r2) / (R1 * R2)));
     double dth = acos(c);
-    double cz = cross(r1, r2).z;
+    double cz = dot(cross(r1, r2), nRef);
     if ((prograde && cz < 0) || (!prograde && cz >= 0)) dth = 2 * 3.14159265358979323846 - dth;
     double A = sin(dth) * sqrt(R1 * R2 / (1 - cos(dth)));
     auto y = [&](double z) { double C, S; lambertStumpff(z, C, S); return R1 + R2 + A * (z * S - 1) / sqrt(C); };

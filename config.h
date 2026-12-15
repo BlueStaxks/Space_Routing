@@ -62,6 +62,8 @@ struct MissionConfig {
                                             //      distance within this angle of the Moon
     double fwdPruneApogeeMargin = 30.0;     // Mm: 2-body apogee may fall this far short of the sphere
     // Universal protocol (both targets). Tilt: push tilt out of the parking plane (Moon: none).
+    // Departure tilt: for a target beside the origin (Mars) the parking plane's tilt about the Sun-Earth
+    // line; for the Moon a push tilt (not swept: level 1 has only 0).
     double fwdTiltStep = 0.0;               // rad, level 1 (0: tilt is not a dimension)
     double fwdTiltHalf = 0.0;               // rad, level 1 covers -half..+half (extended where the best cells touch the edge)
     double fwdPruneMiss = 0.0;              // Mm: heliocentric targets, prune paths whose patched conic misses by more
@@ -146,7 +148,7 @@ inline void setTarget(MissionConfig& c, TargetBody t) {
         // parking angle moves the arrival about 4.5 Gm, 1 degree of tilt about 0.9 Gm, 20 m/s of push
         // about 0.5 Gm along the path; the sphere is 0.58 Gm. Level 1 is coarse; zoom does the rest.
         c.fwdThetaCount = 360; c.fwdDvStep0 = 0.020e-3; c.fwdDvStepGrowth = 1e9; c.fwdDvBelowMin = 0.050e-3;
-        c.fwdTiltStep = 1.0 * 3.141592653589793 / 180; c.fwdTiltHalf = 6.0 * 3.141592653589793 / 180;
+        c.fwdTiltStep = 1.0 * 3.141592653589793 / 180; c.fwdTiltHalf = 15.0 * 3.141592653589793 / 180;
         c.fwdPruneMiss = 20000.0; c.fwdZoomMiss1 = 8000.0; c.fwdNeedHits = 300;
         c.bwdT2FirstHours = 60 * 24.0; c.bwdT2StepHours = 96.0; c.bwdThetaCount = 36; c.bwdDvStep = 0.1e-3;
         c.bwdTiltStep = 10.0 * 3.141592653589793 / 180; c.bwdTiltHalf = 20.0 * 3.141592653589793 / 180;

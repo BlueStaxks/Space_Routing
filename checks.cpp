@@ -250,14 +250,16 @@ int checkPlanes(const Ephemeris& eph, const MissionConfig& cfg, std::string& rep
     basis(1, 4, U2, V2, n2);
     double3 nEarth = orbitNormal(cfg.earthId, cfg.sunId), nMars = orbitNormal(4, cfg.sunId);
     double moonDiff = acos(fmin(1.0, dot(n0, n1))) * deg;
-    bool pass = moonDiff < 1.0 && fabs(dot(U1, n1)) < 1e-12 && fabs(norm(V1) - 1) < 1e-12;
+    double marsToEarth = acos(fmin(1.0, fabs(dot(n2, nEarth)))) * deg;
+    double3 pS, vS, pE, vE; fullFrameState(E, cfg.sunId, 0, pS, vS); fullFrameState(E, cfg.earthId, 0, pE, vE);
+    bool pass = moonDiff < 1.0 && fabs(dot(U1, n1)) < 1e-12 && fabs(norm(V1) - 1) < 1e-12 &&
+                marsToEarth < 1e-6 && norm(U2 - unit(pE - pS)) < 1e-12;
     report = fmt("planes: parking plane rules at frame 0\n"
                  "  Moon: universal rule (relative motion at T0) vs original rule (positions now and 3 days later): %.4f deg apart"
                  " (limit 1 deg)  %s\n"
-                 "  Mars: universal plane tilted %.3f deg to Earth's orbit plane, %.3f deg to Mars's;"
-                 " Earth to Mars direction %.3f deg out of Earth's orbit plane\n",
-                 moonDiff, pass ? "PASS" : "FAIL", acos(fmin(1.0, fabs(dot(n2, nEarth)))) * deg,
-                 acos(fmin(1.0, fabs(dot(n2, nMars)))) * deg, asin(fabs(dot(U2, nEarth))) * deg);
+                 "  Mars (same parent, the Sun): base plane = Earth's orbit plane, %.2e deg off it, tilt axis along Sun to Earth;"
+                 " Mars's orbit plane is %.3f deg from it\n",
+                 moonDiff, pass ? "PASS" : "FAIL", marsToEarth, acos(fmin(1.0, fabs(dot(n2, nMars)))) * deg);
     return pass ? 0 : 1;
 }
 

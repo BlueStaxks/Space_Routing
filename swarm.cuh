@@ -31,11 +31,29 @@ struct TraceSink {
 };
 
 // Plane basis and body states the start states need.
-struct Basis { double3 U, V, n; };
+// planeTilt 1 (target beside the origin, e.g. Mars): the departure knob beta tilts the parking orbit
+// plane itself about U (the Sun-to-Earth line), and the push stays along the velocity. planeTilt 0
+// (Moon): the parking orbit stays in the base plane and beta tilts the push out of it.
+struct Basis { double3 U, V, n; int planeTilt = 0; };
 
-// Departure from the circular parking orbit: position angle theta, push dv1 (tilted beta out of plane).
-HD inline ShipState departureState(const Basis& B, double3 earthP, double3 earthV, double radius, double vCirc,
-                                   double t0, double theta, double dv1, double beta) {
+// Parking-orbit frame and thrust tilt for the departure knob beta.
+HD inline void departureFrame(const Basis& B, double beta, Basis& D, double& thrustTilt) {
+    D = B;
+    thrustTilt = beta;
+    if (B.planeTilt) {
+        double c = cos(beta), s = sin(beta);
+        D.V = c * B.V + s * B.n;
+        D.n = c * B.n - s * B.V;
+        thrustTilt = 0.0;
+    }
+}
+
+// Departure from the circular parking orbit: position angle theta, push dv1, departure knob beta
+// (see Basis::planeTilt).
+HD inline ShipState departureState(const Basis& B0, double3 earthP, double3 earthV, double radius, double vCirc,
+                                   double t0, double theta, double dv1, double beta0) {
+    Basis B; double beta;
+    departureFrame(B0, beta0, B, beta);
     double3 radial = cos(theta) * B.U + sin(theta) * B.V;
     double3 tang = -sin(theta) * B.U + cos(theta) * B.V;
     ShipState s;

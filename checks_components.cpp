@@ -19,7 +19,7 @@ static const double kPi = 3.14159265358979323846;
 int checkLambert(std::string& report) {
     double3 r1 = make_double3(5000, 10000, 2100), r2 = make_double3(-14600, 2500, 7000);
     double3 v1, v2;
-    bool ok = lambert(r1, r2, 3600.0, 398600.0, true, v1, v2);
+    bool ok = lambert(r1, r2, 3600.0, 398600.0, true, make_double3(0, 0, 1), v1, v2);
     double3 e1 = make_double3(-5.9925, 1.9254, 3.2456), e2 = make_double3(-3.3125, -4.1966, -0.38529);
     double d1 = ok ? norm(v1 - e1) : 1e9, d2 = ok ? norm(v2 - e2) : 1e9;
     bool pass = ok && d1 < 1e-3 && d2 < 1e-3;   // the book gives 4 to 5 digits

@@ -583,3 +583,31 @@ relative to the origin at departure.
 
 Not yet run: any Mars search, the 202-day Mars ephemeris, the Mars zoom and refine on real data,
 and the JPL comparison over the full flight length.
+
+### Stage 2 change: the departure plane by hierarchy, and plane tilt as the third dimension
+
+- **Base plane.** It depends on how the target relates to the origin:
+  - A target that orbits the origin (the Moon) uses their mutual orbital plane, as before.
+  - Origin and target that orbit the same parent (Earth and Mars around the Sun) use the origin's own
+    orbital plane around that parent at T0. U points along the Sun-to-Earth line.
+
+  The earlier rule (the target's position and relative velocity) was nearly degenerate for two
+  planets: it put the Mars parking plane 10.7° off Earth's orbital plane.
+- **Third dimension for Mars: the parking orbit's own tilt.** The orbit rotates about the
+  Sun-to-Earth line, and the push stays along the velocity, so there is no plane-change loss. Tilts
+  from -90° to +90° reach every direction in the sky. Level 1 covers ±15° in 1° steps, and edge
+  growth extends it. A tilted push (the old third dimension) moved the asymptote only about 0.34° per
+  degree and cost perigee speed.
+- **Moon.** The parking orbit stays in the Earth-Moon plane, and the small push tilt stays the
+  out-of-plane unknown, as before. The Christmas route is unchanged: 52.772 h, PASS.
+- **Refine, timed burns, pruning, verify.** For Mars the out-of-plane unknown is the plane tilt, and
+  the timed push burns along the velocity in the tilted plane. The route report gives the parking
+  plane's tilt to Earth's orbital plane and the arrival orbit's tilt to Mars's orbital plane.
+
+| Test | Result |
+| --- | --- |
+| `--check planes` | Mars base plane 0 off Earth's orbital plane; Mars's orbital plane 1.848° from it; Moon 0.0173° from the old rule, PASS |
+| `--check planetilt` (2-body) | 96 cases, tilts -80° to +89°: asymptote out of the tilted plane 1.7e-14°, plane tilt equals the knob to 5.5e-14°, PASS |
+| Patched conic at a 5.4 km/s push | nearest at angle 266°, tilt +12°: 179 Mm from Mars at day 138; asymptote 5.68° out of Earth's orbital plane; the arrival moves 474 Mm per degree of tilt, and the asymptote turns 0.48° per degree |
+| Moon Christmas SIM | 52.772 h, PASS, 16.7 s; `--check all` (Moon) all PASS |
+| Mars arrival, Lambert, matcher | PASS, unchanged |
