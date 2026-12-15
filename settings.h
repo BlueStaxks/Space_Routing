@@ -48,6 +48,9 @@ struct RunSettings {
     std::string viewFrame = "persistent"; // interplanetary trip: persistent | sun | earth | mars (V key)
     bool viewFineTune = true;             // fine-tune paths (F key)
     double viewMouseSensitivity = 0.0017; // radians of camera turn per pixel of mouse movement
+    bool viewMarkers = true;              // rings marking bodies too small to see (B key)
+    std::string viewWindow = "maximized"; // maximized | fullscreen | window (F11 toggles full screen)
+    int viewWindowWidth = 1600, viewWindowHeight = 1200;   // for "window"
 
     MissionConfig cfg;                    // ADVANCED block (search tuning)
 };

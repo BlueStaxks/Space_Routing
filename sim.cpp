@@ -134,6 +134,9 @@ std::vector<std::string> validateSettings(const RunSettings& s) {
         e.push_back("viewFrame \"" + s.viewFrame + "\" must be persistent, sun, earth or mars");
     if (!(s.viewSpeed >= 0 && s.viewSpeed <= 500000)) e.push_back("viewSpeed must be 0 (automatic) to 500000");
     if (!(s.viewCameraDistanceMm > 0)) e.push_back("viewCameraDistanceMm must be above 0");
+    if (s.viewWindow != "maximized" && s.viewWindow != "fullscreen" && s.viewWindow != "window")
+        e.push_back("viewWindow \"" + s.viewWindow + "\" must be maximized, fullscreen or window");
+    if (s.viewWindowWidth < 320 || s.viewWindowHeight < 240) e.push_back("viewWindowWidth / viewWindowHeight must be at least 320 x 240");
     if (!(s.viewMouseSensitivity > 0 && s.viewMouseSensitivity <= 0.05)) e.push_back("viewMouseSensitivity must be above 0 and at most 0.05");
     const MissionConfig& c = s.cfg;
     if (c.fwdThetaCount < 8 || c.fwdThetaCount > 65536) e.push_back("ADVANCED fwdThetaCount must be 8 to 65536");
@@ -315,5 +318,7 @@ int runFromSettings(const RunSettings& s, const CliOptions* extra) {
     if (cli.frameMode < 0) cli.frameMode = s.viewFrame == "sun" ? 1 : s.viewFrame == "earth" ? 2 : s.viewFrame == "mars" ? 3 : 0;
     cli.showFine = s.viewFineTune;
     cli.mouseSensitivity = s.viewMouseSensitivity;
+    cli.showMarkers = s.viewMarkers;
+    cli.windowMode = s.viewWindow; cli.windowW = s.viewWindowWidth; cli.windowH = s.viewWindowHeight;
     return runWindowed(cli);
 }

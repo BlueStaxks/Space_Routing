@@ -30,6 +30,27 @@ glm::vec3 camTarget = glm::vec3(0.0f, 0.0f, 0.0f);
 float lastX = 512, lastY = 384;
 bool firstMouse = true;
 
+// F11: borderless full screen on the monitor the window is mostly on, and back to the window it was.
+void toggleFullscreen(GLFWwindow* window) {
+    static int wx = 100, wy = 100, ww = 1600, wh = 1200;
+    if (glfwGetWindowMonitor(window)) {
+        glfwSetWindowMonitor(window, NULL, wx, wy, ww, wh, 0);
+        return;
+    }
+    glfwGetWindowPos(window, &wx, &wy); glfwGetWindowSize(window, &ww, &wh);
+    int n = 0; GLFWmonitor** ms = glfwGetMonitors(&n);
+    GLFWmonitor* best = glfwGetPrimaryMonitor(); long bestArea = -1;
+    for (int i = 0; i < n; i++) {
+        int mx, my; glfwGetMonitorPos(ms[i], &mx, &my);
+        const GLFWvidmode* m = glfwGetVideoMode(ms[i]);
+        long ox = std::max(0, std::min(wx + ww, mx + m->width) - std::max(wx, mx));
+        long oy = std::max(0, std::min(wy + wh, my + m->height) - std::max(wy, my));
+        if (ox * oy > bestArea) { bestArea = ox * oy; best = ms[i]; }
+    }
+    const GLFWvidmode* m = glfwGetVideoMode(best);
+    glfwSetWindowMonitor(window, best, 0, 0, m->width, m->height, m->refreshRate);
+}
+
 void mouse_callback(GLFWwindow* window, double xpos, double ypos) {
     if (firstMouse) { lastX = xpos; lastY = ypos; firstMouse = false; }
     float xoffset = xpos - lastX;
@@ -434,6 +455,10 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
         else s.playbackSpeed = s.speedBeforeRealTime;
     }
     if (edge(GLFW_KEY_SPACE, spWas)) s.paused = !s.paused;
+    static bool bWas = false;
+    if (edge(GLFW_KEY_B, bWas)) s.showMarkers = !s.showMarkers;   // B: body markers on / off
+    static bool f11Was = false;
+    if (edge(GLFW_KEY_F11, f11Was)) toggleFullscreen(window);
     static bool lWas = false;
     if (edge(GLFW_KEY_L, lWas)) s.lightDelay = !s.lightDelay;
     // V: drawing frame of an interplanetary trip: persistent -> Sun -> Earth -> target -> persistent.
@@ -471,7 +496,13 @@ int runWindowed(const CliOptions& cli) {
     // Unattended runs (--auto-exit) never show a window: they render off screen into a framebuffer object.
     const bool offscreen = cli.autoExit > 0;
     if (offscreen) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(4 * 600, 3 * 600, "Full Solar System Orbit", NULL, NULL);
+    // On screen: maximized (default), borderless full screen on the main monitor, or a window of the set
+    // size; F11 toggles full screen. Off screen: a fixed 2400 x 1800 framebuffer, as before.
+    if (!offscreen && cli.windowMode == "maximized") glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
+    int winW = offscreen ? 4 * 600 : cli.windowMode == "window" ? cli.windowW : 1600;
+    int winH = offscreen ? 3 * 600 : cli.windowMode == "window" ? cli.windowH : 1200;
+    GLFWwindow* window = glfwCreateWindow(winW, winH, "Full Solar System Orbit", NULL, NULL);
+    if (!offscreen && cli.windowMode == "fullscreen") toggleFullscreen(window);
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);   // vsync: at most one frame per screen refresh (without it the GPU ran flat out)
     glfwSetCursorPosCallback(window, mouse_callback);
@@ -519,6 +550,7 @@ int runWindowed(const CliOptions& cli) {
     navState.cfg = cli.cfg;
     navState.swarmMode = cli.swarmMode;
     navState.lightDelay = cli.lightDelay;
+    navState.showMarkers = cli.showMarkers;
     navState.showFine = cli.showFine;
     if (cli.mouseSensitivity > 0) mouseSensitivity = (float)cli.mouseSensitivity;
     GPUResources resources;
@@ -779,19 +811,36 @@ int runWindowed(const CliOptions& cli) {
                     A[0] = (float)rl.x; A[1] = (float)rl.y; A[2] = (float)rl.z;
                     A[3] = (float)(rl.x - (double)A[0]); A[4] = (float)(rl.y - (double)A[1]); A[5] = (float)(rl.z - (double)A[2]);
                 }
+                // Rings: pixels to Mm at a distance d: d * tan(22.5 deg) / (half the framebuffer height).
+                int fbHnow = fbH;
+                if (!offscreen) { int w = 0; glfwGetFramebufferSize(window, &w, &fbHnow); if (fbHnow <= 0) fbHnow = 1; }
+                const double mmPerPx = std::tan(glm::radians(22.5)) / (0.5 * fbHnow);
+                const glm::dvec3 cam(camRel.x, camRel.y, camRel.z);
+                navState.rings.clear();
+                auto ring = [&](double3 rel, double radius, float color) {
+                    navState.rings.insert(navState.rings.end(), { (float)rel.x, (float)rel.y, (float)rel.z, (float)radius, color });
+                };
                 // Persistent: faint ghosts where the cruise line ends: Earth where it was when the ship
                 // left its sphere (once it has), the target where it will be when the ship enters its sphere.
-                navState.ghostCount = 0;
                 if (interplanetary && navState.frameMode == 0 && route.loaded) {
                     auto ghost = [&](int body, double t, float color) {
                         double3 b, v; fullSample(E, body, t, b, v);
-                        float* G = navState.ghost[navState.ghostCount++];
-                        G[0] = (float)(b.x - origin.x); G[1] = (float)(b.y - origin.y); G[2] = (float)(b.z - origin.z);
-                        G[3] = (float)bodies.radius[body]; G[4] = color;
+                        double3 rl = make_double3(b.x - origin.x, b.y - origin.y, b.z - origin.z);
+                        double d = glm::length(glm::dvec3(rl.x, rl.y, rl.z) - cam);
+                        ring(rl, std::max(1.5 * bodies.radius[body], 9.0 * d * mmPerPx), color);
                     };
                     if (routeExitT > 0 && nowSec > routeExitT) ghost(3, routeExitT, 47.0f);
                     if (routeEntryT > 0 && nowSec < routeEntryT) ghost(tgt, routeEntryT, 48.0f);
                 }
+                // Body markers: the Sun, the planets and the Moon, when drawn smaller than 3 pixels across.
+                if (navState.showMarkers)
+                    for (int id = 0; id <= 9; id++) {
+                        double3 b = lerpAt(resources.d_history + (size_t)id * resources.historyFrames);
+                        double3 rl = make_double3(b.x - origin.x, b.y - origin.y, b.z - origin.z);
+                        double d = glm::length(glm::dvec3(rl.x, rl.y, rl.z) - cam);
+                        if (!(d > 0) || bodies.radius[id] / (d * mmPerPx) >= 1.5) continue;
+                        ring(rl, 5.0 * d * mmPerPx, (float)id);
+                    }
             }
             double3 h_anchorPos = lerpAt(resources.d_history + (size_t)navState.trailFocusID * resources.historyFrames);
             double3 rel = make_double3(h_anchorPos.x - origin.x, h_anchorPos.y - origin.y, h_anchorPos.z - origin.z);
@@ -806,7 +855,14 @@ int runWindowed(const CliOptions& cli) {
         glm::vec3 cameraPos = calculateCameraPos(cachedCamTarget, camDistance, camPitch, camYaw);
         // Near plane follows the camera's height above the target's surface (zoomed in to 1 km it is 100 m).
         float nearPlane = std::min(0.1f, std::max(1e-5f, 0.5f * (navState.focusCameraID == 99 ? 0.5f * camDistance : camDistance - camMinDistance + 0.001f)));
-        glm::mat4 projection = glm::perspective(glm::radians(45.0f), 1024.0f / 768.0f, nearPlane, 100000000.0f);
+        // The window can be resized, maximized or full screen: viewport and aspect follow it.
+        float aspect = 1024.0f / 768.0f;
+        if (!offscreen) {
+            int w = 0, h = 0;
+            glfwGetFramebufferSize(window, &w, &h);
+            if (w > 0 && h > 0) { glViewport(0, 0, w, h); aspect = (float)w / (float)h; }
+        }
+        glm::mat4 projection = glm::perspective(glm::radians(45.0f), aspect, nearPlane, 100000000.0f);
         glm::mat4 view = glm::lookAt(cameraPos, cachedCamTarget, glm::vec3(0.0f, 1.0f, 0.0f));
 
         glUseProgram(trailShaderProgram);

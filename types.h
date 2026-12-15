@@ -69,8 +69,11 @@ struct NavState {
     std::vector<int> pieceFirst, pieceCount, pieceBody;
     std::vector<double> pieceT0, pieceT1;
     std::vector<float> pieceFade, pieceAnchor;
-    int ghostCount = 0;
-    float ghost[2][5] = {};           // faint body outlines: position relative to the camera target, radius, colour id
+    // Rings facing the camera: x, y, z relative to the camera target, radius (Mm), colour id. Body
+    // markers (a body drawn smaller than 3 pixels gets a hollow ring of fixed size, B toggles) and,
+    // in persistent drawing, faint ghosts where the cruise line ends.
+    std::vector<float> rings;
+    bool showMarkers = true;
     int pathPieces[512][2] = {};                // per path: [first, end) into the piece lists
     float shipMarkerMm = 0.03f;      // drawn ship marker radius (Mm); shrinks when the camera follows it closely
     bool lightDelay = false;         // L: draw bodies where they appear (light travel time) instead of geometric

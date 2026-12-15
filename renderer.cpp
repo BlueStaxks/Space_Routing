@@ -312,32 +312,33 @@ static void drawPathPieces(const NavState& s, GLuint sh, int i, bool fade) {
         glDrawArrays(GL_LINE_STRIP, s.pieceFirst[p], s.pieceCount[p]);
     }
 }
-// Faint outlines of a body (persistent drawing: where the cruise line ends), facing the camera.
-static void drawGhosts(const NavState& s, GLuint sh, const glm::mat4& view) {
-    if (s.ghostCount == 0) return;
+// Rings facing the camera (body markers and ghosts; see NavState::rings).
+static void drawRings(const NavState& s, GLuint sh, const glm::mat4& view) {
+    const int nr = (int)s.rings.size() / 5;
+    if (nr == 0) return;
     static GLuint vao = 0, vbo = 0;
-    const int K = 64;
+    static int cap = 0;
+    const int K = 48;
     if (!vao) {
         glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo);
         glBindVertexArray(vao); glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, 2 * K * sizeof(float) * 4, NULL, GL_DYNAMIC_DRAW);
         glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
         glEnableVertexAttribArray(0);
     }
-    glm::mat4 inv = glm::inverse(view);
-    glm::vec3 cam(inv[3]), right(view[0][0], view[1][0], view[2][0]), up(view[0][1], view[1][1], view[2][1]);
+    glm::vec3 right(view[0][0], view[1][0], view[2][0]), up(view[0][1], view[1][1], view[2][1]);
     std::vector<float> v;
-    for (int g = 0; g < s.ghostCount; g++) {
-        glm::vec3 c(s.ghost[g][0], s.ghost[g][1], s.ghost[g][2]);
-        float r = std::max(1.5f * s.ghost[g][3], 0.012f * glm::length(c - cam));
+    for (int g = 0; g < nr; g++) {
+        const float* R = &s.rings[5 * g];
+        glm::vec3 c(R[0], R[1], R[2]);
         for (int k = 0; k < K; k++) {
             float a = 6.2831853f * k / K;
-            glm::vec3 p = c + r * (cosf(a) * right + sinf(a) * up);
-            v.insert(v.end(), { p.x, p.y, p.z, s.ghost[g][4] });
+            glm::vec3 p = c + R[3] * (cosf(a) * right + sinf(a) * up);
+            v.insert(v.end(), { p.x, p.y, p.z, R[4] });
         }
     }
     glBindVertexArray(vao);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    if ((int)v.size() > cap) { cap = (int)v.size(); glBufferData(GL_ARRAY_BUFFER, cap * sizeof(float), NULL, GL_DYNAMIC_DRAW); }
     glBufferSubData(GL_ARRAY_BUFFER, 0, v.size() * sizeof(float), v.data());
     glUniform3f(glGetUniformLocation(sh, "anchorHi"), 0, 0, 0);
     glUniform3f(glGetUniformLocation(sh, "anchorLo"), 0, 0, 0);
@@ -345,7 +346,7 @@ static void drawGhosts(const NavState& s, GLuint sh, const glm::mat4& view) {
     glUniform1f(glGetUniformLocation(sh, "glideK"), 0.0f);
     glVertexAttrib4f(1, 0, 0, 0, 0);
     glVertexAttrib4f(2, 0, 0, 0, 0);
-    for (int g = 0; g < s.ghostCount; g++) glDrawArrays(GL_LINE_LOOP, g * K, K);
+    for (int g = 0; g < nr; g++) glDrawArrays(GL_LINE_LOOP, g * K, K);
 }
 
 void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& view, GLuint planetShader, GLuint trailShader, glm::vec3 trailAnchor) {
@@ -441,8 +442,8 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         }
     }
 
-    // --- 4b. GHOSTS (persistent drawing: where the cruise line ends) ---
-    drawGhosts(s, trailShader, view);
+    // --- 4b. BODY MARKERS AND GHOSTS ---
+    drawRings(s, trailShader, view);
     glBindVertexArray(res.trailVAO);
 
     // --- 5. SHIP TRAIL ---

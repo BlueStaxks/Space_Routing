@@ -206,6 +206,8 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 | H | coarse swarm paths: dim (default) / hidden / full brightness |
 | F | fine-tune paths (green) on / off |
 | L | light-delay view on / off (off by default; see below) |
+| B | body markers on / off: a ring of fixed size marks the Sun, a planet or the Moon when it is under 3 pixels across (`s.viewMarkers`) |
+| F11 | full screen on the monitor the window is on, and back (`s.viewWindow`: "maximized" by default, "fullscreen" or "window" with `s.viewWindowWidth` x `s.viewWindowHeight`) |
 | 1 | search a new route from the moment on screen (title bar shows progress) |
 | Esc | quit |
 

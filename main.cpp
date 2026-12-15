@@ -34,7 +34,7 @@ static RunSettings settings() {
     //  Moon orbit 20 to 500 km, Mars orbit 100 to 5000 km. Push 3.2 km/s = 305 s and brake 5.25 km/s = 500 s at 10.5 m/s^2.
     //  Auto ephemeris = longest flight + 10 target orbits + half a day. Stored frame: 10 to 600 s (integration stays at 10 s).
 
-    // Viewer at start (keys change them while it runs: [ ] R Space H L F V; camera E M A(Mars) U(Sun) S).
+    // Viewer at start (keys change them while it runs: [ ] R Space H L F V B F11; camera E M A(Mars) U(Sun) S).
     s.viewSpeed = 0;                          // playback speed, multiple of real time (1 = real time; 0 = the whole flight in about a minute)
     s.viewSwarms = "dim";                     // coarse swarm paths not chosen: "dim", "hidden" or "full" (H key)
     s.viewLightDelay = false;                 // true: bodies where their light shows them (L key)
@@ -42,6 +42,9 @@ static RunSettings settings() {
     s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
     s.viewFrame = "persistent";               // Mars trip: "persistent" (departure on Earth, arrival on Mars, cruise around the Sun), or all around "sun", "earth" or "mars" (V key)
     s.viewFineTune = true;                    // show the fine-tune paths (green: the refine's trial flights; F key)
+    s.viewMarkers = true;                     // a ring marks the Sun, a planet or the Moon when it is smaller than 3 pixels on screen (B key)
+    s.viewWindow = "maximized";               // viewer window: "maximized" (fills the screen, with title bar), "fullscreen" or "window" (F11 toggles full screen)
+    s.viewWindowWidth = 1600; s.viewWindowHeight = 1200;   // size for "window", pixels
     s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians (was 0.005)
 
     // =====================================================================================
@@ -90,6 +93,8 @@ int main(int argc, char** argv) {
     cli.cfg = missionConfig(s);
     cli.showFine = s.viewFineTune;
     cli.mouseSensitivity = s.viewMouseSensitivity;
+    cli.showMarkers = s.viewMarkers;
+    cli.windowMode = s.viewWindow; cli.windowW = s.viewWindowWidth; cli.windowH = s.viewWindowHeight;
     if (!parseCli(argc, argv, cli)) return 2;
     if (cli.runSettings) {
         if (cli.mode == "sim") s.mode = RunMode::SIM;

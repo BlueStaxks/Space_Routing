@@ -12,6 +12,9 @@ struct CliOptions {
     bool lightDelay = false;  // viewer: light-delay view at start
     bool showFine = true;     // viewer: fine-tune paths shown at start
     double mouseSensitivity = 0; // viewer: radians per pixel (0: default)
+    bool showMarkers = true;  // viewer: rings marking bodies drawn smaller than 3 pixels (B key)
+    std::string windowMode = "maximized";   // viewer window: maximized | fullscreen | window (F11 toggles full screen)
+    int windowW = 1600, windowH = 1200;     // size for "window"
     bool headless = false;
     bool search = false;      // --search
     std::string bench;        // --bench <name>
