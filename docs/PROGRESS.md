@@ -128,3 +128,17 @@ Results, Release, T0 = frame 0 (`--headless --bench swarm`):
 | step 4 done-check | 50 backward paths flown forward again return to their lunar orbit within 0.24 m (limit 10 m) |
 
 GPU use for steps 3-4: four `--bench swarm` runs of about 7 s each.
+
+## Step 5: matcher
+
+- `matcher.cpp`: forward and backward crossings are projected on the T0 plane
+  basis (in-plane position angle on the sphere, in-plane radial and tangential
+  velocity, crossing time; out-of-plane gap kept aside). Backward records are
+  sorted by 4-D cell key (cells = tolerances 2 Mm / 50 m/s / 1 h); each forward
+  record looks in its 81 neighbouring cells, keeps the shortest-flight partner
+  inside tolerance, and the forward records are ranked by flight time t2 - T0.
+  Tolerances double (up to 3 times) only if nothing matches.
+- Result at T0 = frame 0 (`--bench match`): 0.37 s, 23 379 pairs tested, 5 150
+  within the starting tolerances (no loosening), 64 seeds. Best seeds: flight
+  54 h (t2 grid is 2 h), push 3199.4 m/s at 222.6 deg, brake about 1105 m/s,
+  prograde lunar orbit; gaps 0-2 Mm, 33-46 m/s, 0.5-0.9 h; out-of-plane gap < 0.01 Mm.

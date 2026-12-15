@@ -24,6 +24,7 @@ static void printUsage() {
            "    --check kepler|roundtrip|forcesplit|mercury|all\n"
            "    --bench engine        GPU throughput of the RK4 propagator\n"
            "    --bench swarm         run both swarms at --start-frame, with their checks\n"
+           "    --bench match         swarms + matcher, prints the best seeds\n"
            "  --start-frame N         departure frame T0 (default 0)\n"
            "  --ephemeris FILE        ephemeris file (default ephemeris.bin)\n"
            "  --out-dir DIR           where outputs go (default out/)\n");
@@ -98,6 +99,26 @@ int runHeadless(const CliOptions& o, const double* h_mass, const double* h_radiu
         }
         rc |= checkBackFlight(eph, cfg, o.startFrame, bwd, r); text += r;
         saveReport(o, "bench_swarm", text);
+    }
+    else if (o.bench == "match") {
+        SwarmResult fwd, bwd;
+        runForwardSwarm(eph, cfg, o.startFrame, fwd);
+        runBackwardSwarm(eph, cfg, o.startFrame, bwd);
+        MatchResult m = matchSwarms(eph, cfg, o.startFrame, fwd, bwd, 64);
+        char b[512];
+        std::string text = swarmSummary("forward", fwd) + swarmSummary("backward", bwd);
+        snprintf(b, sizeof(b), "matcher: %.2f s, %lld pairs tested, %lld within tolerance (%.1f Mm, %.0f m/s, %.1f h; loosened %d times), %zu seeds\n",
+                 m.seconds, m.pairsTested, m.pairsWithin, m.tolUsed.pos, m.tolUsed.vel * 1e6, m.tolUsed.time / 3600, m.loosenings, m.seeds.size());
+        text += b;
+        for (size_t i = 0; i < m.seeds.size() && i < 10; i++) {
+            const Seed& s = m.seeds[i];
+            snprintf(b, sizeof(b), "  #%zu flight %.2f h | push %.1f m/s at %.1f deg | brake %.0f m/s, dir %+d | gap %.2f Mm, %.0f m/s, %.2f h, z %.2f Mm\n",
+                     i + 1, s.flightTime / 3600, s.fwd.k1 * 1e6, s.fwd.k0 * 57.29578, s.bwd.k2 * 1e6, s.bwd.dir,
+                     s.dPos, s.dVel * 1e6, s.dTime / 3600, s.dZ);
+            text += b;
+        }
+        rc |= m.seeds.empty();
+        saveReport(o, "bench_match", text);
     }
     else if (!o.bench.empty()) { printf("Unknown bench: %s\n", o.bench.c_str()); rc = 2; }
     else { printf("Nothing to do. Give --bench or --check.\n"); rc = 2; }

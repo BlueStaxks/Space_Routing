@@ -32,3 +32,31 @@ std::vector<TracedPath> traceForward(Ephemeris& eph, const MissionConfig& cfg, i
 std::vector<TracedPath> traceBackward(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<CrossingRecord>& recs);
 
 const char* pathStatusName(int s);
+
+// ---------------------------------------------------------------------------
+// Matcher (CPU): pairs a forward and a backward crossing with the same position on the
+// sphere, the same velocity and the same time. Ranked by flight time, shortest first.
+// ---------------------------------------------------------------------------
+struct MatchTolerance {
+    double pos = 2.0;        // Mm, along the sphere (in-plane angle x radius)
+    double vel = 0.05e-3;    // Mm/s (50 m/s), radial and tangential in-plane components
+    double time = 3600.0;    // s
+};
+
+struct Seed {
+    CrossingRecord fwd, bwd;
+    double flightTime;       // t2 - T0
+    double dPos, dVel, dTime;   // in-plane mismatch
+    double dZ, dVz;          // out-of-plane gap (removed by refine)
+};
+
+struct MatchResult {
+    std::vector<Seed> seeds;     // best first
+    MatchTolerance tolUsed;
+    long long pairsTested = 0, pairsWithin = 0;
+    int loosenings = 0;
+    double seconds = 0;
+};
+
+MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
+                        const SwarmResult& fwd, const SwarmResult& bwd, int keep);

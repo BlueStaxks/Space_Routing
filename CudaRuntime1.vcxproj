@@ -151,6 +151,7 @@
     <ClCompile Include="headless.cpp" />
     <ClCompile Include="globals.cpp" />
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="matcher.cpp" />
     <ClCompile Include="renderer.cpp" />
     <ClCompile Include="solar_system_data.cpp" />
   </ItemGroup>
