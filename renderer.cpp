@@ -460,7 +460,17 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
     glBindVertexArray(res.trailVAO);
 
     // --- 5. SHIP TRAIL ---
+    // The ship's points are relative to the trail body, like the planet trails: drawRings set the anchor
+    // to 0 (rings are around the camera target), so set the trail body's anchor again, or the trail would
+    // be drawn around the camera target (the ship, when the camera follows it).
     if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr) {
+        glUseProgram(trailShader);
+        glUniform3f(glGetUniformLocation(trailShader, "anchorHi"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
+        glUniform3f(glGetUniformLocation(trailShader, "anchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
+        glUniform1f(glGetUniformLocation(trailShader, "glideK"), 0.0f);
+        glUniform1f(glGetUniformLocation(trailShader, "fadeR"), 0.0f);
+        glVertexAttrib4f(1, 0, 0, 0, 0);
+        glVertexAttrib4f(2, 0, 0, 0, 0);
         glBindVertexArray(res.shipTrailVAO);
 
         if (s.validTrailPoints < TRAIL_LENGTH) {
