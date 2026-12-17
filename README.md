@@ -330,7 +330,7 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 | E / M / A / U / S | camera follows Earth / Moon / Mars / Sun / ship (the title shows which, and how far) |
 | T / Y | Moon trip: trails relative to Earth / Sun |
 | V | Mars trip: drawing frame Sun (default) / Earth / Mars (see below) |
-| [ / ] | slower / faster: 1, 2, 5, 10, 20, 50 ... 500000 x real time |
+| [ / ] | slower / faster: 1, 2, 5, 10, 20, 50 ... 100,000,000 x real time |
 | R | jump to 1x real time, and back |
 | Space | pause / resume |
 | H | coarse swarm paths: dim (default) / hidden / full brightness (Mars trip: full also shows every backward path, see below) |

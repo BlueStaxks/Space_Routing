@@ -136,7 +136,7 @@ std::vector<std::string> validateSettings(const RunSettings& s) {
         e.push_back("viewCamera \"" + s.viewCamera + "\" must be earth, moon, mars, saturn, titan, sun or ship");
     if (s.viewFrame != "sun" && s.viewFrame != "earth" && s.viewFrame != "mars")
         e.push_back("viewFrame \"" + s.viewFrame + "\" must be sun, earth or mars");
-    if (!(s.viewSpeed >= 0 && s.viewSpeed <= 500000)) e.push_back("viewSpeed must be 0 (automatic) to 500000");
+    if (!(s.viewSpeed >= 0 && s.viewSpeed <= 1e8)) e.push_back("viewSpeed must be 0 (automatic) to 100000000");
     if (!(s.viewCameraDistanceMm > 0)) e.push_back("viewCameraDistanceMm must be above 0");
     if (s.viewWindow != "maximized" && s.viewWindow != "fullscreen" && s.viewWindow != "window")
         e.push_back("viewWindow \"" + s.viewWindow + "\" must be maximized, fullscreen or window");

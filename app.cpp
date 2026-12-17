@@ -116,6 +116,13 @@ struct SearchJob {
 // Route files are read from and written to --out-dir (default out/).
 static std::string kOutDir = "out/";
 
+// Playback speed for the title: 20,000,000x (digits grouped by thousands).
+static std::string speedText(double v) {
+    std::string d = std::to_string((long long)llround(v)), o;
+    for (size_t i = 0; i < d.size(); i++) { if (i && (d.size() - i) % 3 == 0) o += ','; o += d[i]; }
+    return o + "x";
+}
+
 static bool readRouteInfo(ViewerRoute& r) {
     FILE* f = fopen((std::string(kOutDir) + "route_info.txt").c_str(), "r");
     if (!f) return false;
@@ -432,10 +439,10 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
     }
 
     // Speed
-    // Speed, as a multiple of real time: [ ] step through 1, 2, 5, 10, 20, 50 ... 500000 (one step per press),
+    // Speed, as a multiple of real time: [ ] step through 1, 2, 5, 10, 20, 50 ... 100000000 (one step per press),
     // R jumps to 1x and back, Space pauses.
     static const double kSpeeds[] = { 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
-                                      100000, 200000, 500000 };
+                                      100000, 200000, 500000, 1e6, 2e6, 5e6, 1e7, 2e7, 5e7, 1e8 };
     const int nSpeeds = (int)(sizeof(kSpeeds) / sizeof(kSpeeds[0]));
     auto edge = [&](int key, bool& was) { bool d = glfwGetKey(window, key) == GLFW_PRESS; bool e = d && !was; was = d; return e; };
     static bool upWas = false, downWas = false, rWas = false, spWas = false;
@@ -710,7 +717,7 @@ int runWindowed(const CliOptions& cli) {
                     }
                 }
                 ss
-                   << " | " << std::setprecision(0) << navState.playbackSpeed << "x"
+                   << " | " << speedText(navState.playbackSpeed)
                    << (navState.paused ? " | PAUSED" : "")
                    << (navState.lightDelay ? " | light delay on (L)" : " | light delay off (L)") << cameraText();
                 if (interplanetary) {
@@ -719,7 +726,7 @@ int runWindowed(const CliOptions& cli) {
                 }
             } else {
                 ss << "NAV | " << frameDate(navState.playbackFrame)
-                   << " | speed " << std::setprecision(0) << navState.playbackSpeed << "x real time"
+                   << " | speed " << speedText(navState.playbackSpeed) << " real time"
                    << (navState.paused ? " | PAUSED" : "") << cameraText() << " | press 1 to search a route from here";
             }
             glfwSetWindowTitle(window, ss.str().c_str());
