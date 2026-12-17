@@ -6,6 +6,7 @@
 #include "checks.h"
 #include "bench_engine.h"
 #include "search.h"
+#include "titan_seed.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -43,7 +44,8 @@ static void printUsage() {
            "  --lunar-alt-km KM       target orbit altitude (also --target-alt-km; Moon default 100, 20-500; Mars 300, 100-5000)\n"
            "  --target moon|mars      destination for checks and tests (default: the SETTINGS block's)\n"
            "  --frame-step S          stored ephemeris frame step for --generate-ephemeris (default 10 s)\n"
-           "  --saturn-j2             --generate-ephemeris with Saturn's flattening (J2)\n");
+           "  --saturn-j2             --generate-ephemeris with Saturn's flattening (J2)\n"
+           "  --titan-seed FILE       fly a tools/route_designer.py Titan seed (FILE.seed.txt) in the full force model and close it\n");
 }
 
 bool parseCli(int argc, char** argv, CliOptions& o) {
@@ -83,6 +85,7 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--generate-ephemeris") { o.generate = true; o.headless = true; }
         else if (a == "--start-day") { std::string v; if (!next(v)) return false; o.startDay = atof(v.c_str()); }
         else if (a == "--saturn-j2") o.saturnJ2 = 1;
+        else if (a == "--titan-seed") { if (!next(o.titanSeed)) return false; o.headless = true; }
         else if (a == "--frame-step") { std::string v; if (!next(v)) return false; o.frameStep = atof(v.c_str()); }
         else if (a == "--days") { std::string v; if (!next(v)) return false; o.days = atof(v.c_str()); }
         else if (a == "--out") { if (!next(o.genOut)) return false; }
@@ -125,6 +128,7 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
         saveReport(o, "check_horizons", r);
         return rc;
     }
+    if (!o.titanSeed.empty()) return runTitanSeed(o.titanSeed, o.ephemeris, bodies, o.outDir);
     Ephemeris eph;
     if (!eph.load(o.ephemeris, bodies.mass, bodies.spin, cfg)) return 1;
     printf("Bodies: %s, frame 0 = %s\n", bodies.source.c_str(), calendarAll(bodies.epochJD + bodies.frame0OffsetSec / 86400.0).c_str());

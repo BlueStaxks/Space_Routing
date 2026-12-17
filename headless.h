@@ -37,6 +37,7 @@ struct CliOptions {
     double startDay = 0;      // --start-day D
     double days = 7;          // --days N
     int saturnJ2 = 0;         // --saturn-j2: Saturn's flattening in --generate-ephemeris
+    std::string titanSeed;    // --titan-seed FILE: fly and close the route designer's Titan seed (titan_seed.cpp)
     double frameStep = 10;    // --frame-step S: stored seconds per ephemeris frame (a multiple of the 10 s integration step)
     std::string genOut;       // --out FILE (must not exist outside out/)
     std::string bodies = "data/bodies_2026-01-01.txt";      // --bodies FILE|legacy: start data for --generate-ephemeris

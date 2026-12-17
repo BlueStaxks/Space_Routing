@@ -102,6 +102,24 @@ The old J2000 ephemeris (hand-typed starting data) is kept as
 `ephemeris_j2000_legacy.bin`; a file without a `.bodies.txt` beside it is read
 with those old tables. Use any ephemeris with `--ephemeris FILE`.
 
+## Titan route tools (work in progress)
+
+`tools/route_designer.py` picks the dates of a route to Titan before any full-physics search
+(two-body legs, instant pushes, flybys as instant turns). It never aims the search. Cases:
+`--case mars-check` (reproduces the Mars trip: 145.6 days, push 5.35, brake 5.25),
+`--case loop` (push, one deep-space push, Earth slingshot, Saturn) and `--case venus`
+(Earth-Venus-Earth-Saturn, with resonant Earth-Earth and Venus-Venus legs). Limits:
+`--push-max`, `--mid-max` (the one middle push), `--brake-max`, `--earth-min-alt`,
+`--venus-min-alt`, `--target-alt` (Titan orbit, default 1000 km). The Titan brake uses the
+real arrival geometry: Titan circles in Saturn's equator (its 0.3 degree tilt ignored), so a
+ship arriving out of that plane meets Titan's orbit only at a node and brakes harder
+(at 9.08 km/s: 5.26 km/s in the equator, 6.05 km/s at 23 degrees out of it).
+
+`CudaRuntime1.exe --titan-seed FILE.seed.txt --ephemeris FILE` flies the designer's loop route
+in the full force model (all 29 bodies at 1.5PN plus Saturn's J2 on the ship, CPU) and closes it by
+multiple shooting, then fits the limits for instant pushes with room for the timed burns
+(push 5.44, brake 5.20 km/s) and moves the arrival as early as they allow.
+
 ## Change and run (Visual Studio)
 
 Open the solution and edit the SETTINGS block at the top of `main.cpp`. Then press
