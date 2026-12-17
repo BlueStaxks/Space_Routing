@@ -102,7 +102,7 @@ The old J2000 ephemeris (hand-typed starting data) is kept as
 `ephemeris_j2000_legacy.bin`; a file without a `.bodies.txt` beside it is read
 with those old tables. Use any ephemeris with `--ephemeris FILE`.
 
-## Titan route tools (work in progress)
+## Titan route tools
 
 `tools/route_designer.py` picks the dates of a route to Titan before any full-physics search
 (two-body legs, instant pushes, flybys as instant turns). It never aims the search. Cases:
@@ -119,6 +119,57 @@ ship arriving out of that plane meets Titan's orbit only at a node and brakes ha
 in the full force model (all 29 bodies at 1.5PN plus Saturn's J2 on the ship, CPU) and closes it by
 multiple shooting, then fits the limits for instant pushes with room for the timed burns
 (push 5.44, brake 5.20 km/s) and moves the arrival as early as they allow.
+
+`CudaRuntime1.exe --titan-timed titan_seed.txt --ephemeris FILE --out-dir DIR` then turns the
+seed into timed burns (engine 10.5 m/s^2): the push along the Earth-relative velocity, the middle
+push in a fixed direction centred on its time, the brake against the Titan-relative velocity. It
+closes them as a chain, fine-tunes the whole route as one flight (the middle push is re-aimed from
+the state actually reached) and checks it with all 29 bodies at half the step and 10 Titan orbits.
+
+### Titan from the SETTINGS block
+
+Set `s.target = Target::TITAN;` in `main.cpp`. The Titan limits are their own lines:
+`s.titan.orbitAltKm` (1000), `s.titan.maxPushKms` (5.5), `s.titan.maxMiddleKms` (1.5),
+`s.titan.maxBrakeKms` (5.25), `s.titan.earthPassMinKm` (300), `s.titan.departureWindow`
+(`"2027-01-01,2027-12-31"`, UTC), with `s.parkingAltKm` and `s.engineAccelMs2` shared.
+`pushStartKst` is not used: the departure is searched in the window.
+
+- **SIM** runs: bodies file (load or build) -> route designer -> full-physics seed -> timed burns,
+  fine-tune and the 29-body check -> viewer. With the bodies file saved it takes about 10 minutes (designer 7, seed 1, burns and check 2).
+- **VIEW** opens the saved route for these settings at once.
+
+Only a route that passes the 29-body check is saved. Its folder is
+`out\bodies\<bodies file>\titan_park.._orbit.._push.._mid.._brake.._pass.._acc.._<year>\`
+(`design.json`, `titan_seed.txt`, `titan_route.txt`, `route.bin`, `route_swarm.bin`, `route_info.txt`).
+
+**How this route was found.** The route designer fixes the dates and the sequence; the
+full-physics fine-tune closes it. The swarm search (unaimed swarms from the parking orbit, the
+Earth pass and the Titan orbit) has not been run for Titan yet; the viewer title says so.
+
+**Approximations.** Saturn's flattening is J2 only (no higher terms, no rings). Titan has no
+atmosphere in the model, so the orbit altitude is limited only by the 100 km floor. Titan's
+0.3 degree tilt to Saturn's equator is ignored by the designer (not by the full physics).
+
+**Step size.** This route magnifies an early error about 100 million times by Titan, so the
+ship's step is much finer than for the Moon or Mars (eta 0.0015 for the flight, 0.00075 for the
+check, burns in 1 s and 0.5 s steps). The check also compares the two flights.
+
+### Bodies file (Titan)
+
+The 29 bodies are simulated once for 2981 days (2027-01-01 to 2035-03-01; the latest arrivals
+plus 10 orbits), integrated at 10 s and stored every 600 s with Saturn's J2:
+`out\bodies\20270101_0000UTC_2981d_600s_j2\ephemeris.bin` (about 300 MB; with the JPL start
+state `bodies.txt` and the `.bodies.txt` side file). Its header records the start, the step, the
+physics and the starting data, and the SIM reads it to decide:
+
+- a saved file that covers the span (frames 600 s or finer, J2 on) is loaded:
+  `Loaded bodies from <file> (built <date>, <span>, frame step 600 s)`;
+- if none covers it, or `s.rebuildBodies = true;`, the SIM downloads the JPL start state for
+  January 1 of the window's year and builds a new one (about 60 minutes on this machine):
+  `Building bodies (expected about 60 minutes) ...`. A recorded file is never overwritten;
+  a rebuild goes into a new folder with the time added. Delete old folders by hand to free disk.
+
+The Moon and Mars targets keep their own ephemeris files and are not affected.
 
 ## Change and run (Visual Studio)
 
@@ -224,6 +275,10 @@ what is shown (see above).
   Each is flown from the push to its first perilune. At most 240 are drawn.
 - **Lighting:** planets and moons are lit from the Sun as drawn, with a faint night side; the Sun is unlit at full brightness.
 - **Ship:** a small white diamond of fixed size on screen (6 pixels from centre to corner), never mistaken for a body.
+- **Titan route:** the route line is the flight itself (not rebuilt from frames); three magenta
+  burns (push, middle push, brake). A yellow ring marks the middle push and a cyan ring the
+  Earth pass. Keys **G** (Saturn camera) and **N** (Titan camera); `V` frame Titan draws every
+  line around Titan. Lines are drawn around the Sun by default and nothing changes on its own.
 
 Playback runs on the wall clock: speed N means N simulated seconds per real second.
 Positions are interpolated between the 10 s frames, so 1x moves smoothly. The

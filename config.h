@@ -124,13 +124,14 @@ struct MissionConfig {
 constexpr double kParkAltMinKm = 150.0, kParkAltMaxKm = 2000.0;
 constexpr double kLunarAltMinKm = 20.0, kLunarAltMaxKm = 500.0;
 constexpr double kMarsAltMinKm = 100.0, kMarsAltMaxKm = 5000.0;
+constexpr double kTitanAltMinKm = 100.0, kTitanAltMaxKm = 10000.0;   // Titan: the model has no atmosphere (the real haze reaches ~1200 km)
 constexpr double kMuMoon = 4.9028e-6;   // G * Moon mass (Mm^3/s^2), for the swarm setup only
 
-enum TargetBody { TARGET_MOON = 0, TARGET_MARS = 1 };
-inline const char* targetName(const MissionConfig& c) { return c.targetId == 4 ? "Mars" : "Moon"; }
-inline const char* targetAdj(const MissionConfig& c) { return c.targetId == 4 ? "Mars" : "lunar"; }
-inline double targetAltMinKm(const MissionConfig& c) { return c.targetId == 4 ? kMarsAltMinKm : kLunarAltMinKm; }
-inline double targetAltMaxKm(const MissionConfig& c) { return c.targetId == 4 ? kMarsAltMaxKm : kLunarAltMaxKm; }
+enum TargetBody { TARGET_MOON = 0, TARGET_MARS = 1, TARGET_TITAN = 2 };
+inline const char* targetName(const MissionConfig& c) { return c.targetId == 4 ? "Mars" : c.targetId == 16 ? "Titan" : "Moon"; }
+inline const char* targetAdj(const MissionConfig& c) { return c.targetId == 4 ? "Mars" : c.targetId == 16 ? "Titan" : "lunar"; }
+inline double targetAltMinKm(const MissionConfig& c) { return c.targetId == 4 ? kMarsAltMinKm : c.targetId == 16 ? kTitanAltMinKm : kLunarAltMinKm; }
+inline double targetAltMaxKm(const MissionConfig& c) { return c.targetId == 4 ? kMarsAltMaxKm : c.targetId == 16 ? kTitanAltMaxKm : kLunarAltMaxKm; }
 
 // Switches the target body. Moon: the values above (unchanged). Mars: body 4, radius and GM from
 // NAIF (pck00011, gm_de440), sphere of influence a (m/M)^(2/5) = 577 Mm, escape from Earth is
@@ -155,6 +156,15 @@ inline void setTarget(MissionConfig& c, TargetBody t) {
         c.bwdZoomPos = 300.0; c.bwdZoomVel = 0.3e-3; c.bwdZoomTime = 2 * 86400.0;
         c.matchTolPos = 30.0; c.matchTolVel = 0.05e-3; c.matchTolTime = 6 * 3600.0; c.matchTolZ = 30.0;
         c.bwdDvMin = (std::sqrt(2.0) - 1.0) * std::sqrt(c.targetGM / c.targetOrbitRadius) - 0.01e-3;
+    } else if (t == TARGET_TITAN) {
+        // Titan: body 16, radius 2574.73 km and GM 8978.14 km^3/s^2 (NAIF pck00011, gm_de440); sphere of
+        // influence around Saturn a (m/M)^(2/5) = 43 Mm. The route is found by tools/route_designer.py and
+        // --titan-seed / --titan-timed (titan_seed.cpp), not by the Moon/Mars swarm search.
+        c.targetId = 16; c.targetRadius = 2.57473; c.targetGM = 8.97814e-6;
+        c.targetOrbitRadius = c.targetRadius + 1.0;
+        c.targetSphereRadius = 43.0;
+        c.escapeRadius = 1e12;
+        c.stepMaxK = 512;
     } else {
         MissionConfig d;
         c.targetId = d.targetId; c.targetRadius = d.targetRadius; c.targetGM = d.targetGM;

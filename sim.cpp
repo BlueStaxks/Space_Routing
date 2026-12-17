@@ -11,7 +11,10 @@
 #include "search.h"
 #include "nbody.cuh"
 #include "solar_system_data.h"
+#include "titan_seed.h"
+#include "ephemeris.h"
 #include <chrono>
+#include <fstream>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -128,8 +131,9 @@ std::vector<std::string> validateSettings(const RunSettings& s) {
     }
     if (s.viewSwarms != "dim" && s.viewSwarms != "hidden" && s.viewSwarms != "full")
         e.push_back("viewSwarms \"" + s.viewSwarms + "\" must be dim, hidden or full");
-    if (s.viewCamera != "earth" && s.viewCamera != "moon" && s.viewCamera != "mars" && s.viewCamera != "sun" && s.viewCamera != "ship")
-        e.push_back("viewCamera \"" + s.viewCamera + "\" must be earth, moon, mars, sun or ship");
+    if (s.viewCamera != "earth" && s.viewCamera != "moon" && s.viewCamera != "mars" && s.viewCamera != "sun" && s.viewCamera != "ship" &&
+        s.viewCamera != "saturn" && s.viewCamera != "titan")
+        e.push_back("viewCamera \"" + s.viewCamera + "\" must be earth, moon, mars, saturn, titan, sun or ship");
     if (s.viewFrame != "sun" && s.viewFrame != "earth" && s.viewFrame != "mars")
         e.push_back("viewFrame \"" + s.viewFrame + "\" must be sun, earth or mars");
     if (!(s.viewSpeed >= 0 && s.viewSpeed <= 500000)) e.push_back("viewSpeed must be 0 (automatic) to 500000");
@@ -214,8 +218,159 @@ static double since(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Titan (s.target = Target::TITAN). The bodies are simulated once into one reusable file under
+// out/bodies/ (8.2 years from January 1 of the departure window's year, 600 s frames, Saturn's J2);
+// a SIM uses any saved file that covers the span (its header says what it holds) unless
+// s.rebuildBodies is set. Then: route designer -> full-physics seed (--titan-seed) -> timed burns,
+// one-flight fine-tune and the 29-body check with 10 Titan orbits (--titan-timed) -> viewer.
+// Route folder: out/bodies/<file>/titan_park.._orbit.._push.._mid.._brake.._pass.._acc../
+// ---------------------------------------------------------------------------------------------
+static const double kTitanSpanDays = 2981;   // 2027-01-01 .. 2035-03-01: the latest arrivals plus orbits
+
+static double jdOfUtcDate(int y, int m, int d) {   // 00:00 UTC (Meeus), then TT/TDB is ~69 s later
+    if (m <= 2) { y--; m += 12; }
+    int A = y / 100, B = 2 - A + A / 4;
+    return floor(365.25 * (y + 4716)) + floor(30.6001 * (m + 1)) + d + B - 1524.5;
+}
+
+static int runTitan(const RunSettings& s, const CliOptions* extra) {
+    auto t0 = std::chrono::steady_clock::now();
+    const TitanSettings& T = s.titan;
+    std::vector<std::string> e;
+    int y0, m0, d0, y1, m1, d1;
+    if (sscanf(T.departureWindow.c_str(), "%d-%d-%d,%d-%d-%d", &y0, &m0, &d0, &y1, &m1, &d1) != 6 || y0 < 2000 || y1 < y0)
+        e.push_back("titan.departureWindow \"" + T.departureWindow + "\" must look like \"2027-01-01,2027-12-31\"");
+    if (!(T.orbitAltKm >= kTitanAltMinKm && T.orbitAltKm <= kTitanAltMaxKm)) e.push_back("titan.orbitAltKm must be 100 to 10000 km");
+    if (!(s.parkingAltKm >= kParkAltMinKm && s.parkingAltKm <= kParkAltMaxKm)) e.push_back("parkingAltKm must be 150 to 2000 km");
+    if (!(T.maxPushKms > 3.5 && T.maxPushKms <= 12)) e.push_back("titan.maxPushKms must be above 3.5 and at most 12 km/s");
+    if (!(T.maxMiddleKms >= 0 && T.maxMiddleKms <= 5)) e.push_back("titan.maxMiddleKms must be 0 to 5 km/s");
+    if (!(T.maxBrakeKms > 1 && T.maxBrakeKms <= 12)) e.push_back("titan.maxBrakeKms must be above 1 and at most 12 km/s");
+    if (!(T.earthPassMinKm >= 100)) e.push_back("titan.earthPassMinKm must be at least 100 km");
+    if (!(s.engineAccelMs2 >= 1 && s.engineAccelMs2 <= 100)) e.push_back("engineAccelMs2 must be 1 to 100 m/s^2");
+    if (!e.empty()) {
+        printf("The SETTINGS block in main.cpp has %d problem%s:\n", (int)e.size(), e.size() > 1 ? "s" : "");
+        for (auto& p : e) printf("  - %s\n", p.c_str());
+        pauseIfInteractive(extra); return 2;
+    }
+    const double needStart = jdOfUtcDate(y0, 1, 1) + 69.184 / 86400.0, needEnd = needStart + kTitanSpanDays - 0.5;
+    printf("%s Titan | departure window %s UTC | parking orbit %g km, Titan orbit %g km | push <= %g, middle push <= %g, brake <= %g km/s,"
+           " Earth pass >= %g km, engine %g m/s^2\n", s.mode == RunMode::SIM ? "SIM" : "VIEW", T.departureWindow.c_str(), s.parkingAltKm,
+           T.orbitAltKm, T.maxPushKms, T.maxMiddleKms, T.maxBrakeKms, T.earthPassMinKm, s.engineAccelMs2);
+
+    // 1. A saved bodies file that covers the span (600 s frames or finer, Saturn's J2).
+    std::string ephPath;
+    std::error_code ec;
+    if (!s.rebuildBodies && fs::exists("out/bodies", ec))
+        for (auto& d : fs::directory_iterator("out/bodies", ec)) {
+            fs::path p = d.path() / "ephemeris.bin";
+            if (!fs::exists(p, ec) || !fs::exists(bodySidecar(p.string()), ec)) continue;
+            std::ifstream in(p, std::ios::binary);
+            EphHeader h;
+            if (!readEphemerisHeader(in, p.string(), h) || h.version < 2) continue;
+            double end = h.key.startJD + (h.numFrames - 1) * h.dt / 86400.0;
+            if (!(h.key.physicsFlags & 1) || h.dt > 600 || h.key.startJD > needStart + 1e-6 || end < needEnd) continue;
+            ephPath = p.generic_string();
+            printf("[1/4] Loaded bodies from %s (built %s, %s to %s, frame step %g s)\n", ephPath.c_str(), h.key.built,
+                   calendarAll(h.key.startJD).substr(0, 10).c_str(), calendarAll(end).substr(0, 10).c_str(), h.dt);
+            break;
+        }
+    char dn[128];
+    snprintf(dn, sizeof dn, "out/bodies/%04d0101_0000UTC_%gd_600s_j2/", y0, kTitanSpanDays);
+    std::string dataDir = ephPath.empty() ? std::string(dn) : fs::path(ephPath).parent_path().generic_string() + "/";
+    if (ephPath.empty()) {
+        if (s.mode == RunMode::VIEW) {
+            printf("VIEW: there is no saved bodies file for this window. Set MODE to RunMode::SIM in main.cpp first.\n");
+            pauseIfInteractive(extra); return 1;
+        }
+        ephPath = dataDir + "ephemeris.bin";
+        if (fs::exists(ephPath, ec)) {   // never overwrite a recorded file: build beside it
+            char sfx[32]; std::time_t now = std::time(nullptr); std::tm lt; localtime_s(&lt, &now);
+            strftime(sfx, sizeof sfx, "_%Y%m%d_%H%M%S/", &lt);
+            dataDir.pop_back(); dataDir += sfx; ephPath = dataDir + "ephemeris.bin";
+        }
+        fs::create_directories(dataDir);
+        printf("[1/4] Building bodies (expected about 60 minutes): JPL start state %04d-01-01 00:00 UTC, %g days, 29 bodies at 1.5PN with"
+               " Saturn's J2, integrated at 10 s, stored every 600 s -> %s\n", y0, kTitanSpanDays, ephPath.c_str());
+        if (system("python --version >NUL 2>&1") != 0) { printf("Python is not installed or not on PATH.\n"); pauseIfInteractive(extra); return 1; }
+        char cmd[512];
+        snprintf(cmd, sizeof cmd, "python tools\\fetch_nasa_bodies.py --utc \"%04d-01-01 00:00:00\" --out \"%sbodies.txt\" --check-out \"%shorizons_plus7d.txt\" --cache \"%scache\"",
+                 y0, dataDir.c_str(), dataDir.c_str(), dataDir.c_str());
+        if (system(cmd) != 0 || !fs::exists(dataDir + "bodies.txt")) {
+            printf("The download from JPL Horizons failed (no internet, or Horizons is down).\n"); pauseIfInteractive(extra); return 1;
+        }
+        BodySet b;
+        if (!loadBodyFile(dataDir + "bodies.txt", b)) { pauseIfInteractive(extra); return 1; }
+        if (!generateEphemeris(b, 0, kTitanSpanDays, 10.0, ephPath.c_str(), 60, 1)) { pauseIfInteractive(extra); return 1; }
+    }
+    char rn[192];
+    snprintf(rn, sizeof rn, "titan_park%g_orbit%g_push%g_mid%g_brake%g_pass%g_acc%g_%s/", s.parkingAltKm, T.orbitAltKm, T.maxPushKms,
+             T.maxMiddleKms, T.maxBrakeKms, T.earthPassMinKm, s.engineAccelMs2, T.departureWindow.substr(0, 4).c_str());
+    std::string route = dataDir + rn;
+    printf("  results folder: %s\n", route.c_str());
+    TitanParams tp;
+    tp.parkAltKm = s.parkingAltKm; tp.orbitAltKm = T.orbitAltKm; tp.pushKms = T.maxPushKms; tp.middleKms = T.maxMiddleKms;
+    tp.brakeKms = T.maxBrakeKms; tp.passMinKm = T.earthPassMinKm; tp.engineAccelMs2 = s.engineAccelMs2;
+    BodySet bodies;
+    if (!bodySetForEphemeris(ephPath, bodies)) { pauseIfInteractive(extra); return 1; }
+
+    if (s.mode == RunMode::SIM) {
+        fs::create_directories(route);
+        // 2. Dates and sequence (two-body legs, a few minutes).
+        printf("[2/4] Route designer: departure, middle push, Earth pass and arrival dates (about 7 minutes)...\n");
+        std::string bodiesTxt = bodySidecar(ephPath);
+        char cmd[1024];
+        snprintf(cmd, sizeof cmd, "python tools\\route_designer.py --bodies \"%s\" --case loop --push-max %.4f --mid-max %.4f --brake-max %.4f"
+                 " --park-alt %g --target-alt %g --earth-min-alt %g --window %s --out \"%sdesign.json\" > \"%sdesign.log\" 2>&1",
+                 bodiesTxt.c_str(), T.maxPushKms - 0.06, T.maxMiddleKms, T.maxBrakeKms - 0.05, s.parkingAltKm, T.orbitAltKm, T.earthPassMinKm,
+                 T.departureWindow.c_str(), route.c_str(), route.c_str());
+        if (system(cmd) != 0 || !fs::exists(route + "design.json.seed.txt")) {
+            printf("The route designer found no route within these limits (see %sdesign.log).\n", route.c_str());
+            pauseIfInteractive(extra); return 1;
+        }
+        // 3. Full physics: the seed, then the timed burns, the one-flight fine-tune and the 29-body check.
+        printf("[3/4] Full physics: closing the route (about 1 minute), then the timed burns and the check (about 2 minutes)...\n");
+        if (runTitanSeed(route + "design.json.seed.txt", ephPath, bodies, route, tp) != 0 || !fs::exists(route + "titan_seed.txt")) {
+            printf("The full-physics seed failed.\n"); pauseIfInteractive(extra); return 1;
+        }
+        int rc = runTitanTimed(route + "titan_seed.txt", ephPath, bodies, route, tp);
+        if (rc != 0) {
+            printf("The timed-burn route did not pass its check (see above); nothing to show.\n"); pauseIfInteractive(extra); return 1;
+        }
+        printf("SIM done in %.1f min. [4/4] Opening the viewer.\n", since(t0) / 60.0);
+    } else if (!fs::exists(route + "route_info.txt")) {
+        printf("VIEW: there is no saved Titan route for these settings. Set MODE to RunMode::SIM in main.cpp to compute it.\n");
+        pauseIfInteractive(extra); return 1;
+    }
+
+    CliOptions cli;
+    if (extra) cli = *extra;
+    cli.headless = false;
+    MissionConfig c = s.cfg;
+    setTarget(c, TARGET_TITAN);
+    c.engineAccel = s.engineAccelMs2 * 1e-6;
+    applyOrbitAltitudes(c, s.parkingAltKm, T.orbitAltKm);
+    cli.cfg = c;
+    cli.ephemeris = ephPath;
+    cli.outDir = route;
+    if (!(cli.speed > 0)) cli.speed = s.viewSpeed;
+    cli.swarmMode = 0;
+    cli.lightDelay = cli.lightDelayOpt >= 0 ? cli.lightDelayOpt == 1 : s.viewLightDelay;
+    if (cli.focus < 0)
+        cli.focus = s.viewCamera == "moon" ? 9 : s.viewCamera == "mars" ? 4 : s.viewCamera == "sun" ? 0 : s.viewCamera == "ship" ? 99
+                  : s.viewCamera == "saturn" ? 6 : s.viewCamera == "titan" ? 16 : 3;
+    if (!(cli.camDistance > 0)) cli.camDistance = s.viewCameraDistanceMm;
+    if (cli.frameMode < 0) cli.frameMode = s.viewFrame == "earth" ? 2 : s.viewFrame == "titan" ? 3 : 1;
+    cli.showFine = s.viewFineTune;
+    cli.mouseSensitivity = s.viewMouseSensitivity;
+    cli.showMarkers = s.viewMarkers;
+    cli.windowMode = s.viewWindow; cli.windowW = s.viewWindowWidth; cli.windowH = s.viewWindowHeight;
+    return runWindowed(cli);
+}
+
 int runFromSettings(const RunSettings& s, const CliOptions* extra) {
     auto t0 = std::chrono::steady_clock::now();
+    if (s.target == Target::TITAN) return runTitan(s, extra);
     std::vector<std::string> problems = validateSettings(s);
     if (!problems.empty()) {
         printf("The SETTINGS block in main.cpp has %d problem%s:\n", (int)problems.size(), problems.size() > 1 ? "s" : "");

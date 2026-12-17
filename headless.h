@@ -28,6 +28,7 @@ struct CliOptions {
     int playbackFrame = -1;   // --playback-frame N: viewer starts showing frame N
     int frameMode = -1;       // --frame sun|earth|mars: drawing frame of an interplanetary trip (-1: settings)
     double camYawDeg = -1000;  // --cam-yaw DEG: camera direction around the target at start (viewer checks)
+    double camPitchDeg = -1000;   // --cam-pitch DEG (90: looking straight down on the ecliptic)
     int focus = -1;           // --focus earth|moon: camera target at start (body id)
     double camDistance = 0;   // --cam-distance MM: camera distance at start (Mm)
     double speed = 0;         // --speed N: viewer playback speed, multiple of real time
@@ -37,7 +38,8 @@ struct CliOptions {
     double startDay = 0;      // --start-day D
     double days = 7;          // --days N
     int saturnJ2 = 0;         // --saturn-j2: Saturn's flattening in --generate-ephemeris
-    std::string titanSeed;    // --titan-seed FILE: fly and close the route designer's Titan seed (titan_seed.cpp)
+    std::string titanSeed;
+    std::string titanTimed;   // --titan-timed FILE: timed burns, fine-tune and verify from a titan_seed.txt    // --titan-seed FILE: fly and close the route designer's Titan seed (titan_seed.cpp)
     double frameStep = 10;    // --frame-step S: stored seconds per ephemeris frame (a multiple of the 10 s integration step)
     std::string genOut;       // --out FILE (must not exist outside out/)
     std::string bodies = "data/bodies_2026-01-01.txt";      // --bodies FILE|legacy: start data for --generate-ephemeris

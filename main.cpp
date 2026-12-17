@@ -18,10 +18,11 @@ static RunSettings settings() {
     //  SETTINGS: change these, then Ctrl+F5.
     // =====================================================================================
     s.mode = RunMode::VIEW;                   // SIM: download, build, search, verify, save, then show.
+                                              // Titan: SIM recomputes the route in about 10 minutes with the saved bodies file.
                                               // VIEW: show the saved result for these settings (no search).
     s.pushStartKst = "2026-12-25 18:00:00";   // push ignition, Korea time (UTC+9), "YYYY-MM-DD HH:MM:SS".
                                               // The ship is on the parking orbit; the search picks where.
-    s.target = Target::MARS;                  // destination: Target::MOON or Target::MARS
+    s.target = Target::TITAN;                 // destination: Target::MOON, Target::MARS or Target::TITAN
     s.runMars = true;                         // a MARS SIM runs only with this true as well (long ephemeris, long search)
     s.parkingAltKm = 185;                     // parking orbit altitude above Earth, km (150 to 2000)
     s.engineAccelMs2 = 10.5;                  // engine acceleration, m/s^2, constant, no mass loss (1 to 100)
@@ -33,14 +34,23 @@ static RunSettings settings() {
     s.mars = {        300,           5.5,            5.25,            200,                    0,                     60 };
     //  Moon orbit 20 to 500 km, Mars orbit 100 to 5000 km. Push 3.2 km/s = 305 s and brake 5.25 km/s = 500 s at 10.5 m/s^2.
     //  Auto ephemeris = longest flight + 10 target orbits + half a day. Stored frame: 10 to 600 s (integration stays at 10 s).
+    // Titan (Earth loop: push, one deep-space push, Earth slingshot, brake into a circular Titan orbit). pushStartKst is not
+    // used: the departure is searched in the window. The bodies (2027-2035) are simulated once and reused (s.rebuildBodies).
+    s.titan.orbitAltKm = 1000;                // circular Titan orbit altitude, km (100 to 10000; no atmosphere in the model)
+    s.titan.maxPushKms = 5.5;                 // push from the parking orbit, km/s
+    s.titan.maxMiddleKms = 1.5;               // the one deep-space push, km/s
+    s.titan.maxBrakeKms = 5.25;               // brake into the Titan orbit, km/s
+    s.titan.earthPassMinKm = 300;             // lowest Earth slingshot altitude, km
+    s.titan.departureWindow = "2027-01-01,2027-12-31";   // departure dates searched (UTC)
+    s.rebuildBodies = false;                  // true: simulate the bodies again even if a saved file covers the span
 
-    // Viewer at start (keys change them while it runs: [ ] R Space H L F V B F11; camera E M A(Mars) U(Sun) S).
+    // Viewer at start (keys change them while it runs: [ ] R Space H L F V B F11; camera E M A(Mars) G(Saturn) N(Titan) U(Sun) S).
     s.viewSpeed = 0;                          // playback speed, multiple of real time (1 = real time; 0 = the whole flight in about a minute)
     s.viewSwarms = "dim";                     // coarse swarm paths not chosen: "dim", "hidden" or "full" (H key)
     s.viewLightDelay = true;                  // the picture as its light reaches the camera: the scene at the true time minus camera distance / c (L key)
-    s.viewCamera = "earth";                   // camera follows "earth", "moon", "mars", "sun" or "ship"
+    s.viewCamera = "earth";                   // camera follows "earth", "moon", "mars", "saturn", "titan", "sun" or "ship"
     s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
-    s.viewFrame = "sun";                      // Mars trip: every line drawn around "sun", "earth" or "mars" (V key)
+    s.viewFrame = "sun";                      // Mars / Titan trip: every line drawn around "sun", "earth" or the target ("mars" / "titan") (V key)
     s.viewFineTune = true;                    // show the fine-tune paths (green: the refine's trial flights; F key)
     s.viewMarkers = true;                     // a ring marks the Sun, a planet or the Moon when it is smaller than 3 pixels on screen (B key)
     s.viewWindow = "maximized";               // viewer window: "maximized" (fills the screen, with title bar), "fullscreen" or "window" (F11 toggles full screen)
@@ -102,6 +112,13 @@ int main(int argc, char** argv) {
         if (!cli.pushKst.empty()) s.pushStartKst = cli.pushKst;
         if (cli.parkingAltKm >= 0) s.parkingAltKm = cli.parkingAltKm;
         if (cli.lunarAltKm >= 0) s.lunarAltKm = cli.lunarAltKm;
+        Target want = cli.cfg.targetId == 16 ? Target::TITAN : cli.cfg.targetId == 4 ? Target::MARS : Target::MOON;
+        if (want != s.target) {   // --target given: take that target's own SETTINGS lines
+            s.target = want;
+            s = resolveTarget(s);
+            if (cli.lunarAltKm >= 0) s.lunarAltKm = cli.lunarAltKm;
+        }
+        if (s.target == Target::TITAN && cli.lunarAltKm >= 0) s.titan.orbitAltKm = cli.lunarAltKm;
         return runFromSettings(s, &cli);
     }
     if (cli.headless) {

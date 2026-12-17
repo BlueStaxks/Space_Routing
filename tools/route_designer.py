@@ -51,6 +51,9 @@ class Planets:
         for line in open(path, encoding="utf-8"):
             if line.startswith("# epoch UTC"):
                 self.epoch = datetime.datetime.strptime(line.split("epoch UTC")[1].split("(")[0].strip(), "%Y-%m-%d %H:%M:%S")
+            if self.epoch is None and line.startswith("#") and "epoch JD" in line:   # an ephemeris side file: TDB only
+                jd = float(line.split("epoch JD")[1].split()[0]) - 69.184 / 86400.0
+                self.epoch = datetime.datetime(2000, 1, 1, 12) + datetime.timedelta(days=jd - 2451545.0)
             if line.startswith("#") or not line.strip(): continue
             p = line.split()
             if int(p[0]) == SAT: self.saturnPole = np.array([float(x) for x in p[4:7]]); self.saturnPole /= np.linalg.norm(self.saturnPole)

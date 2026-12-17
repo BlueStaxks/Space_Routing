@@ -7,3 +7,4 @@ CudaRuntime1/
 *.bin
 out/
 *.bin.bodies.txt
+__pycache__/

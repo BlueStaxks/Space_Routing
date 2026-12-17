@@ -98,6 +98,7 @@ const char* fragmentShaderSource = R"(
         else if (id == 6) baseColor = vec3(0.9, 0.8, 0.6); // Saturn (Pale Gold)
         else if (id == 7) baseColor = vec3(0.5, 0.8, 0.9); // Uranus (Light Blue)
         else if (id == 8) baseColor = vec3(0.1, 0.2, 0.8); // Neptune (Dark Blue)
+        else if (id == 16) baseColor = vec3(0.85, 0.6, 0.3); // Titan (orange haze)
         else if (id >= 9) baseColor = vec3(0.7, 0.7, 0.7); // Moon (Silver/Gray)
         
         float diffuse = max(dot(normal, lightDir), 0.0);
@@ -193,6 +194,9 @@ const char* trailFragmentShaderSource = R"(
             FragColor = vec4(m, 1.0); return;
         }
         else if (id == 48) { FragColor = vec4(0.55, 0.25, 0.10, 1.0); return; }  // ghost of the target
+        else if (id == 61) { FragColor = vec4(1.0, 0.85, 0.2, 1.0); return; }   // marker: the middle push
+        else if (id == 62) { FragColor = vec4(0.3, 0.9, 1.0, 1.0); return; }    // marker: the Earth pass
+        else if (id == 63) { FragColor = vec4(0.95, 0.65, 0.3, 1.0); return; }  // body marker: Titan
         else if (id == 43) { FragColor = vec4(1.0, 0.35, 0.1, 1.0); return; }  // the chosen route, bright
         
         FragColor = vec4(color, 0.6); // 60% opacity for trails

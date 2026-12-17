@@ -17,6 +17,7 @@
 #include <cstdio>
 #include "ephemeris.h"
 #include <map>
+#include <algorithm>
 #include "search.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -87,6 +88,9 @@ struct ViewerRoute {
     int verified = 0;
     int gradual = 0;                          // final route flown with timed burns
     double burn1Start = 0, burn1End = 0, burn2Start = 0, burn2End = 0;   // s since frame 0
+    double burn3Start = -1, burn3End = -1, passTime = -1;   // Titan route: the middle push and the Earth pass
+    double middleMs = 0, passAltKm = 0;
+    int denseRoute = 0;                       // route line and burns come in route_swarm.bin (Titan route)
     double instFlightHours = 0, instBrakeMs = 0;
     double parkingAltKm = -1, lunarAltKm = -1;  // saved with the route (older saves: 185 / 100 km)
     std::vector<int> kind;                    // 0 forward, 1 backward, 2 final route, 3 engine burn, 4 fine tune,
@@ -129,6 +133,12 @@ static bool readRouteInfo(ViewerRoute& r) {
         else if (k == "instBrakeMs") r.instBrakeMs = v;
         else if (k == "parkingAltKm") r.parkingAltKm = v;
         else if (k == "lunarAltKm") r.lunarAltKm = v;
+        else if (k == "burn3Start") r.burn3Start = v;
+        else if (k == "burn3End") r.burn3End = v;
+        else if (k == "passTime") r.passTime = v;
+        else if (k == "middleMs") r.middleMs = v;
+        else if (k == "passAltKm") r.passAltKm = v;
+        else if (k == "denseRoute") r.denseRoute = (int)v;
     }
     fclose(f);
     return true;
@@ -168,8 +178,9 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
     loadShipTrajectory(p, res, s);
     readSwarmPaths(r);
     // The final route: every 5th frame (50 s) from T0 (7-day data), in at most 14 pieces of at most SWARM_POINTS points
-    // (each piece starts where the last one ended, so the line is continuous).
-    {
+    // (each piece starts where the last one ended, so the line is continuous). The Titan route brings its
+    // line and its three burns in route_swarm.bin, from the flight's own steps.
+    if (!r.denseRoute) {
         std::vector<double> t; std::vector<double3> q;
         if (s.cfg.targetId == s.cfg.moonId) {
             int stride = std::max(5, (frames - r.startFrame) / (14 * (SWARM_POINTS - 1)) + 1);   // longer ephemerides: coarser
@@ -206,7 +217,7 @@ static bool loadRoute(ViewerRoute& r, const Ephemeris& eph, GPUResources& res, N
         if (t.size() > 1) { r.kind.push_back(2); r.t.push_back(t); r.pos.push_back(q); }
     }
     // The two burns, every frame, in their own colour.
-    if (r.gradual)
+    if (r.gradual && !r.denseRoute)
         for (int b = 0; b < 2; b++) {
             double t0 = b == 0 ? r.burn1Start : r.burn2Start, t1 = b == 0 ? r.burn1End : r.burn2End;
             std::vector<double> bt; std::vector<double3> bq;
@@ -382,6 +393,8 @@ void handleInputs(GLFWwindow* window, NavState& s, GPUResources& res, SearchJob&
     if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) s.focusCameraID = 99; // Ship
     if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) s.focusCameraID = 4;  // Mars
     if (glfwGetKey(window, GLFW_KEY_U) == GLFW_PRESS) s.focusCameraID = 0;  // Sun
+    if (glfwGetKey(window, GLFW_KEY_G) == GLFW_PRESS) s.focusCameraID = 6;  // Saturn
+    if (glfwGetKey(window, GLFW_KEY_N) == GLFW_PRESS) s.focusCameraID = 16; // Titan
 
     // Trail focus
     if (glfwGetKey(window, GLFW_KEY_T) == GLFW_PRESS && s.trailFocusID != 3) {
@@ -571,6 +584,7 @@ int runWindowed(const CliOptions& cli) {
         if (!(cli.speed > 0)) navState.playbackSpeed = route.loaded && route.flightHours > 0 ? route.flightHours * 3600.0 / 60.0 : 5000.0;
         if (cli.camDistance > 0) camDistance = (float)cli.camDistance;
         if (cli.camYawDeg > -999) camYaw = (float)(cli.camYawDeg * 3.14159265358979 / 180.0);
+        if (cli.camPitchDeg > -999) camPitch = (float)std::min(1.5, std::max(-1.5, cli.camPitchDeg * 3.14159265358979 / 180.0));
     }
     else {
         printf("--- STARTING LIVE PHYSICS MODE ---\n");
@@ -641,7 +655,8 @@ int runWindowed(const CliOptions& cli) {
         auto cameraText = [&]() {
             int id = navState.focusCameraID;
             if (id == 99 && !route.loaded) id = 3;
-            const char* name = id == 99 ? "ship" : id == 3 ? "Earth" : id == 9 ? "Moon" : id == 0 ? "Sun" : id == 4 ? "Mars" : "body";
+            const char* name = id == 99 ? "ship" : id == 3 ? "Earth" : id == 9 ? "Moon" : id == 0 ? "Sun" : id == 4 ? "Mars"
+                             : id == 6 ? "Saturn" : id == 16 ? "Titan" : "body";
             double km = id == 99 ? camDistance * 1000.0 : (camDistance - camMinDistance) * 1000.0 + 1.0;
             char b[96];
             if (km < 10000) snprintf(b, sizeof b, " | camera: %s, %.1f km %s", name, km, id == 99 ? "away" : "up");
@@ -665,8 +680,9 @@ int runWindowed(const CliOptions& cli) {
                 else ss << std::setprecision(2) << route.flightHours << " h";
                 ss << " | orbits " << std::setprecision(0) << (route.parkingAltKm >= 0 ? route.parkingAltKm : 185.0)
                    << " -> " << (route.lunarAltKm >= 0 ? route.lunarAltKm : 100.0) << " km"
-                   << " | push " << std::setprecision(1) << route.pushMs << " m/s"
-                   << " | brake " << route.brakeMs << " m/s"
+                   << " | push " << std::setprecision(1) << route.pushMs << " m/s";
+                if (route.burn3Start >= 0) ss << " | middle push " << route.middleMs << " m/s | Earth pass " << route.passAltKm << " km";
+                ss << " | brake " << route.brakeMs << " m/s"
                    << (route.gradual ? "" : " | INSTANT burns (route saved by an older version: press 1 to search again)")
                    << (route.verified ? "" : " | VERIFY FAILED")
                    << " | " << kst(navState.playbackFrame);
@@ -675,13 +691,16 @@ int runWindowed(const CliOptions& cli) {
                     ss << " | BURNING push, " << std::setprecision(0) << ceil(route.burn1End - tNow) << " s left";
                 else if (route.gradual && tNow >= route.burn2Start && tNow < route.burn2End)
                     ss << " | BURNING brake, " << std::setprecision(0) << ceil(route.burn2End - tNow) << " s left";
+                else if (route.burn3Start >= 0 && tNow >= route.burn3Start && tNow < route.burn3End)
+                    ss << " | BURNING middle push, " << std::setprecision(0) << ceil(route.burn3End - tNow) << " s left";
+                if (route.denseRoute) ss << " | route designer + fine-tune (swarm search not yet run)";
                 ss
                    << " | " << std::setprecision(0) << navState.playbackSpeed << "x"
                    << (navState.paused ? " | PAUSED" : "")
                    << (navState.lightDelay ? " | light delay on (L)" : " | light delay off (L)") << cameraText();
                 if (interplanetary) {
                     int m = navState.frameMode;
-                    ss << " | frame " << (m == 1 ? "Sun" : m == 2 ? "Earth" : navState.cfg.targetId == 4 ? "Mars" : "target") << " (V)";
+                    ss << " | frame " << (m == 1 ? "Sun" : m == 2 ? "Earth" : navState.cfg.targetId == 4 ? "Mars" : navState.cfg.targetId == 16 ? "Titan" : "target") << " (V)";
                 }
             } else {
                 ss << "NAV | " << frameDate(navState.playbackFrame)
@@ -750,7 +769,7 @@ int runWindowed(const CliOptions& cli) {
                 navState.glideStart = currentFrameTime;
                 buildPathVbo(route, eph, resources, navState, key, prev, nowSec);
                 if (interplanetary)
-                    printf("Drawing frame: %s\n", key == 0 ? "Sun" : key == 3 ? "Earth" : "target");
+                    printf("Drawing frame: %s\n", key == 0 ? "Sun" : key == 3 ? "Earth" : navState.cfg.targetId == 16 ? "Titan" : "target");
             }
             navState.glideK = 0;
             if (navState.glidePrev != -100) {
@@ -799,12 +818,41 @@ int runWindowed(const CliOptions& cli) {
                     };
                     ghost(3, route.gradual ? route.burn1Start : route.startFrame * eph.dt, 47.0f);
                     ghost(tgt, route.gradual ? route.burn2Start : route.startFrame * eph.dt + route.flightHours * 3600.0, 48.0f);
+                    // Titan route: rings where the middle push and the Earth pass happen (the ship there, in the
+                    // drawing frame), a fixed 8 pixels.
+                    auto eventRing = [&](double t, float color) {
+                        if (t < 0) return;
+                        double3 sp = make_double3(0, 0, 0); bool got = false;
+                        for (size_t i = 0; i < route.kind.size() && !got; i++) {
+                            if (route.kind[i] != 2) continue;
+                            const auto& T = route.t[i];
+                            if (T.empty() || t < T.front() || t > T.back()) continue;
+                            size_t j = std::upper_bound(T.begin(), T.end(), t) - T.begin();
+                            if (j == 0) j = 1; if (j >= T.size()) j = T.size() - 1;
+                            double u = (t - T[j - 1]) / std::max(1e-9, T[j] - T[j - 1]);
+                            const double3 &a = route.pos[i][j - 1], &b = route.pos[i][j];
+                            sp = make_double3(a.x + u * (b.x - a.x), a.y + u * (b.y - a.y), a.z + u * (b.z - a.z)); got = true;
+                        }
+                        if (!got) return;
+                        double3 f, v; fullSample(E, key, t, f, v);
+                        double3 rl = make_double3(sp.x - f.x + fNow.x - origin.x, sp.y - f.y + fNow.y - origin.y, sp.z - f.z + fNow.z - origin.z);
+                        double d = glm::length(glm::dvec3(rl.x, rl.y, rl.z) - cam);
+                        ring(rl, 8.0 * d * mmPerPx, color);
+                    };
+                    eventRing(route.burn3Start >= 0 ? 0.5 * (route.burn3Start + route.burn3End) : -1, 61.0f);
+                    eventRing(route.passTime, 62.0f);
                 }
                 {   // body lighting: the Sun as drawn (same instant as everything else)
                     double3 b = lerpAt(resources.d_history);
                     navState.sunRel[0] = (float)(b.x - origin.x); navState.sunRel[1] = (float)(b.y - origin.y); navState.sunRel[2] = (float)(b.z - origin.z);
                 }
                 // Body markers: the Sun, the planets and the Moon, when drawn smaller than 3 pixels across.
+                if (navState.showMarkers && tgt == 16) {   // Titan, like the planets
+                    double3 b = lerpAt(resources.d_history + (size_t)16 * resources.historyFrames);
+                    double3 rl = make_double3(b.x - origin.x, b.y - origin.y, b.z - origin.z);
+                    double d = glm::length(glm::dvec3(rl.x, rl.y, rl.z) - cam);
+                    if (d > 0 && bodies.radius[16] / (d * mmPerPx) < 1.5) ring(rl, 5.0 * d * mmPerPx, 63.0f);
+                }
                 if (navState.showMarkers)
                     for (int id = 0; id <= 9; id++) {
                         double3 b = lerpAt(resources.d_history + (size_t)id * resources.historyFrames);

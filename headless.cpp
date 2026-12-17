@@ -30,7 +30,7 @@ static void printUsage() {
            "    --bench match         swarms + matcher, prints the best seeds\n"
            "    --search              full route search at --start-frame; writes out/route*.bin\n"
            "  --start-frame N         departure frame T0 (default 0)\n"
-           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N, --focus earth|moon|mars|sun|ship, --frame sun|earth|mars, --cam-distance MM, --cam-yaw DEG, --light-delay on|off, --speed N\n"
+           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N, --focus earth|moon|mars|saturn|titan|sun|ship, --frame sun|earth|mars|titan, --cam-distance MM, --cam-yaw DEG, --cam-pitch DEG, --light-delay on|off, --speed N\n"
            "  --generate-ephemeris --start-day D --days N --out FILE\n"
            "                          run the N-body physics from the --bodies epoch (default data/bodies_2026-01-01.txt,\n"
            "                          2026-01-01 00:00 TDB; 'legacy' = old J2000 tables) to day D and record N days\n"
@@ -45,7 +45,8 @@ static void printUsage() {
            "  --target moon|mars      destination for checks and tests (default: the SETTINGS block's)\n"
            "  --frame-step S          stored ephemeris frame step for --generate-ephemeris (default 10 s)\n"
            "  --saturn-j2             --generate-ephemeris with Saturn's flattening (J2)\n"
-           "  --titan-seed FILE       fly a tools/route_designer.py Titan seed (FILE.seed.txt) in the full force model and close it\n");
+           "  --titan-seed FILE       fly a tools/route_designer.py Titan seed (FILE.seed.txt) in the full force model and close it\n"
+           "  --titan-timed FILE      from a --titan-seed result: timed burns, one-flight fine-tune, 10-orbit check\n");
 }
 
 bool parseCli(int argc, char** argv, CliOptions& o) {
@@ -64,9 +65,10 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
         else if (a == "--light-delay") { std::string v; if (!next(v)) return false; o.lightDelayOpt = v == "off" ? 0 : 1; }
         else if (a == "--cam-yaw") { std::string v; if (!next(v)) return false; o.camYawDeg = atof(v.c_str()); }
-        else if (a == "--frame") { std::string v; if (!next(v)) return false; o.frameMode = v == "sun" ? 1 : v == "earth" ? 2 : v == "mars" || v == "target" ? 3 : -1;
-            if (o.frameMode < 0) { fprintf(stderr, "--frame must be sun, earth or mars\n"); return false; } }
-        else if (a == "--focus") { std::string v; if (!next(v)) return false; o.focus = v == "moon" ? 9 : v == "earth" ? 3 : v == "ship" ? 99 : v == "mars" ? 4 : 0; }
+        else if (a == "--cam-pitch") { std::string v; if (!next(v)) return false; o.camPitchDeg = atof(v.c_str()); }
+        else if (a == "--frame") { std::string v; if (!next(v)) return false; o.frameMode = v == "sun" ? 1 : v == "earth" ? 2 : v == "mars" || v == "titan" || v == "target" ? 3 : -1;
+            if (o.frameMode < 0) { fprintf(stderr, "--frame must be sun, earth, mars, titan or target\n"); return false; } }
+        else if (a == "--focus") { std::string v; if (!next(v)) return false; o.focus = v == "moon" ? 9 : v == "earth" ? 3 : v == "ship" ? 99 : v == "mars" ? 4 : v == "saturn" ? 6 : v == "titan" ? 16 : 0; }
         else if (a == "--run-settings") o.runSettings = true;
         else if (a == "--viewer") {}
         else if (a == "--mode") { if (!next(o.mode)) return false; }
@@ -76,7 +78,8 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
             std::string v; if (!next(v)) return false;
             if (v == "moon") setTarget(o.cfg, TARGET_MOON);
             else if (v == "mars") setTarget(o.cfg, TARGET_MARS);
-            else { printf("--target must be moon or mars\n"); return false; }
+            else if (v == "titan") setTarget(o.cfg, TARGET_TITAN);
+            else { printf("--target must be moon, mars or titan\n"); return false; }
         }
         else if (a == "--lunar-alt-km" || a == "--target-alt-km") { std::string v; if (!next(v)) return false; o.lunarAltKm = atof(v.c_str()); }
         else if (a == "--speed") { std::string v; if (!next(v)) return false; o.speed = atof(v.c_str()); }
@@ -86,6 +89,7 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--start-day") { std::string v; if (!next(v)) return false; o.startDay = atof(v.c_str()); }
         else if (a == "--saturn-j2") o.saturnJ2 = 1;
         else if (a == "--titan-seed") { if (!next(o.titanSeed)) return false; o.headless = true; }
+        else if (a == "--titan-timed") { if (!next(o.titanTimed)) return false; o.headless = true; }
         else if (a == "--frame-step") { std::string v; if (!next(v)) return false; o.frameStep = atof(v.c_str()); }
         else if (a == "--days") { std::string v; if (!next(v)) return false; o.days = atof(v.c_str()); }
         else if (a == "--out") { if (!next(o.genOut)) return false; }
@@ -129,6 +133,7 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
         return rc;
     }
     if (!o.titanSeed.empty()) return runTitanSeed(o.titanSeed, o.ephemeris, bodies, o.outDir);
+    if (!o.titanTimed.empty()) return runTitanTimed(o.titanTimed, o.ephemeris, bodies, o.outDir);
     Ephemeris eph;
     if (!eph.load(o.ephemeris, bodies.mass, bodies.spin, cfg)) return 1;
     printf("Bodies: %s, frame 0 = %s\n", bodies.source.c_str(), calendarAll(bodies.epochJD + bodies.frame0OffsetSec / 86400.0).c_str());
