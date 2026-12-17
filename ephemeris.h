@@ -3,13 +3,24 @@
 //   original (ephemeris.bin and every file before 2026-12-15): int numBodies, int numFrames, then
 //            body-major double3 positions; frames are 10 s apart.
 //   EPH1:    int magic 'EPH1', int version 1, int numBodies, int numFrames, double frameDt (s), then
-//            the same body-major positions. Written by --generate-ephemeris with any stored step.
+//            the same body-major positions. Written by --generate-ephemeris before 2026-12-17.
+//   EPH1 v2: as v1, then the key of what the bodies depend on (EphKey below), then the positions.
+//            Written by --generate-ephemeris since 2026-12-17; a run reuses a file whose key matches.
 #include <vector>
 #include <string>
 #include <istream>
 
 constexpr int kEphMagic = 0x31485045;   // "EPH1" in the file's first four bytes
-struct EphHeader { int numBodies = 0, numFrames = 0; double dt = 10.0; long long dataOffset = 8; };
+// Everything the stored bodies depend on, besides the frame step and count.
+struct EphKey {
+    double startJD = 0;              // TDB Julian date of frame 0
+    double integrationDt = 10;       // s
+    int physicsFlags = 0;            // 1: Saturn's flattening (J2)
+    int reserved = 0;
+    unsigned long long sourceHash = 0;  // FNV-1a of the starting states, masses, spins and epoch
+    char built[32] = {};             // build time, local, "YYYY-MM-DD HH:MM"
+};
+struct EphHeader { int numBodies = 0, numFrames = 0, version = 0; double dt = 10.0; long long dataOffset = 8; EphKey key; };
 // Reads either header. False (and a message) if it is neither or the sizes are impossible.
 bool readEphemerisHeader(std::istream& in, const std::string& path, EphHeader& h);
 #include "nav_table.cuh"

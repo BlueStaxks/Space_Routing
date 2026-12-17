@@ -81,6 +81,23 @@ first (about 0.7 s of GPU time per simulated day), so routes can be searched at
 any date; for example `--start-day 348` starts on 2026-12-15. `--bodies FILE`
 picks other body data. The generator never overwrites an existing file outside `out\`.
 
+Files written by `--generate-ephemeris` start with `EPH1`, version 2 since
+2026-12-17: the frame step and, after it, a key of what the bodies depend on (TDB
+date of frame 0, integration step, physics options, a hash of the starting states,
+masses and spins, and the build time). Version 1 files and the original format
+still load. `--frame-step S` stores one frame every S seconds (the integration
+stays at 10 s). A long build prints a progress line about once a minute (percent,
+date reached, minutes left) and writes the same line to `<file>.progress.txt`.
+
+`--saturn-j2` adds Saturn's flattening to the body physics: the J2 term only
+(J2 = 0.016290573 at R = 60,330 km, Iess et al. 2019, Cassini Grand Finale
+gravity field), about Saturn's spin axis, acting on every body, with the equal
+and opposite pull on Saturn. It is an approximation: no J4 or higher, and no other
+planet's flattening. It is off unless asked for, so the Moon and Mars routes are
+unchanged. Against JPL Horizons over 7 years from 2027-06-30 it brings Titan's
+position around Saturn from 150,446 km off to 431 km off
+(`tools/compare_ephemeris.py`).
+
 The old J2000 ephemeris (hand-typed starting data) is kept as
 `ephemeris_j2000_legacy.bin`; a file without a `.bodies.txt` beside it is read
 with those old tables. Use any ephemeris with `--ephemeris FILE`.

@@ -13,7 +13,9 @@ bool readEphemerisHeader(std::istream& in, const std::string& path, EphHeader& h
         in.read((char*)&h.numFrames, sizeof(int));
         in.read((char*)&h.dt, sizeof(double));
         h.dataOffset = 4 * sizeof(int) + sizeof(double);
-        if (!in || version != 1) { printf("%s: unknown ephemeris version %d\n", path.c_str(), version); return false; }
+        h.version = version;
+        if (version == 2) { in.read((char*)&h.key, sizeof(EphKey)); h.dataOffset += sizeof(EphKey); }
+        if (!in || (version != 1 && version != 2)) { printf("%s: unknown ephemeris version %d\n", path.c_str(), version); return false; }
     } else {
         h.numBodies = first;
         in.read((char*)&h.numFrames, sizeof(int));
@@ -32,6 +34,7 @@ bool Ephemeris::load(const std::string& path, const double* h_mass, const double
     if (!in) { printf("Could not open %s\n", path.c_str()); return false; }
     EphHeader hd;
     if (!readEphemerisHeader(in, path, hd)) return false;
+    in.seekg(hd.dataOffset);
     int nb = hd.numBodies, nf = hd.numFrames;
     numBodies = nb; numFrames = nf; dt = hd.dt;
     pos.resize((size_t)nb * nf);

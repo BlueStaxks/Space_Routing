@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
             if (!parent.empty()) std::filesystem::create_directories(parent);
             int every = (int)lround(cli.frameStep / 10.0);
             if (every < 1 || fabs(every * 10.0 - cli.frameStep) > 1e-9) { printf("--frame-step must be a multiple of 10 s\n"); return 2; }
-            return generateEphemeris(bodies, cli.startDay, cli.days, 10.0, cli.genOut.c_str(), every) ? 0 : 1;
+            return generateEphemeris(bodies, cli.startDay, cli.days, 10.0, cli.genOut.c_str(), every, cli.saturnJ2) ? 0 : 1;
         }
         if (!bodySetForEphemeris(cli.ephemeris, bodies)) return 1;
         return runHeadless(cli, bodies);

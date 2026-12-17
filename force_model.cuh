@@ -43,6 +43,21 @@ HD inline double3 calculateRelativisticAccel(double3 p1, double3 v1, double3 p2,
     return t.newton + t.pn1 + t.lt1 + t.lt2;
 }
 
+// Saturn's flattening, J2 term only (approximation: no higher zonal terms, no other planet's flattening).
+// J2 = 16290.573e-6 at reference radius 60330 km: Iess et al. 2019, Science 364, eaat2965 (Cassini Grand
+// Finale gravity field). Pull on a body at r = body - Saturn, pole unit vector k (Saturn's spin axis):
+//   a = (3 J2 GM R^2 / (2 r^5)) * [ (5 z^2 / r^2 - 1) r - 2 z k ],   z = r . k
+// Saturn feels the equal and opposite force (mass-weighted).
+#define SATURN_ID 6
+constexpr double SATURN_J2 = 16290.573e-6;
+constexpr double SATURN_J2_R = 60.330;          // Mm
+HD inline double3 oblateJ2Accel(double3 r, double3 k, double GM, double J2, double R) {
+    double r2 = dot(r, r), rr = sqrt(r2);
+    double z = dot(r, k);
+    double f = 1.5 * J2 * GM * R * R / (r2 * r2 * rr);
+    return f * ((5.0 * z * z / r2 - 1.0) * r - (2.0 * z) * k);
+}
+
 // The original code's signs (before 2026-12-15): 1PN bracket and first Lense-Thirring term flipped.
 // Kept ONLY so --check mercury can show the difference. Nothing else may call it.
 HD inline double3 calculateRelativisticAccelOldSign(double3 p1, double3 v1, double3 p2, double3 v2, double mass2, double3 spin2) {
