@@ -248,6 +248,7 @@ static int runTitan(const RunSettings& s, const CliOptions* extra) {
     if (!(T.maxBrakeKms > 1 && T.maxBrakeKms <= 12)) e.push_back("titan.maxBrakeKms must be above 1 and at most 12 km/s");
     if (!(T.earthPassMinKm >= 100)) e.push_back("titan.earthPassMinKm must be at least 100 km");
     if (!(s.engineAccelMs2 >= 1 && s.engineAccelMs2 <= 100)) e.push_back("engineAccelMs2 must be 1 to 100 m/s^2");
+    if (!(s.viewParkedDays >= 0 && s.viewParkedDays <= 60)) e.push_back("viewParkedDays must be 0 to 60");
     if (T.seeds != "both" && T.seeds != "swarm" && T.seeds != "designer") e.push_back("titan.seeds must be \"both\", \"swarm\" or \"designer\"");
     if (!e.empty()) {
         printf("The SETTINGS block in main.cpp has %d problem%s:\n", (int)e.size(), e.size() > 1 ? "s" : "");
@@ -312,6 +313,7 @@ static int runTitan(const RunSettings& s, const CliOptions* extra) {
     TitanParams tp;
     tp.parkAltKm = s.parkingAltKm; tp.orbitAltKm = T.orbitAltKm; tp.pushKms = T.maxPushKms; tp.middleKms = T.maxMiddleKms;
     tp.brakeKms = T.maxBrakeKms; tp.passMinKm = T.earthPassMinKm; tp.engineAccelMs2 = s.engineAccelMs2;
+    tp.parkedDays = s.viewParkedDays;
     BodySet bodies;
     if (!bodySetForEphemeris(ephPath, bodies)) { pauseIfInteractive(extra); return 1; }
 

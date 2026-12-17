@@ -94,6 +94,7 @@ struct ViewerRoute {
     int fromSwarm = 0;                        // Titan: the route was seeded by the swarm search
     int keptSeed = 0;                         // Titan SIM: 1 swarm search, 2 designer seed (the earlier verified arrival)
     double swarmInOrbitT = -1, designerInOrbitT = -1;   // both routes' arrival on the orbit (s since frame 0; -1 none)
+    double inOrbitT = -1, playEndT = -1, parkedDays = 0;  // Titan: in orbit, end of the parked month (playback loops there)
     double instFlightHours = 0, instBrakeMs = 0;
     double parkingAltKm = -1, lunarAltKm = -1;  // saved with the route (older saves: 185 / 100 km)
     std::vector<int> kind;                    // 0 forward, 1 backward, 2 final route, 3 engine burn, 4 fine tune,
@@ -153,6 +154,9 @@ static bool readRouteInfo(ViewerRoute& r) {
         else if (k == "keptSeed") r.keptSeed = (int)v;
         else if (k == "swarmInOrbitT") r.swarmInOrbitT = v;
         else if (k == "designerInOrbitT") r.designerInOrbitT = v;
+        else if (k == "inOrbitT") r.inOrbitT = v;
+        else if (k == "playEndT") r.playEndT = v;
+        else if (k == "parkedDays") r.parkedDays = v;
     }
     fclose(f);
     return true;
@@ -289,6 +293,7 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
     const double tMax = (eph.numFrames - 1) * eph.dt;
     std::vector<float4> buf(3 * N, make_float4(0, 0, 0, 0));
     s.pieceFirst.clear(); s.pieceCount.clear(); s.pieceBody.clear(); s.pieceT0.clear(); s.pieceT1.clear(); s.pieceFade.clear();
+    s.vertT.assign(N, 0.0); s.vertRel.assign(N, make_double3(0, 0, 0)); s.routeVerts.clear(); s.routeBody = key; s.routeLineEnd = -1;
     const float fadeCur = (float)fadeRadius(s, key);
     const double fadePrev = fadeRadius(s, prevKey);
     int n = std::min((int)r.pos.size(), SWARM_SIZE);
@@ -322,6 +327,7 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
             float hx = (float)d.x, hy = (float)d.y, hz = (float)d.z;
             size_t at = (size_t)i * SWARM_POINTS + k;
             buf[at] = make_float4(hx, hy, hz, color);
+            s.vertT[at] = tc[m]; s.vertRel[at] = d;
             buf[N + at] = make_float4((float)(d.x - hx), (float)(d.y - hy), (float)(d.z - hz), 0.0f);
             if (prevKey != -100) {
                 double3 relPrev;
@@ -361,6 +367,14 @@ static void buildPathVbo(ViewerRoute& r, const Ephemeris& eph, GPUResources& res
     s.burnPathFirst = -1;
     s.routePathFirst = -1;
     for (int i = 0; i < n; i++) if (r.kind[i] == 2 || r.kind[i] == 3) { s.routePathFirst = i; break; }
+    for (int i = 0; i < n; i++)
+        if (r.kind[i] == 2) {
+            s.routeLineEnd = i + 1;
+            for (int k = 0; k < s.swarmCounts[i]; k++) {
+                int at = i * SWARM_POINTS + k;
+                if (s.routeVerts.empty() || s.vertT[at] > s.vertT[s.routeVerts.back()]) s.routeVerts.push_back(at);
+            }
+        }
     s.fineFirst = s.fineEnd = -1;
     for (int i = 0; i < n; i++) if (r.kind[i] == 4) { if (s.fineFirst < 0) s.fineFirst = i; s.fineEnd = i + 1; }
     for (int i = 0; i < n; i++) if (r.kind[i] == 3) { s.burnPathFirst = i; break; }
@@ -658,7 +672,10 @@ int runWindowed(const CliOptions& cli) {
                 if (playStartFrame < 0) { playStartFrame = navState.playbackFrame; playStartClock = std::chrono::steady_clock::now(); }
                 navState.playbackFrame += navState.playbackSpeed * deltaTime / eph.dt;
             }
-            if (navState.playbackFrame >= navState.ephemerisFrames)
+            // The end: the bodies file, or (Titan) the end of the parked month saved with the route.
+            double endFrame = navState.ephemerisFrames;
+            if (route.loaded && route.playEndT > 0) endFrame = std::min(endFrame, route.playEndT / eph.dt);
+            if (navState.playbackFrame >= endFrame)
                 navState.playbackFrame = route.loaded ? route.startFrame : 0;
         }
         else {
@@ -701,12 +718,18 @@ int runWindowed(const CliOptions& cli) {
                    << (route.verified ? "" : " | VERIFY FAILED")
                    << " | " << kst(navState.playbackFrame);
                 double tNow = navState.playbackFrame * eph.dt;
+                // Short status right after the date, then the speed, so a long title cuts only the static parts.
+                std::stringstream st; st << std::fixed;
                 if (route.gradual && tNow >= route.burn1Start && tNow < route.burn1End)
-                    ss << " | BURNING push, " << std::setprecision(0) << ceil(route.burn1End - tNow) << " s left";
+                    st << " | BURNING push, " << std::setprecision(0) << ceil(route.burn1End - tNow) << " s left";
                 else if (route.gradual && tNow >= route.burn2Start && tNow < route.burn2End)
-                    ss << " | BURNING brake, " << std::setprecision(0) << ceil(route.burn2End - tNow) << " s left";
+                    st << " | BURNING brake, " << std::setprecision(0) << ceil(route.burn2End - tNow) << " s left";
                 else if (route.burn3Start >= 0 && tNow >= route.burn3Start && tNow < route.burn3End)
-                    ss << " | BURNING middle push, " << std::setprecision(0) << ceil(route.burn3End - tNow) << " s left";
+                    st << " | BURNING middle push, " << std::setprecision(0) << ceil(route.burn3End - tNow) << " s left";
+                else if (route.inOrbitT > 0 && tNow >= route.inOrbitT && route.parkedDays > 0)
+                    st << " | IN TITAN ORBIT, day " << std::setprecision(0) << std::min(std::floor((tNow - route.inOrbitT) / 86400.0) + 1, std::ceil(route.parkedDays))
+                       << " of " << std::ceil(route.parkedDays - 1e-6);
+                ss << st.str() << " | " << speedText(navState.playbackSpeed) << (navState.paused ? " | PAUSED" : "");
                 if (route.denseRoute) {
                     ss << (route.fromSwarm ? " | swarm search A/B/C + fine-tune" : route.keptSeed == 2 ? " | designer seed + fine-tune"
                                                                                        : " | route designer + fine-tune (swarm search not yet run)");
@@ -717,8 +740,6 @@ int runWindowed(const CliOptions& cli) {
                     }
                 }
                 ss
-                   << " | " << speedText(navState.playbackSpeed)
-                   << (navState.paused ? " | PAUSED" : "")
                    << (navState.lightDelay ? " | light delay on (L)" : " | light delay off (L)") << cameraText();
                 if (interplanetary) {
                     int m = navState.frameMode;
@@ -756,7 +777,32 @@ int runWindowed(const CliOptions& cli) {
                 cudaMemcpy(&b, base + renderFrame + step, sizeof(double3), cudaMemcpyDeviceToHost);
                 return make_double3(a.x + frac * (b.x - a.x), a.y + frac * (b.y - a.y), a.z + frac * (b.z - a.z));
             };
-            if (actualTargetID == 99) h_targetPos = lerpAt(resources.d_shipHistory);
+            // The ship. A Titan route (dense route line): on the drawn route line between its two vertices around
+            // this instant, in the line's drawing frame (so the marker sits on the line however sharp the bend);
+            // elsewhere, and other routes, between the stored frames. routeK: the last line vertex not after now.
+            const double shipT = (renderFrame + frac) * eph.dt;
+            int routeK = -1;
+            {
+                const auto& V = navState.routeVerts;
+                if (V.size() >= 2 && shipT >= navState.vertT[V.front()]) {
+                    size_t lo = 0, hi = V.size() - 1;
+                    if (shipT >= navState.vertT[V.back()]) lo = hi;
+                    else while (hi - lo > 1) { size_t mid = (lo + hi) / 2; (navState.vertT[V[mid]] <= shipT ? lo : hi) = mid; }
+                    routeK = (int)lo;
+                }
+            }
+            auto shipNow = [&]() {
+                const auto& V = navState.routeVerts;
+                if (route.denseRoute && routeK >= 0 && routeK + 1 < (int)V.size()) {
+                    double ta = navState.vertT[V[routeK]], tb = navState.vertT[V[routeK + 1]];
+                    double u = tb > ta ? (shipT - ta) / (tb - ta) : 0;
+                    double3 a = navState.vertRel[V[routeK]], b = navState.vertRel[V[routeK + 1]];
+                    double3 B = lerpAt(resources.d_history + (size_t)navState.routeBody * resources.historyFrames);
+                    return make_double3(a.x + u * (b.x - a.x) + B.x, a.y + u * (b.y - a.y) + B.y, a.z + u * (b.z - a.z) + B.z);
+                }
+                return lerpAt(resources.d_shipHistory);
+            };
+            if (actualTargetID == 99) h_targetPos = shipNow();
             else h_targetPos = lerpAt(resources.d_history + (size_t)actualTargetID * resources.historyFrames);
             // Camera-relative drawing: everything is sent to the GPU relative to the camera target, in
             // double before the float conversion (heliocentric floats round to ~18 km at 1 AU).
@@ -884,8 +930,19 @@ int runWindowed(const CliOptions& cli) {
                         ring(rl, 5.0 * d * mmPerPx, 50.0f + id);
                     }
                 // The ship: a small white diamond of fixed size (6 pixels from the centre to a corner).
+                navState.trailTailOn = false; navState.trailNowSec = -1;
                 if (navState.isNavMode && navState.searchComplete && resources.d_shipHistory != nullptr) {
-                    double3 b = lerpAt(resources.d_shipHistory);
+                    double3 b = shipNow();
+                    // Ship trail: the route line up to the ship, then the last vertex -> the ship.
+                    if (route.loaded && routeK >= 0) {
+                        navState.trailNowSec = shipT;
+                        double3 B = lerpAt(resources.d_history + (size_t)navState.routeBody * resources.historyFrames);
+                        double3 a = navState.vertRel[navState.routeVerts[routeK]];
+                        float* T = navState.trailTail;
+                        T[0] = (float)(a.x + B.x - origin.x); T[1] = (float)(a.y + B.y - origin.y); T[2] = (float)(a.z + B.z - origin.z); T[3] = 49.0f;
+                        T[4] = (float)(b.x - origin.x); T[5] = (float)(b.y - origin.y); T[6] = (float)(b.z - origin.z); T[7] = 49.0f;
+                        navState.trailTailOn = true;
+                    }
                     double3 rl = make_double3(b.x - origin.x, b.y - origin.y, b.z - origin.z);
                     double d = std::max(glm::length(glm::dvec3(rl.x, rl.y, rl.z) - cam), 1e-9);
                     ring(rl, 6.0 * d * mmPerPx, 60.0f);

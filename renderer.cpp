@@ -128,6 +128,7 @@ const char* trailVertexShaderSource = R"(
     uniform mat4 projection;
     uniform vec3 anchorHi;   // the piece's (or trail's) body, relative to the camera target
     uniform vec3 anchorLo;   // its rounding remainder
+    uniform float idOverride; // > 0: draw in this colour id (the ship trail over the route line)
     
     out float bodyId;
 
@@ -143,7 +144,7 @@ const char* trailVertexShaderSource = R"(
         
         gl_Position = projection * view * vec4(worldPos, 1.0);
         gl_PointSize = 2.0; 
-        bodyId = aPos.w;
+        bodyId = idOverride > 0.0 ? idOverride : aPos.w;
     }
 )";
 
@@ -198,6 +199,7 @@ const char* trailFragmentShaderSource = R"(
         else if (id == 62) { FragColor = vec4(0.3, 0.9, 1.0, 1.0); return; }    // marker: the Earth pass
         else if (id == 63) { FragColor = vec4(0.95, 0.65, 0.3, 1.0); return; }  // body marker: Titan
         else if (id == 43) { FragColor = vec4(1.0, 0.35, 0.1, 1.0); return; }  // the chosen route, bright
+        else if (id == 49) { FragColor = vec4(1.0, 0.06, 0.06, 1.0); return; } // the ship trail (the route flown so far), red
         
         FragColor = vec4(color, 0.6); // 60% opacity for trails
     }
@@ -460,10 +462,50 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
     glBindVertexArray(res.trailVAO);
 
     // --- 5. SHIP TRAIL ---
-    // The ship's points are relative to the trail body, like the planet trails: drawRings set the anchor
-    // to 0 (rings are around the camera target), so set the trail body's anchor again, or the trail would
-    // be drawn around the camera target (the ship, when the camera follows it).
-    if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr) {
+    // With a route: the route line itself up to the ship (the same vertices, anchors and glide as the line,
+    // so it lies on it at any speed and zoom), then the last vertex -> the ship; red, over the line.
+    if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr && s.routePathFirst >= 0 && s.trailNowSec >= 0) {
+        glUseProgram(trailShader);
+        setPathUniforms(s, trailShader);
+        glUniform1f(glGetUniformLocation(trailShader, "fadeR"), 0.0f);
+        glUniform1f(glGetUniformLocation(trailShader, "idOverride"), 49.0f);
+        glUniform1i(glGetUniformLocation(trailShader, "swarmFull"), 0);
+        glBindVertexArray(res.swarmVAO);
+        glLineWidth(2.0f);
+        GLint lh = glGetUniformLocation(trailShader, "anchorHi"), ll = glGetUniformLocation(trailShader, "anchorLo");
+        int end = std::min(s.routeLineEnd, std::min(s.swarmPathCount, SWARM_SIZE));
+        for (int i = s.routePathFirst; i < end; i++)
+            for (int p = s.pathPieces[i][0]; p < s.pathPieces[i][1] && p < (int)s.pieceFirst.size(); p++) {
+                int f = s.pieceFirst[p], c = s.pieceCount[p];
+                if (c < 2 || 6 * p + 5 >= (int)s.pieceAnchor.size() || f + c > (int)s.vertT.size()) continue;
+                int n = (int)(std::upper_bound(s.vertT.begin() + f, s.vertT.begin() + f + c, s.trailNowSec) - (s.vertT.begin() + f));
+                if (n < 2) continue;
+                const float* A = &s.pieceAnchor[6 * p];
+                glUniform3f(lh, A[0], A[1], A[2]);
+                glUniform3f(ll, A[3], A[4], A[5]);
+                glDrawArrays(GL_LINE_STRIP, f, n);
+            }
+        if (s.trailTailOn) {
+            static GLuint vao = 0, vbo = 0;
+            if (!vao) {
+                glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo);
+                glBindVertexArray(vao); glBindBuffer(GL_ARRAY_BUFFER, vbo);
+                glBufferData(GL_ARRAY_BUFFER, 8 * sizeof(float), NULL, GL_DYNAMIC_DRAW);
+                glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+                glEnableVertexAttribArray(0);
+            }
+            glBindVertexArray(vao); glBindBuffer(GL_ARRAY_BUFFER, vbo);
+            glBufferSubData(GL_ARRAY_BUFFER, 0, 8 * sizeof(float), s.trailTail);
+            glUniform3f(lh, 0, 0, 0); glUniform3f(ll, 0, 0, 0);
+            glUniform1f(glGetUniformLocation(trailShader, "glideK"), 0.0f);
+            glVertexAttrib4f(1, 0, 0, 0, 0);
+            glVertexAttrib4f(2, 0, 0, 0, 0);
+            glDrawArrays(GL_LINES, 0, 2);
+        }
+        glLineWidth(1.0f);
+        glUniform1f(glGetUniformLocation(trailShader, "idOverride"), 0.0f);
+    } else if (s.isNavMode && s.searchComplete && res.d_shipHistory != nullptr) {
+        // No route line: the ship's points relative to the trail body (drawRings set the anchor to 0).
         glUseProgram(trailShader);
         glUniform3f(glGetUniformLocation(trailShader, "anchorHi"), trailAnchor.x, trailAnchor.y, trailAnchor.z);
         glUniform3f(glGetUniformLocation(trailShader, "anchorLo"), s.trailAnchorLo[0], s.trailAnchorLo[1], s.trailAnchorLo[2]);
@@ -472,13 +514,9 @@ void renderScene(NavState& s, GPUResources& res, glm::mat4& proj, glm::mat4& vie
         glVertexAttrib4f(1, 0, 0, 0, 0);
         glVertexAttrib4f(2, 0, 0, 0, 0);
         glBindVertexArray(res.shipTrailVAO);
-
         if (s.validTrailPoints < TRAIL_LENGTH) {
-            if (s.validTrailPoints > 1) {
-                glDrawArrays(GL_POINTS, 0, s.validTrailPoints);
-            }
-        }
-        else {
+            if (s.validTrailPoints > 1) glDrawArrays(GL_POINTS, 0, s.validTrailPoints);
+        } else {
             glDrawArrays(GL_POINTS, s.trailHead, TRAIL_LENGTH - s.trailHead);
             glDrawArrays(GL_POINTS, 0, s.trailHead);
         }

@@ -56,6 +56,7 @@ struct RunSettings {
 
     // Viewer at start
     double viewSpeed = 5000;
+    double viewParkedDays = 30;           // Titan: days the saved route goes on in the Titan orbit after arrival (0 to 60; SIM)
     std::string viewSwarms = "dim";       // dim | hidden | full
     bool viewLightDelay = true;           // the picture as its light reaches the camera (L key)
     std::string viewCamera = "earth";     // earth | moon | ship

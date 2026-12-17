@@ -65,6 +65,17 @@ struct NavState {
     std::vector<int> pieceFirst, pieceCount, pieceBody;
     std::vector<double> pieceT0, pieceT1;
     std::vector<float> pieceFade, pieceAnchor;
+    // Per path VBO vertex: its time (s) and its position relative to its piece's body at that time (double).
+    // The route line (kind 2) vertices in time order: the ship is placed on the line between them (dense
+    // routes), and the ship trail is the route line up to the ship.
+    std::vector<double> vertT;
+    std::vector<double3> vertRel;
+    std::vector<int> routeVerts;
+    int routeBody = 0;                // the body the route line is drawn around (the drawing key)
+    int routeLineEnd = -1;            // route line paths: [routePathFirst, routeLineEnd)
+    double trailNowSec = -1;          // ship trail: the route line up to this time (-1: none)
+    float trailTail[8] = {};          // ship trail: last route vertex -> the ship, relative to the camera target
+    bool trailTailOn = false;
     // Rings facing the camera: x, y, z relative to the camera target, radius (Mm), colour id. Body
     // markers (a body drawn smaller than 3 pixels gets a hollow ring of fixed size, B toggles), the ship
     // (a white diamond of fixed size) and, on an interplanetary trip, faint ghosts at the route's ends.

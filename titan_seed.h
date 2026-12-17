@@ -6,6 +6,7 @@ struct TitanParams {
     double parkAltKm = 185, orbitAltKm = 1000;
     double pushKms = 5.5, middleKms = 1.5, brakeKms = 5.25, passMinKm = 300;
     double engineAccelMs2 = 10.5;
+    double parkedDays = 30;   // viewer files: days flown on in the Titan orbit after the cutoff
 };
 // --titan-seed FILE: flies the route designer's Earth-loop seed to Titan in the full force model and
 // closes it (see titan_seed.cpp). Writes <outDir>titan_seed.txt.

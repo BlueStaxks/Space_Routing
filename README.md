@@ -228,6 +228,7 @@ s.lunarDirection = LunarDirection::BOTH;  // target orbit direction: BOTH, PROGR
 s.moon = {        100,         3.2,       5.25,          6,                  7,                     10 };
 s.mars = {        300,         5.5,       5.25,        200,                  0,                     60 };
 s.viewSpeed = 0;  s.viewSwarms = "dim";  s.viewLightDelay = true;    // speed 0: whole flight in about a minute
+s.viewParkedDays = 30;                    // Titan: days flown on in the Titan orbit after arrival (0 to 60; saved by SIM)
 s.viewCamera = "earth";  s.viewCameraDistanceMm = 900;               // earth, moon, mars, sun or ship
 s.viewFineTune = true;                    // green fine-tune paths (F key)
 s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians
@@ -318,6 +319,14 @@ what is shown (see above).
   burns (push, middle push, brake). A yellow ring marks the middle push and a cyan ring the
   Earth pass. Keys **G** (Saturn camera) and **N** (Titan camera); `V` frame Titan draws every
   line around Titan. Lines are drawn around the Sun by default and nothing changes on its own.
+  After arrival the ship stays parked for `s.viewParkedDays` (30): the SIM flies it on in the
+  same model and step as the check, kept every 60 s, and the line goes with it (a coil along
+  Titan's path in the Sun frame, the circle with `V` on Titan). The title shows
+  "IN TITAN ORBIT, day N of 30"; playback loops at the end of the parked month. On this route
+  the ship is placed on the drawn route line, so the marker sits on the line at the Earth pass
+  and in the Titan orbit at any zoom.
+- **Ship trail (red):** the route line itself, from the departure up to the ship, then a short
+  piece to the ship; it lies on the route at any speed and zoom.
 
 Playback runs on the wall clock: speed N means N simulated seconds per real second.
 Positions are interpolated between the 10 s frames, so 1x moves smoothly. The

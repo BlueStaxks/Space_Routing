@@ -47,6 +47,7 @@ static RunSettings settings() {
 
     // Viewer at start (keys change them while it runs: [ ] R Space H L F V B F11; camera E M A(Mars) G(Saturn) N(Titan) U(Sun) S).
     s.viewSpeed = 0;                          // playback speed, multiple of real time (1 = real time; 0 = the whole flight in about a minute)
+    s.viewParkedDays = 30;                    // Titan: days the viewer plays on in the Titan orbit after arrival (0 to 60; saved by SIM)
     s.viewSwarms = "dim";                     // coarse swarm paths not chosen: "dim", "hidden" or "full" (H key)
     s.viewLightDelay = true;                  // the picture as its light reaches the camera: the scene at the true time minus camera distance / c (L key)
     s.viewCamera = "earth";                   // camera follows "earth", "moon", "mars", "saturn", "titan", "sun" or "ship"

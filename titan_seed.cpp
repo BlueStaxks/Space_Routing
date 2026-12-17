@@ -1156,6 +1156,7 @@ int runTitanTimed(const std::string& seedResult, const std::string& ephPath, con
         fprintf(f, "middle_centre %.9f\nmiddle_dv %.17g %.17g %.17g\nbrake_ignition %.9f\nbrake_s %.9f\n", C.td, sp1.dv.x, sp1.dv.y, sp1.dv.z,
                 sp1.tBrake, sp1.tau2);
         fprintf(f, "push_ms %.4f\npush_s %.4f\nmiddle_ms %.4f\nmiddle_s %.4f\nbrake_ms %.4f\n", push * 1e6, x[1], mid * 1e6, tauM, brake * 1e6);
+        fprintf(f, "parked_days %.3f\n", tp.parkedDays);
         fprintf(f, "earth_pass %.3f\npass_alt_km %.4f\ncutoff %.3f\norbit_alt_km %.3f %.3f\nhalf_step_orbit_alt_km %.3f %.3f\n", v1.tPass, v1.passAlt * 1e3,
                 v1.cut.t, lo1 * 1e3, hi1 * 1e3, lo2 * 1e3, hi2 * 1e3);
         fclose(f);
@@ -1171,6 +1172,34 @@ int runTitanTimed(const std::string& seedResult, const std::string& ephPath, con
         std::vector<St> u;
         for (auto& q : pts) if (u.empty() || q.t > u.back().t + 1e-6) u.push_back(q);
         const double dt = eph.dt; const int nf = eph.numFrames;
+        // Parked: the flight goes on in the Titan orbit for tp.parkedDays after the cutoff, in the same force
+        // model and step as the check (eta 0.0015), kept every 60 s for the viewer; altitude and the orbit
+        // plane's drift (angle of the orbit's normal, Titan-relative, from the one at the cutoff) are reported.
+        const double tParkEnd = fmin(v1.cut.t + fmax(tp.parkedDays, 0.0) * 86400.0, (nf - 1) * dt);
+        double parkLo = 1e300, parkHi = 0, parkTilt = 0, parkDays = (tParkEnd - v1.cut.t) / 86400.0;
+        {
+            auto normalAt = [&](const St& a) { St T = C.body(kTitan, a.t); return unit(cross(a.r - T.r, a.v - T.v)); };
+            const double3 n0 = normalAt(v1.cut);
+            for (auto& a : u) if (a.t >= v1.cut.t) {
+                double alt = norm(a.r - C.body(kTitan, a.t).r) - bodies.radius[kTitan];
+                parkLo = fmin(parkLo, alt); parkHi = fmax(parkHi, alt);
+                parkTilt = fmax(parkTilt, acos(fmin(1.0, dot(n0, normalAt(a)))));
+            }
+            St o = u.back(); double lastKeep = o.t;
+            const double hm = C.hMax;
+            while (o.t < tParkEnd) {
+                double h = fmin(F.step(o.t, o.r, 0.0015, hm), tParkEnd - o.t);
+                o = fly(F, o, o.t + h, 0.0015, hm);
+                double alt = norm(o.r - C.body(kTitan, o.t).r) - bodies.radius[kTitan];
+                parkLo = fmin(parkLo, alt); parkHi = fmax(parkHi, alt);
+                if (o.t - lastKeep >= 60.0 || o.t >= tParkEnd) {
+                    parkTilt = fmax(parkTilt, acos(fmin(1.0, dot(n0, normalAt(o)))));
+                    u.push_back(o); lastKeep = o.t;
+                }
+            }
+            printf("  parked %.1f days after the cutoff (same model and step): altitude %.2f to %.2f km, orbit plane turned by at most %.3f deg\n",
+                   parkDays, parkLo * 1e3, parkHi * 1e3, parkTilt * 180 / 3.14159265358979323846);
+        }
         std::vector<double3> frames(nf);
         double3 p, q; C.basis(x, p, q);
         const double vc = sqrt(C.muE / C.parkR), w = vc / C.parkR;
@@ -1192,10 +1221,11 @@ int runTitanTimed(const std::string& seedResult, const std::string& ephPath, con
         for (; i < nf; i++) { o = fly(F, o, i * dt, 0.006, C.hMax); frames[i] = o.r; }   // on around Titan (not verified)
         if (FILE* f = fopen((outDir + "route.bin").c_str(), "wb")) { fwrite(&nf, sizeof(int), 1, f); fwrite(frames.data(), sizeof(double3), nf, f); fclose(f); }
 
-        // Route line: a point whenever the ship has moved 3% of its distance to Earth, Saturn or Titan
-        // (at most a day apart), to one orbit after the cutoff; the burns with every stored point.
+        // Route line: a point whenever the ship has moved 1% of its distance to Earth, Saturn or Titan
+        // (at most a day apart; in the parked month every 60 s), to the end of the parked month; the burns
+        // with every stored point.
         std::vector<int> kinds; std::vector<std::vector<St>> paths;
-        const double tLine = v1.cut.t + period;
+        const double tLine = fmax(tParkEnd, v1.cut.t + period);
         std::vector<St> line;
         double lastT = -1e300;
         for (size_t j = 0; j < u.size() && u[j].t <= tLine; j++) {
@@ -1206,10 +1236,35 @@ int runTitanTimed(const std::string& seedResult, const std::string& ephPath, con
                 if (d < near) { near = d; vrel = fmax(norm(a.v - B.v), 1e-9); }
             }
             bool last = j + 1 == u.size() || u[j + 1].t > tLine;
-            if (line.empty() || last || a.t - lastT >= fmin(86400.0, 0.03 * near / vrel)) { line.push_back(a); lastT = a.t; }
+            // Also a point every 2 h, and whenever the direction of flight has turned 0.0005 rad (burns, bends).
+            double every = a.t > v1.cut.t ? 60.0 : fmin(2 * 3600.0, 0.01 * near / vrel);
+            bool turned = !line.empty() && dot(unit(a.v), unit(line.back().v)) < cos(5e-4);
+            if (line.empty() || last || turned || a.t - lastT >= every - 1e-6) { line.push_back(a); lastT = a.t; }
             if ((int)line.size() == SWARM_POINTS - 8) { kinds.push_back(2); paths.push_back(line); line = { line.back() }; }
         }
         if (line.size() > 1) { kinds.push_back(2); paths.push_back(line); }
+        {   // How far the straight segments of the line pass from the flight (the stored steps between line points).
+            double worst = 0, wT = 0, wPass = 0, wBrake = 0, wPark = 0, wMid = 0;
+            std::vector<St> all; for (auto& pc : paths) for (auto& a : pc) if (all.empty() || a.t > all.back().t) all.push_back(a);
+            size_t j = 0;
+            for (auto& a : u) {
+                if (a.t > tLine) break;
+                while (j + 1 < all.size() && all[j + 1].t < a.t) j++;
+                if (j + 1 >= all.size()) break;
+                const St& A = all[j]; const St& B = all[j + 1];
+                double3 e = B.r - A.r; double L2 = dot(e, e);
+                double uu = L2 > 0 ? fmin(1.0, fmax(0.0, dot(a.r - A.r, e) / L2)) : 0;
+                double d = norm(a.r - (A.r + uu * e));
+                if (d > worst) { worst = d; wT = a.t; }
+                if (fabs(a.t - v1.tPass) < 86400.0) wPass = fmax(wPass, d);
+                if (fabs(a.t - C.td) < 86400.0) wMid = fmax(wMid, d);
+                if (a.t > sp1.tBrake - 86400.0 && a.t <= v1.cut.t) wBrake = fmax(wBrake, d);
+                if (a.t > v1.cut.t) wPark = fmax(wPark, d);
+            }
+            printf("  route line: %zu points; its straight segments pass at most %.3f km from the flight (at %s); within a day of the Earth"
+                   " pass %.3f km, of the middle push %.3f km, the last day to the orbit (brake) %.3f km, parked %.3f km\n", all.size(), worst * 1e3,
+                   dateOf(wT).c_str(), wPass * 1e3, wMid * 1e3, wBrake * 1e3, wPark * 1e3);
+        }
         double bs[3][2] = { { C.tI, C.tI + x[1] }, { C.td - 0.5 * tauM, C.td + 0.5 * tauM }, { sp1.tBrake, sp1.tBrake + sp1.tau2 } };
         for (auto& b : bs) {
             std::vector<St> seg;
@@ -1246,7 +1301,8 @@ int runTitanTimed(const std::string& seedResult, const std::string& ephPath, con
                     bs[2][0], bs[2][1], bs[1][0], bs[1][1], v1.tPass);
             fprintf(f, "parkingAltKm %.3f\nlunarAltKm %.3f\ntarget 16\ndenseRoute 1\npassAltKm %.4f\nfromSwarm %d\n", (C.parkR - earthR) * 1e3,
                     (C.rT - bodies.radius[kTitan]) * 1e3, v1.passAlt * 1e3, fromSwarm ? 1 : 0);
-            fprintf(f, "inOrbitT %.3f\ncheckPass %d\n", v1.cut.t, ok ? 1 : 0);
+            fprintf(f, "inOrbitT %.3f\ncheckPass %d\nplayEndT %.3f\nparkedDays %.4f\nparkedLoKm %.3f\nparkedHiKm %.3f\n", v1.cut.t, ok ? 1 : 0,
+                    tParkEnd, parkDays, parkLo * 1e3, parkHi * 1e3);
             fclose(f);
         }
         printf("  viewer files: %sroute.bin (%d frames), route_swarm.bin (%d paths), route_info.txt\n", outDir.c_str(), nf, (int)paths.size());
