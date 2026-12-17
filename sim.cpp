@@ -248,6 +248,7 @@ static int runTitan(const RunSettings& s, const CliOptions* extra) {
     if (!(T.maxBrakeKms > 1 && T.maxBrakeKms <= 12)) e.push_back("titan.maxBrakeKms must be above 1 and at most 12 km/s");
     if (!(T.earthPassMinKm >= 100)) e.push_back("titan.earthPassMinKm must be at least 100 km");
     if (!(s.engineAccelMs2 >= 1 && s.engineAccelMs2 <= 100)) e.push_back("engineAccelMs2 must be 1 to 100 m/s^2");
+    if (T.seeds != "both" && T.seeds != "swarm" && T.seeds != "designer") e.push_back("titan.seeds must be \"both\", \"swarm\" or \"designer\"");
     if (!e.empty()) {
         printf("The SETTINGS block in main.cpp has %d problem%s:\n", (int)e.size(), e.size() > 1 ? "s" : "");
         for (auto& p : e) printf("  - %s\n", p.c_str());
@@ -329,13 +330,57 @@ static int runTitan(const RunSettings& s, const CliOptions* extra) {
             pauseIfInteractive(extra); return 1;
         }
         // 3. Full physics: the seed, then the timed burns, the one-flight fine-tune and the 29-body check.
-        printf("[3/4] Full physics: closing the route (about 1 minute), then the timed burns and the check (about 2 minutes)...\n");
-        if (runTitanSeed(route + "design.json.seed.txt", ephPath, bodies, route, tp) != 0 || !fs::exists(route + "titan_seed.txt")) {
-            printf("The full-physics seed failed.\n"); pauseIfInteractive(extra); return 1;
+        // 3. Seeds: the swarm search (unaimed swarms A, B, C on the GPU, matched; the converged triples closed)
+        //    and/or the designer's own seed (closed the same way). 4. Timed burns, fine-tune and the 29-body
+        //    check for each; the earliest verified arrival is kept, both are reported.
+        const bool doSwarm = T.seeds != "designer", doDesigner = T.seeds != "swarm";
+        struct Way { const char* name; std::string dir; bool ran = false, pass = false; double inOrbit = 0, minutes = 0; };
+        Way ways[2] = { { "swarm search", route + "swarm/" }, { "designer seed", route + "designer/" } };
+        std::string design = route + "design.json.seed.txt";
+        for (int w = 0; w < 2; w++) {
+            if ((w == 0 && !doSwarm) || (w == 1 && !doDesigner)) continue;
+            Way& W = ways[w];
+            fs::create_directories(W.dir);
+            auto tw = std::chrono::steady_clock::now();
+            if (w == 0) {
+                printf("[3/4] Swarm search: swarms A, B, C on the GPU (about 3 minutes), then the chain closer for each converged triple (about 1 minute each)...\n");
+                if (runTitanSwarm(design, ephPath, bodies, W.dir, tp) != 0 || !fs::exists(W.dir + "titan_seed.txt")) { printf("  the swarm search found no route\n"); continue; }
+            } else {
+                printf("[3/4] The designer's seed through the chain closer (about 1 minute)...\n");
+                if (runTitanSeed(design, ephPath, bodies, W.dir, tp) != 0 || !fs::exists(W.dir + "titan_seed.txt")) { printf("  the designer's seed did not close\n"); continue; }
+                std::error_code ec2;
+                if (fs::exists(route + "swarm/titan_swarm_paths.bin"))   // the viewer draws the swarms (dim) with either route
+                    fs::copy_file(route + "swarm/titan_swarm_paths.bin", W.dir + "titan_swarm_paths.bin", fs::copy_options::overwrite_existing, ec2);
+            }
+            printf("[3/4] Timed burns, fine-tune and the 29-body check for the %s route (about 2 minutes)...\n", W.name);
+            W.ran = true;
+            W.pass = runTitanTimed(W.dir + "titan_seed.txt", ephPath, bodies, W.dir, tp) == 0;
+            W.minutes = since(tw) / 60.0;
+            std::ifstream in(W.dir + "route_info.txt"); std::string k; double v;
+            while (in >> k >> v) if (k == "inOrbitT") W.inOrbit = v;
         }
-        int rc = runTitanTimed(route + "titan_seed.txt", ephPath, bodies, route, tp);
-        if (rc != 0) {
-            printf("The timed-burn route did not pass its check (see above); nothing to show.\n"); pauseIfInteractive(extra); return 1;
+        int pick = -1;
+        for (int w = 0; w < 2; w++) if (ways[w].pass && (pick < 0 || ways[w].inOrbit < ways[pick].inOrbit)) pick = w;
+        const double jd0 = bodies.epochJD + bodies.frame0OffsetSec / 86400.0;
+        printf("\nTitan routes (timed burns, 29-body check):\n");
+        for (int w = 0; w < 2; w++) {
+            if (!ways[w].ran) { printf("  %-14s not run (s.titan.seeds = \"%s\")\n", ways[w].name, T.seeds.c_str()); continue; }
+            printf("  %-14s %s, in orbit %s, %.1f min%s\n", ways[w].name, ways[w].pass ? "PASS" : "FAIL", calendarAll(jd0 + ways[w].inOrbit / 86400.0).c_str(),
+                   ways[w].minutes, w == pick ? "  <- kept" : "");
+        }
+        if (pick >= 0 && ways[0].pass && ways[1].pass) {
+            double dh = (ways[1 - pick].inOrbit - ways[pick].inOrbit) / 3600.0;
+            printf("  the %s route arrives %.2f h later%s\n", ways[1 - pick].name, dh, fabs(dh) < 0.1 ? " (the same route)" : "");
+        }
+        if (pick < 0) { printf("No Titan route passed its check (see above); nothing to show.\n"); pauseIfInteractive(extra); return 1; }
+        for (const char* f : { "route.bin", "route_swarm.bin", "route_info.txt", "titan_route.txt", "titan_seed.txt" })
+            fs::copy_file(ways[pick].dir + f, route + f, fs::copy_options::overwrite_existing);
+        if (FILE* f = fopen((route + "route_info.txt").c_str(), "a")) {
+            for (int w = 0; w < 2; w++)
+                if (ways[w].ran) fprintf(f, "%s %.3f\n%s %d\n", w == 0 ? "swarmInOrbitT" : "designerInOrbitT", ways[w].pass ? ways[w].inOrbit : -1.0,
+                                         w == 0 ? "swarmPass" : "designerPass", ways[w].pass ? 1 : 0);
+            fprintf(f, "keptSeed %d\n", pick == 0 ? 1 : 2);
+            fclose(f);
         }
         printf("SIM done in %.1f min. [4/4] Opening the viewer.\n", since(t0) / 60.0);
     } else if (!fs::exists(route + "route_info.txt")) {

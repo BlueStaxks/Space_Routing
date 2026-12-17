@@ -90,6 +90,7 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--saturn-j2") o.saturnJ2 = 1;
         else if (a == "--titan-seed") { if (!next(o.titanSeed)) return false; o.headless = true; }
         else if (a == "--titan-timed") { if (!next(o.titanTimed)) return false; o.headless = true; }
+        else if (a == "--titan-swarm") { if (!next(o.titanSwarm)) return false; o.headless = true; }
         else if (a == "--frame-step") { std::string v; if (!next(v)) return false; o.frameStep = atof(v.c_str()); }
         else if (a == "--days") { std::string v; if (!next(v)) return false; o.days = atof(v.c_str()); }
         else if (a == "--out") { if (!next(o.genOut)) return false; }
@@ -134,6 +135,7 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
     }
     if (!o.titanSeed.empty()) return runTitanSeed(o.titanSeed, o.ephemeris, bodies, o.outDir);
     if (!o.titanTimed.empty()) return runTitanTimed(o.titanTimed, o.ephemeris, bodies, o.outDir);
+    if (!o.titanSwarm.empty()) return runTitanSwarm(o.titanSwarm, o.ephemeris, bodies, o.outDir);
     Ephemeris eph;
     if (!eph.load(o.ephemeris, bodies.mass, bodies.spin, cfg)) return 1;
     printf("Bodies: %s, frame 0 = %s\n", bodies.source.c_str(), calendarAll(bodies.epochJD + bodies.frame0OffsetSec / 86400.0).c_str());

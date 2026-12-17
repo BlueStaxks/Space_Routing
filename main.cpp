@@ -42,6 +42,7 @@ static RunSettings settings() {
     s.titan.maxBrakeKms = 5.25;               // brake into the Titan orbit, km/s
     s.titan.earthPassMinKm = 300;             // lowest Earth slingshot altitude, km
     s.titan.departureWindow = "2027-01-01,2027-12-31";   // departure dates searched (UTC)
+    s.titan.seeds = "both";                   // "both" (swarm search and the designer's seed, the earliest verified route kept), "swarm" or "designer"
     s.rebuildBodies = false;                  // true: simulate the bodies again even if a saved file covers the span
 
     // Viewer at start (keys change them while it runs: [ ] R Space H L F V B F11; camera E M A(Mars) G(Saturn) N(Titan) U(Sun) S).

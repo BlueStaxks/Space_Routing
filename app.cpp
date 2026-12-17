@@ -91,6 +91,9 @@ struct ViewerRoute {
     double burn3Start = -1, burn3End = -1, passTime = -1;   // Titan route: the middle push and the Earth pass
     double middleMs = 0, passAltKm = 0;
     int denseRoute = 0;                       // route line and burns come in route_swarm.bin (Titan route)
+    int fromSwarm = 0;                        // Titan: the route was seeded by the swarm search
+    int keptSeed = 0;                         // Titan SIM: 1 swarm search, 2 designer seed (the earlier verified arrival)
+    double swarmInOrbitT = -1, designerInOrbitT = -1;   // both routes' arrival on the orbit (s since frame 0; -1 none)
     double instFlightHours = 0, instBrakeMs = 0;
     double parkingAltKm = -1, lunarAltKm = -1;  // saved with the route (older saves: 185 / 100 km)
     std::vector<int> kind;                    // 0 forward, 1 backward, 2 final route, 3 engine burn, 4 fine tune,
@@ -139,6 +142,10 @@ static bool readRouteInfo(ViewerRoute& r) {
         else if (k == "middleMs") r.middleMs = v;
         else if (k == "passAltKm") r.passAltKm = v;
         else if (k == "denseRoute") r.denseRoute = (int)v;
+        else if (k == "fromSwarm") r.fromSwarm = (int)v;
+        else if (k == "keptSeed") r.keptSeed = (int)v;
+        else if (k == "swarmInOrbitT") r.swarmInOrbitT = v;
+        else if (k == "designerInOrbitT") r.designerInOrbitT = v;
     }
     fclose(f);
     return true;
@@ -693,7 +700,15 @@ int runWindowed(const CliOptions& cli) {
                     ss << " | BURNING brake, " << std::setprecision(0) << ceil(route.burn2End - tNow) << " s left";
                 else if (route.burn3Start >= 0 && tNow >= route.burn3Start && tNow < route.burn3End)
                     ss << " | BURNING middle push, " << std::setprecision(0) << ceil(route.burn3End - tNow) << " s left";
-                if (route.denseRoute) ss << " | route designer + fine-tune (swarm search not yet run)";
+                if (route.denseRoute) {
+                    ss << (route.fromSwarm ? " | swarm search A/B/C + fine-tune" : route.keptSeed == 2 ? " | designer seed + fine-tune"
+                                                                                       : " | route designer + fine-tune (swarm search not yet run)");
+                    if (route.swarmInOrbitT > 0 && route.designerInOrbitT > 0) {
+                        double dh = (route.fromSwarm ? route.designerInOrbitT - route.swarmInOrbitT : route.swarmInOrbitT - route.designerInOrbitT) / 3600.0;
+                        char b[96]; snprintf(b, sizeof b, "; %s route %.1f h %s", route.fromSwarm ? "designer" : "swarm", std::fabs(dh), dh >= 0 ? "later" : "earlier");
+                        ss << b;
+                    }
+                }
                 ss
                    << " | " << std::setprecision(0) << navState.playbackSpeed << "x"
                    << (navState.paused ? " | PAUSED" : "")

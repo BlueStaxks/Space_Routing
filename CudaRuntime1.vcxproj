@@ -114,6 +114,7 @@
     <CudaCompile Include="swarm_forward.cu" />
     <CudaCompile Include="nbody.cu" />
     <CudaCompile Include="viz_kernels.cu" />
+    <CudaCompile Include="titan_swarm.cu" />
   </ItemGroup>
   <ItemGroup>
     <Text Include="1.5PN_sim.txt" />
@@ -130,6 +131,7 @@
     <ClInclude Include="lambert.h" />
     <ClInclude Include="search.h" />
     <ClInclude Include="titan_seed.h" />
+    <ClInclude Include="titan_swarm_gpu.h" />
     <ClInclude Include="settings.h" />
     <ClInclude Include="swarm.cuh" />
     <ClInclude Include="ephemeris.h" />

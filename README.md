@@ -131,20 +131,59 @@ the state actually reached) and checks it with all 29 bodies at half the step an
 Set `s.target = Target::TITAN;` in `main.cpp`. The Titan limits are their own lines:
 `s.titan.orbitAltKm` (1000), `s.titan.maxPushKms` (5.5), `s.titan.maxMiddleKms` (1.5),
 `s.titan.maxBrakeKms` (5.25), `s.titan.earthPassMinKm` (300), `s.titan.departureWindow`
-(`"2027-01-01,2027-12-31"`, UTC), with `s.parkingAltKm` and `s.engineAccelMs2` shared.
+(`"2027-01-01,2027-12-31"`, UTC), `s.titan.seeds` (`"both"`, `"swarm"` or `"designer"`),
+with `s.parkingAltKm` and `s.engineAccelMs2` shared.
 `pushStartKst` is not used: the departure is searched in the window.
 
-- **SIM** runs: bodies file (load or build) -> route designer -> full-physics seed -> timed burns,
-  fine-tune and the 29-body check -> viewer. With the bodies file saved it takes about 10 minutes (designer 7, seed 1, burns and check 2).
+- **SIM** runs: bodies file (load or build) -> route designer (dates and sequence) -> swarm search
+  (swarms A, B, C, matched; each converged triple closed) and the designer's own seed -> timed burns,
+  fine-tune and the 29-body check for each -> the earliest verified arrival is kept -> viewer.
+  With the bodies file saved and `seeds = "both"` it takes about 22 minutes (designer 7, swarms 3,
+  four triples closed 4, burns and checks 2 + 2, designer seed closed 1, the rest loading).
+  `"designer"` alone takes about 10 minutes.
 - **VIEW** opens the saved route for these settings at once.
 
 Only a route that passes the 29-body check is saved. Its folder is
 `out\bodies\<bodies file>\titan_park.._orbit.._push.._mid.._brake.._pass.._acc.._<year>\`
-(`design.json`, `titan_seed.txt`, `titan_route.txt`, `route.bin`, `route_swarm.bin`, `route_info.txt`).
+(`design.json`, `titan_seed.txt`, `titan_route.txt`, `route.bin`, `route_swarm.bin`, `route_info.txt`;
+each seed's own run in `swarm\` and `designer\`). `route_info.txt` keeps both routes' arrival times
+(`swarmInOrbitT`, `designerInOrbitT`) and which one was kept (`keptSeed` 1 swarm, 2 designer).
 
-**How this route was found.** The route designer fixes the dates and the sequence; the
-full-physics fine-tune closes it. The swarm search (unaimed swarms from the parking orbit, the
-Earth pass and the Titan orbit) has not been run for Titan yet; the viewer title says so.
+**How this route was found.** The route designer fixes only the dates (departure, middle push,
+Earth pass, arrival) and the sequence; the swarm search is not aimed by it.
+
+- Swarm A leaves the 185 km parking orbit: 7 days x 600 directions x 6 push sizes (3.3 to 5.5 km/s)
+  x 2 plane turns = 50,400 paths, flown to the middle-push day.
+- Swarm B starts at the Earth pass: 5 days x 150 directions x 8 plane angles x 4 altitudes
+  (0.3, 1.5, 6, 20 thousand km) x 5 speeds (2 to 20 km/s) = 120,000 paths, flown backward to the
+  middle-push day and forward to the meeting point (2032-04-28).
+- Swarm C starts on the Titan orbit: 7 days x 300 directions x 12 plane angles x 6 speeds = 151,200
+  paths, flown backward to the meeting point (31,211 leave Saturn).
+- Matching: every B against every A (gap in position, middle push = the velocity jump, limit 1.5
+  km/s) and every C (position and velocity). Then up to 16 zoom levels around the 24 best triples:
+  samples around each triple's A, B and C, local slopes from those samples by least squares, a step
+  to the smallest change, the spacing shrinking as it closes. Triples under 5,000 km at both joints
+  (and with the middle push in its limit) are kept, distinct when their Earth passes differ by 6 h
+  or 100 km.
+- Each kept triple goes through the chain closer (all 29 bodies, 1.5PN); the earliest arrival that
+  fits the limits becomes the swarm seed.
+
+What runs where: **GPU** — the swarm flights (all levels; level 1 about 2 minutes, each zoom level
+about 4 s). They use a reduced gravity set: the Sun (1.5PN) and Mercury, Venus, Earth, Moon, Mars,
+Jupiter, Saturn (with J2), Titan, Uranus and Neptune as Newtonian point masses, from the bodies file.
+**CPU** (all threads) — the matching and zoom steps, the chain closer, the timed burns, the
+fine-tune and the 29-body check, and the swarm paths drawn in the viewer.
+
+Result (2027 window): the swarms converge in 14 levels (gaps 0.4 km and 30 km); four distinct
+triples close, the best arriving at 08:31 KST on 2034-02-14 (Earth pass 596 km). The designer's seed
+arrives 2.8 h earlier (05:43 KST, pass 349 km), so the SIM keeps it; both pass the check and both are
+printed. The viewer title says which seed was kept and how far the other one is.
+
+In the viewer the swarm paths are dim (A and B cyan, C orange), the route brightest. Swarm C is drawn
+by default only for paths arriving within a day of the route's arrival; H at full shows all.
+
+**Venus.** With the real brake limit no Venus route fits (Earth-Venus-Earth-Saturn, with an extra
+Earth or Venus pass, all fail), so the Titan route uses the Earth loop.
 
 **Approximations.** Saturn's flattening is J2 only (no higher terms, no rings). Titan has no
 atmosphere in the model, so the orbit altitude is limited only by the 100 km floor. Titan's

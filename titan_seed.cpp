@@ -15,6 +15,7 @@
 #include "force_model.cuh"
 #include "solar_system_data.h"
 #include "globals.h"
+#include "titan_swarm_gpu.h"
 #include <cstdio>
 #include <cmath>
 #include <vector>
@@ -26,6 +27,8 @@
 #include <chrono>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <filesystem>
 
 namespace {
 
@@ -305,7 +308,8 @@ double3 incomingVinf(double3 rr, double3 vv, double mu) {
 
 } // namespace
 
-int runTitanSeed(const std::string& seedPath, const std::string& ephPath, const BodySet& bodies, const std::string& outDir, const TitanParams& tp) {
+int runTitanSeed(const std::string& seedPath, const std::string& ephPath, const BodySet& bodies, const std::string& outDir, const TitanParams& tp,
+                 const TitanStart* start) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     Seed sd;
     if (!readSeed(seedPath, sd)) return 1;
@@ -321,6 +325,7 @@ int runTitanSeed(const std::string& seedPath, const std::string& ephPath, const 
     Chain C; C.F = &F;
     C.t0 = tOf(sd.jdLeave); C.td = tOf(sd.jdMiddle); C.t2 = tOf(sd.jdPass); C.tA = tOf(sd.jdArrive);
     C.tm = 0.5 * (C.t2 + C.tA);
+    if (start) { C.t0 = start->t0; C.td = start->td; C.t2 = start->t2; C.tm = start->tm; C.tA = start->tA; }
     C.parkR = bodies.radius[kEarth] + tp.parkAltKm * 1e-3;
     C.muE = G_CONST * bodies.mass[kEarth]; C.muT = G_CONST * bodies.mass[kTitan];
     C.rTitanOrbit = bodies.radius[kTitan] + tp.orbitAltKm * 1e-3;
@@ -339,8 +344,12 @@ int runTitanSeed(const std::string& seedPath, const std::string& ephPath, const 
         (void)xs;
     }
 
-    // ---- Initial guess from the designer
+    // ---- Initial guess: the swarm matcher's best triple, or else the designer's v-inf values
     double x[13];
+    if (start) {
+        for (int i = 0; i < 13; i++) x[i] = start->x[i];
+        printf("  start: the swarm matcher's best triple (not the designer's v-inf values)\n");
+    } else {
     const double k2m = 1e-3;   // km/s -> Mm/s
     x[0] = sd.leaveVinf.x * k2m; x[1] = sd.leaveVinf.y * k2m; x[2] = sd.leaveVinf.z * k2m; x[3] = 0.0;
     {
@@ -438,6 +447,7 @@ int runTitanSeed(const std::string& seedPath, const std::string& ephPath, const 
         C.tA = y[4];
         C.tm = 0.5 * (C.t2 + C.tA);
     }
+    }   // designer start
 
     // ---- Close the chain: damped Gauss-Newton, least scaled change (13 unknowns, 9 conditions)
     const double hx[13] = { 1e-7, 1e-7, 1e-7, 1e-4, 1e-6, 1e-6, 1e-6, 1e-4, 1e-7, 1e-6, 1e-6, 1e-6, 1e-7 };
@@ -490,14 +500,15 @@ int runTitanSeed(const std::string& seedPath, const std::string& ephPath, const 
     if (fit) {
         for (int i = 0; i < kNY; i++) yBest[i] = y[i];
         tBest = C.tA;
-        int fails = 0;
-        while (fails < 3) {
-            Chain c2 = C; c2.tA = tBest - dT;
+        // Earlier in steps of 6 h; after a step that does not fit, half the step, down to 20 minutes.
+        double step = dT;
+        while (step >= 1200.0) {
+            Chain c2 = C; c2.tA = tBest - step;
             double yy[kNY]; for (int i = 0; i < kNY; i++) yy[i] = yBest[i];
             if (fitLimits(c2, yy, lim, bodies.radius[kEarth], 25, nrm, false)) {
-                for (int i = 0; i < kNY; i++) yBest[i] = yy[i]; tBest = c2.tA; fails = 0;
+                for (int i = 0; i < kNY; i++) yBest[i] = yy[i]; tBest = c2.tA;
                 printf("  arrival %s fits\n", dateOf(tBest).c_str());
-            } else { fails++; printf("  arrival %s: no fit (%.3g)\n", dateOf(c2.tA).c_str(), nrm); break; }
+            } else { printf("  arrival %s: no fit (%.3g)\n", dateOf(c2.tA).c_str(), nrm); step *= 0.5; }
         }
     } else {
         printf("  arrival %s: no fit (%.3g); moving the arrival later\n", dateOf(C.tA).c_str(), nrm);
@@ -552,6 +563,7 @@ int runTitanSeed(const std::string& seedPath, const std::string& ephPath, const 
         fprintf(f, "# --titan-seed result: unknowns x[13] and event times (s since frame 0)\n");
         fprintf(f, "t0 %.6f\ntd %.6f\nt2 %.6f\ntm %.6f\ntA %.6f\n", C.t0, C.td, C.t2, C.tm, C.tA);
         for (int i = 0; i < 13; i++) fprintf(f, "x%d %.17g\n", i, x[i]);
+        fprintf(f, "from_swarm %d\nfits %d\n", start ? 1 : 0, tBest >= 0 ? 1 : 0);
         fprintf(f, "push_kms %.6f\nmiddle_kms %.6f\nbrake_kms %.6f\npass_alt_km %.3f\nmiss_m %.3f\n", push * 1e3, norm(dsm) * 1e3, brake * 1e3,
                 (x[7] - bodies.radius[kEarth]) * 1e3, rms(r0, 9) * 1e6);
         fclose(f);
@@ -911,6 +923,9 @@ int runTitanTimed(const std::string& seedResult, const std::string& ephPath, con
     // Instant seed -> timed guesses.
     Chain S; S.F = &F;
     S.t0 = kv["t0"]; S.td = kv["td"]; S.t2 = kv["t2"]; S.tm = kv["tm"]; S.tA = kv["tA"];
+    const bool fromSwarm = kv.count("from_swarm") && kv["from_swarm"] > 0.5;
+    const char* how = fromSwarm ? "route found by the swarm search (unaimed swarms A, B, C, matched), closed and fine-tuned"
+                                : "route found by the route designer and the fine-tune; swarm search not yet run";
     S.parkR = bodies.radius[kEarth] + tp.parkAltKm * 1e-3; S.muE = G_CONST * bodies.mass[kEarth]; S.muT = G_CONST * bodies.mass[kTitan];
     S.rTitanOrbit = bodies.radius[kTitan] + tp.orbitAltKm * 1e-3;
     double xs[13]; for (int i = 0; i < 13; i++) xs[i] = kv["x" + std::to_string(i)];
@@ -1131,10 +1146,10 @@ int runTitanTimed(const std::string& seedResult, const std::string& ephPath, con
     printf("  half step sizes: middle push differs by %.4f mm/s, brake ignition by %.3f s, burn by %.3f s, pass altitude by %.4f km;"
            " 10 orbits %.2f to %.2f km\n", norm(sp2.dv - sp1.dv) * 1e9, sp2.tBrake - sp1.tBrake, sp2.tau2 - sp1.tau2, (v2.passAlt - v1.passAlt) * 1e3,
            lo2 * 1e3, hi2 * 1e3);
-    printf("  route found by the route designer and the fine-tune; swarm search not yet run\n");
+    printf("  %s\n", how);
     printf("  check: %s\n", ok ? "PASS" : "FAIL");
     if (FILE* f = fopen((outDir + "titan_route.txt").c_str(), "w")) {
-        fprintf(f, "# Titan route, timed burns (times: s since frame 0 TDB; Mm, Mm/s). Found by the route designer and the fine-tune; swarm search not yet run.\n");
+        fprintf(f, "# Titan route, timed burns (times: s since frame 0 TDB; Mm, Mm/s). %s.\n", how);
         fprintf(f, "check %s\nengine_acc %.17g\nignition %.9f\n", ok ? "PASS" : "FAIL", C.acc, C.tI);
         for (int i = 0; i < 4; i++) fprintf(f, "dep%d %.17g\n", i, x[i]);
         fprintf(f, "p0 %.17g %.17g %.17g\nq0 %.17g %.17g %.17g\n", C.p0.x, C.p0.y, C.p0.z, C.q0.x, C.q0.y, C.q0.z);
@@ -1201,6 +1216,20 @@ int runTitanTimed(const std::string& seedResult, const std::string& ephPath, con
             for (auto& a : u) if (a.t >= b[0] - 1e-6 && a.t <= b[1] + 1e-6) seg.push_back(a);
             kinds.push_back(3); paths.push_back(seg);
         }
+        // The swarm paths of --titan-swarm (titan_swarm_paths.bin beside the route), first (the viewer dims them).
+        if (FILE* g = fopen((outDir + "titan_swarm_paths.bin").c_str(), "rb")) {
+                int n = 0; std::vector<int> sk; std::vector<std::vector<St>> sp;
+                if (fread(&n, sizeof(int), 1, g) == 1)
+                    for (int j = 0; j < n; j++) {
+                        int kd = 0, c = 0;
+                        if (fread(&kd, sizeof(int), 1, g) != 1 || fread(&c, sizeof(int), 1, g) != 1) break;
+                        std::vector<St> v(c);
+                        for (auto& a : v) { a.v = make_double3(0, 0, 0); if (fread(&a.t, sizeof(double), 1, g) != 1 || fread(&a.r, sizeof(double3), 1, g) != 1) break; }
+                        sk.push_back(kd); sp.push_back(v);
+                    }
+                fclose(g);
+                kinds.insert(kinds.begin(), sk.begin(), sk.end()); paths.insert(paths.begin(), sp.begin(), sp.end());
+            }
         if (FILE* f = fopen((outDir + "route_swarm.bin").c_str(), "wb")) {
             int n = (int)paths.size(); fwrite(&n, sizeof(int), 1, f);
             for (size_t j = 0; j < paths.size(); j++) {
@@ -1215,11 +1244,498 @@ int runTitanTimed(const std::string& seedResult, const std::string& ephPath, con
                     (v1.cut.t - C.tI) / 3600.0, push * 1e6, brake * 1e6, mid * 1e6, ok ? 1 : 0);
             fprintf(f, "burn1Start %.6f\nburn1End %.6f\nburn2Start %.6f\nburn2End %.6f\nburn3Start %.6f\nburn3End %.6f\npassTime %.6f\n", bs[0][0], bs[0][1],
                     bs[2][0], bs[2][1], bs[1][0], bs[1][1], v1.tPass);
-            fprintf(f, "parkingAltKm %.3f\nlunarAltKm %.3f\ntarget 16\ndenseRoute 1\npassAltKm %.4f\n", (C.parkR - earthR) * 1e3, (C.rT - bodies.radius[kTitan]) * 1e3,
-                    v1.passAlt * 1e3);
+            fprintf(f, "parkingAltKm %.3f\nlunarAltKm %.3f\ntarget 16\ndenseRoute 1\npassAltKm %.4f\nfromSwarm %d\n", (C.parkR - earthR) * 1e3,
+                    (C.rT - bodies.radius[kTitan]) * 1e3, v1.passAlt * 1e3, fromSwarm ? 1 : 0);
+            fprintf(f, "inOrbitT %.3f\ncheckPass %d\n", v1.cut.t, ok ? 1 : 0);
             fclose(f);
         }
         printf("  viewer files: %sroute.bin (%d frames), route_swarm.bin (%d paths), route_info.txt\n", outDir.c_str(), nf, (int)paths.size());
     }
     return ok ? 0 : 3;
+}
+
+// =====================================================================================================
+// --titan-swarm: unaimed swarms for the Earth-loop Titan route. The route designer gives only the sequence
+// and the dates; the swarms sample every direction:
+//   A  forward from the parking orbit: departure day t0 +-3 d, the departure v-inf direction over the whole
+//      sphere, its size over the push range, the parking plane's turn about it; recorded at td
+//   B  Earth-pass closest points: pass day t2 +-3 d, closest-point direction over the whole sphere, pass plane
+//      through 360 deg, altitude 300 km to 20,000 km, speed over the whole hyperbolic range; flown backward to
+//      td and forward to tm
+//   C  closest points on the circular Titan orbit: arrival day tA +-3 d, direction over the whole sphere, plane
+//      through 360 deg, speed from circular to circular + the brake limit; flown backward to tm
+// Matching: A-B at td by position (the velocity jump is the middle push, at most its limit), B-C at tm by
+// position and velocity (x 1e5 s). Zoom levels resample around the best triples with a third of the spacing.
+// CPU threads, coarse step (eta 0.012); the chain closer then works at its own step.
+// =====================================================================================================
+namespace {
+
+struct SwarmPath {
+    double k[6];          // knobs (see the table above): A {t0, lon, lat, vinf, turn}, B {t2, lon, lat, chi, rp, vp}, C {tA, lon, lat, chi, vp}
+    St at1, at2;          // A: at td. B: at td and at tm. C: at tm
+    bool ok = false;
+};
+
+// Flight with guards: stops (returns false) below a body's surface or after maxSteps.
+bool flyGuard(const TitanForce& F, St& s, double tEnd, double eta, double hMax, const double* radius, long long maxSteps) {
+    int dir = tEnd >= s.t ? 1 : -1;
+    long long n = 0;
+    while (dir * (tEnd - s.t) > 1e-9) {
+        double h = F.step(s.t, s.r, eta, hMax);
+        if (h < 1.5) {   // only near a surface: check
+            for (int j : { kEarth, kSaturn, kTitan, kMoon }) {
+                double3 p, w; fullSample(F.full, j, s.t, p, w);
+                if (norm(s.r - p) < radius[j]) return false;
+            }
+        }
+        if (dir * (s.t + dir * h - tEnd) > 0) h = dir * (tEnd - s.t);
+        double hs = dir * h, hh = 0.5 * hs;
+        double3 a1, a2, a3, a4;
+        F.accel(s.t, s.r, s.v, a1);
+        double3 r2 = s.r + hh * s.v, v2 = s.v + hh * a1; F.accel(s.t + hh, r2, v2, a2);
+        double3 r3 = s.r + hh * v2, v3 = s.v + hh * a2;  F.accel(s.t + hh, r3, v3, a3);
+        double3 r4 = s.r + hs * v3, v4 = s.v + hs * a3;  F.accel(s.t + hs, r4, v4, a4);
+        s.r = s.r + (hs / 6.0) * (s.v + 2.0 * v2 + 2.0 * v3 + v4);
+        s.v = s.v + (hs / 6.0) * (a1 + 2.0 * a2 + 2.0 * a3 + a4);
+        s.t += hs;
+        if (++n > maxSteps) return false;
+    }
+    s.t = tEnd;
+    return true;
+}
+
+void fibSphere(int n, std::vector<std::pair<double, double>>& out) {   // (lon, lat), nearly even over the sphere
+    out.clear();
+    const double ga = 3.14159265358979323846 * (3 - sqrt(5.0));
+    for (int i = 0; i < n; i++) {
+        double y = 1 - (i + 0.5) * 2.0 / n;
+        out.push_back({ fmod(i * ga, 2 * 3.14159265358979323846), asin(y) });
+    }
+}
+
+template <class Fn> void parallelFor(int n, Fn fn) {
+    std::vector<std::thread> pool;
+    int nt = (int)std::thread::hardware_concurrency();
+    std::atomic<int> next{ 0 };
+    for (int w = 0; w < nt; w++) pool.emplace_back([&]() { for (int i; (i = next++) < n;) fn(i); });
+    for (auto& th : pool) th.join();
+}
+
+struct SwarmCtx {
+    const TitanForce* F; Chain C; double rad[32];
+    double eta = 0.012, hMax = 10240;
+    long long maxSteps = 400000;
+    double vinfOf(double push) const { double vp = sqrt(C.muE / C.parkR) + push; return sqrt(fmax(0.0, vp * vp - 2 * C.muE / C.parkR)); }
+    St startA(const SwarmPath& p) const {
+        Chain c = C; c.t0 = p.k[0];
+        double3 u = dirOf(p.k[1], p.k[2]);
+        double x[13] = {}; x[0] = p.k[3] * u.x; x[1] = p.k[3] * u.y; x[2] = p.k[3] * u.z; x[3] = p.k[4];
+        return c.departure(x, nullptr);
+    }
+    St startB(const SwarmPath& p) const { return C.periapsis(kEarth, p.k[0], p.k[1], p.k[2], p.k[3], p.k[4], p.k[5]); }
+    St startC(const SwarmPath& p) const { return C.periapsis(kTitan, p.k[0], p.k[1], p.k[2], p.k[3], C.rTitanOrbit, p.k[4]); }
+    bool leftSaturn(const St& s) const { St S = C.body(kSaturn, C.tm); return norm(s.r - S.r) > 3 * 54800.0; }   // 3 spheres of influence
+    void flyA(SwarmPath& p) const {
+        St s = startA(p);
+        p.ok = flyGuard(*F, s, C.td, eta, hMax, rad, maxSteps); p.at1 = s;
+    }
+    void flyB(SwarmPath& p) const {
+        St P = startB(p);
+        St a = P, b = P;
+        p.ok = flyGuard(*F, a, C.td, eta, hMax, rad, maxSteps) && flyGuard(*F, b, C.tm, eta, hMax, rad, maxSteps);
+        p.at1 = a; p.at2 = b;
+    }
+    void flyC(SwarmPath& p) const {
+        St T = startC(p);
+        p.ok = flyGuard(*F, T, C.tm, eta, hMax, rad, maxSteps) && leftSaturn(T);
+        p.at1 = T;
+    }
+};
+
+struct Triple { int b, a, c; double gA, dvA, gC, score; };
+
+}  // namespace
+
+int runTitanSwarm(const std::string& seedPath, const std::string& ephPath, const BodySet& bodies, const std::string& outDir, const TitanParams& tp) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    auto clock0 = std::chrono::steady_clock::now();
+    auto secs = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - clock0).count(); };
+    Seed sd;
+    if (!readSeed(seedPath, sd)) return 1;
+    MissionConfig cfg;
+    Ephemeris eph;
+    if (!eph.load(ephPath, bodies.mass, bodies.spin, cfg)) return 1;
+    const double jd0Tdb = bodies.epochJD + bodies.frame0OffsetSec / 86400.0;
+    auto tOf = [&](double jdUtc) { return (jdUtc + tdbMinusUtc(jdUtc) / 86400.0 - jd0Tdb) * 86400.0; };
+    auto dateOf = [&](double t) { return calendarAll(jd0Tdb + t / 86400.0); };
+    TitanForce F; F.full = eph.hostFull();
+    F.satPole = unit(bodies.spin[kSaturn]);
+    SwarmCtx X; X.F = &F;
+    Chain& C = X.C; C.F = &F;
+    C.t0 = tOf(sd.jdLeave); C.td = tOf(sd.jdMiddle); C.t2 = tOf(sd.jdPass); C.tA = tOf(sd.jdArrive);
+    C.tm = 0.5 * (C.t2 + C.tA);
+    C.parkR = bodies.radius[kEarth] + tp.parkAltKm * 1e-3;
+    C.muE = G_CONST * bodies.mass[kEarth]; C.muT = G_CONST * bodies.mass[kTitan];
+    C.rTitanOrbit = bodies.radius[kTitan] + tp.orbitAltKm * 1e-3;
+    for (int j = 0; j < 32; j++) X.rad[j] = j < NUM_BODIES ? bodies.radius[j] : 0;
+    const double day = 86400.0, PI = 3.14159265358979323846;
+    const double rE = bodies.radius[kEarth], vcT = sqrt(C.muT / C.rTitanOrbit), vescT = sqrt(2 * C.muT / C.rTitanOrbit);
+    const double midMax = tp.middleKms * 1e-3;
+    printf("Titan swarm search (unaimed). Dates from the route designer (%s):\n  leave %s\n  middle push %s\n  Earth pass %s\n  meet %s\n  arrive %s\n",
+           seedPath.c_str(), dateOf(C.t0).c_str(), dateOf(C.td).c_str(), dateOf(C.t2).c_str(), dateOf(C.tm).c_str(), dateOf(C.tA).c_str());
+
+    // ---- Cost of one path of each kind (one core)
+    {
+        SwarmPath a, b, c;
+        a.k[0] = C.t0; a.k[1] = 0; a.k[2] = 0; a.k[3] = X.vinfOf(5.0e-3); a.k[4] = 0;
+        b.k[0] = C.t2; b.k[1] = 0; b.k[2] = 0; b.k[3] = 0; b.k[4] = rE + 1.0; b.k[5] = sqrt(1e-4 + 2 * C.muE / (rE + 1.0));
+        c.k[0] = C.tA; c.k[1] = 0; c.k[2] = 0; c.k[3] = 0; c.k[4] = vcT + 4e-3;
+        double t0 = secs(); X.flyA(a); double t1 = secs(); X.flyB(b); double t2 = secs(); X.flyC(c); double t3 = secs();
+        printf("  one path (one core, eta %.3g): A %.3f s, B %.3f s, C %.3f s; %d threads\n", X.eta, t1 - t0, t2 - t1, t3 - t2,
+               (int)std::thread::hardware_concurrency());
+    }
+
+    // ---- Coarse grids
+    auto envInt = [](const char* n, int d) { const char* v = getenv(n); return v ? atoi(v) : d; };
+    std::vector<std::pair<double, double>> sph;
+    std::vector<SwarmPath> A, B, Cs;
+    const double pushLo = 3.3e-3, pushHi = tp.pushKms * 1e-3;
+    double spA[5], spB[6], spC[5];   // knob spacings of the current level
+    {
+        int nT = 7, nDir = envInt("TS_A_DIR", 600), nV = 6, nTurn = 2;
+        fibSphere(nDir, sph);
+        for (int it = 0; it < nT; it++) for (auto& d : sph) for (int iv = 0; iv < nV; iv++) for (int iu = 0; iu < nTurn; iu++) {
+            SwarmPath p; p.k[0] = C.t0 + (it - nT / 2) * day; p.k[1] = d.first; p.k[2] = d.second;
+            p.k[3] = X.vinfOf(pushLo + (pushHi - pushLo) * (iv + 0.5) / nV); p.k[4] = iu * PI;
+            A.push_back(p);
+        }
+        spA[0] = day; spA[1] = spA[2] = sqrt(4 * PI / nDir); spA[3] = (X.vinfOf(pushHi) - X.vinfOf(pushLo)) / nV; spA[4] = PI;
+    }
+    {
+        int nT = 5, nDir = envInt("TS_B_DIR", 150), nChi = 8;
+        const double alts[] = { 0.3, 1.5, 6.0, 20.0 };   // Mm above the surface
+        const int nV = 5;   // v-inf 2 .. 20 km/s
+        fibSphere(nDir, sph);
+        for (int it = 0; it < nT; it++) for (auto& d : sph) for (int ic = 0; ic < nChi; ic++) for (double al : alts) for (int iv = 0; iv < nV; iv++) {
+            SwarmPath p; double rp = rE + al, vinf = (2.0 + 18.0 * (iv + 0.5) / nV) * 1e-3;
+            p.k[0] = C.t2 + (it - nT / 2) * 1.5 * day; p.k[1] = d.first; p.k[2] = d.second; p.k[3] = ic * 2 * PI / nChi;
+            p.k[4] = rp; p.k[5] = sqrt(vinf * vinf + 2 * C.muE / rp);
+            B.push_back(p);
+        }
+        spB[0] = 1.5 * day; spB[1] = spB[2] = sqrt(4 * PI / nDir); spB[3] = 2 * PI / nChi; spB[4] = 3.0; spB[5] = 3.6e-3;
+    }
+    {
+        int nT = 7, nDir = envInt("TS_C_DIR", 300), nChi = 12, nV = 6;
+        fibSphere(nDir, sph);
+        for (int it = 0; it < nT; it++) for (auto& d : sph) for (int ic = 0; ic < nChi; ic++) for (int iv = 0; iv < nV; iv++) {
+            SwarmPath p; double vp = fmax(vescT * 1.0001, vcT + tp.brakeKms * 1e-3 * (iv + 0.5) / nV);
+            p.k[0] = C.tA + (it - nT / 2) * day; p.k[1] = d.first; p.k[2] = d.second; p.k[3] = ic * 2 * PI / nChi; p.k[4] = vp;
+            Cs.push_back(p);
+        }
+        spC[0] = day; spC[1] = spC[2] = sqrt(4 * PI / nDir); spC[3] = 2 * PI / nChi; spC[4] = tp.brakeKms * 1e-3 / nV;
+    }
+    printf("  level 1 (coarse, covering everything): A %zu, B %zu, C %zu paths\n", A.size(), B.size(), Cs.size());
+
+    const bool useGpu = !getenv("TS_CPU") && tsGpuInit(F.full, bodies.radius, F.satPole);
+    printf("  swarm flights on the %s\n", useGpu ? "GPU (gravity set: Sun 1.5PN, 8 planets, Moon, Titan; Saturn J2)" : "CPU (all 29 bodies, 1.5PN, Saturn J2)");
+    auto gpuBatch = [&](std::vector<SwarmPath>& v, int kind, double tEnd, int slot) {
+        int n = (int)v.size();
+        std::vector<TSState> st(n); std::vector<double> te(n, tEnd); std::vector<int> ok;
+        parallelFor(n, [&](int i) { St a = kind == 0 ? X.startA(v[i]) : kind == 1 ? X.startB(v[i]) : X.startC(v[i]); st[i] = TSState{ a.t, a.r, a.v }; });
+        if (!tsGpuFly(st, te, ok, X.eta, X.hMax, X.maxSteps)) return false;
+        for (int i = 0; i < n; i++) {
+            St a{ st[i].t, st[i].r, st[i].v };
+            if (slot == 1) { v[i].at1 = a; v[i].ok = ok[i] != 0; } else { v[i].at2 = a; v[i].ok = v[i].ok && ok[i] != 0; }
+        }
+        return true;
+    };
+    auto flyAll = [&](std::vector<SwarmPath>& v, int kind) {
+        if (useGpu) {
+            bool g = kind == 0 ? gpuBatch(v, 0, C.td, 1) : kind == 1 ? (gpuBatch(v, 1, C.td, 1) && gpuBatch(v, 1, C.tm, 2)) : gpuBatch(v, 2, C.tm, 1);
+            if (!g) { printf("  GPU flight failed\n"); exit(1); }
+            if (kind == 2) for (auto& p : v) p.ok = p.ok && X.leftSaturn(p.at1);
+        } else
+            parallelFor((int)v.size(), [&](int i) { if (kind == 0) X.flyA(v[i]); else if (kind == 1) X.flyB(v[i]); else X.flyC(v[i]); });
+        int ok = 0; for (auto& p : v) ok += p.ok; return ok;
+    };
+    // Best partners of every B: A at td (position; a velocity jump above the limit counts as 1e7 s x the excess),
+    // C at tm (position and 1e5 s x velocity).
+    auto match = [&](std::vector<Triple>& T) {
+        T.assign(B.size(), Triple{ -1, -1, -1, 1e300, 0, 1e300, 1e300 });
+        parallelFor((int)B.size(), [&](int ib) {
+            const SwarmPath& b = B[ib];
+            Triple t{ ib, -1, -1, 1e300, 0, 1e300, 1e300 };
+            if (!b.ok) { T[ib] = t; return; }
+            for (int ia = 0; ia < (int)A.size(); ia++) {
+                if (!A[ia].ok) continue;
+                double g = norm(A[ia].at1.r - b.at1.r), dv = norm(b.at1.v - A[ia].at1.v);
+                double s = g + 1e7 * fmax(0.0, dv - midMax);
+                if (s < t.gA + 1e7 * fmax(0.0, t.dvA - midMax)) { t.a = ia; t.gA = g; t.dvA = dv; }
+            }
+            for (int ic = 0; ic < (int)Cs.size(); ic++) {
+                if (!Cs[ic].ok) continue;
+                double3 dr = Cs[ic].at1.r - b.at2.r, dw = 1e5 * (Cs[ic].at1.v - b.at2.v);
+                double g = sqrt(dot(dr, dr) + dot(dw, dw));
+                if (g < t.gC) { t.c = ic; t.gC = g; }
+            }
+            t.score = t.gA + 1e7 * fmax(0.0, t.dvA - midMax) + t.gC;
+            T[ib] = t;
+        });
+        std::sort(T.begin(), T.end(), [](const Triple& x, const Triple& y) { return x.score < y.score; });
+    };
+
+    const int K = envInt("TS_K", 24), maxLevel = envInt("TS_LEVELS", 16), nCand = envInt("TS_CANDS", 4);
+    // Converged triples (both gaps under 5000 km, middle push within its limit): distinct when their Earth
+    // passes are 6 h or 100 km apart. Each is closed by the chain closer; the earliest arrival that fits is kept.
+    struct Cand { SwarmPath a, b, c; Triple t; };
+    std::vector<Cand> conv;
+    std::vector<Triple> T;
+    Triple best{ -1, -1, -1, 1e300, 0, 1e300, 1e300 };
+    SwarmPath bestA, bestB, bestC;
+    FILE* lf = fopen((outDir + "titan_swarm_levels.txt").c_str(), "w");
+    if (lf) fprintf(lf, "# level, paths A B C (ok), A-B hits (gap < 100,000 km, jump <= limit), B-C hits (6D gap < 100,000 km), best gaps A-B km, jump km/s, B-C km\n");
+    auto report = [&](int level, int okA, int okB, int okC, double tFly, int hitAB, int hitBC, const Triple& t, const SwarmPath* pa, const SwarmPath* pb,
+                      const SwarmPath* pc) {
+        double gpos = pc ? norm(pc->at1.r - pb->at2.r) : 0, gvel = pc ? norm(pc->at1.v - pb->at2.v) : 0;
+        printf("  level %d: A %zu (%d ok), B %zu (%d ok), C %zu (%d ok), flown in %.1f s | hits A-B %d, B-C %d | best: A-B %.0f km (middle push %.3f km/s),"
+               " B-C %.0f km (%.0f km, %.3f km/s)\n", level, A.size(), okA, B.size(), okB, Cs.size(), okC, tFly, hitAB, hitBC, t.gA * 1e3, t.dvA * 1e3,
+               t.gC * 1e3, gpos * 1e3, gvel * 1e3);
+        if (lf) fprintf(lf, "%d %zu %d %zu %d %zu %d %d %d %.3f %.6f %.3f\n", level, A.size(), okA, B.size(), okB, Cs.size(), okC, hitAB, hitBC,
+                        t.gA * 1e3, t.dvA * 1e3, t.gC * 1e3);
+        if (pa && pc && t.score < best.score) { best = t; bestA = *pa; bestB = *pb; bestC = *pc; }
+    };
+    // Paths kept for the viewer: a spread of ok paths of the coarse level and of the last zoom level.
+    std::vector<SwarmPath> keepA0, keepB0, keepC0, keepA1, keepB1, keepC1;
+    auto keep = [](const std::vector<SwarmPath>& v, std::vector<SwarmPath>& out, int n) {
+        out.clear();
+        std::vector<int> ok; for (int i = 0; i < (int)v.size(); i++) if (v[i].ok) ok.push_back(i);
+        for (int j = 0; j < n && !ok.empty(); j++) out.push_back(v[ok[(size_t)((j + 0.5) * ok.size() / n) % ok.size()]]);
+    };
+    // ---- Level 1: every B against every A and every C
+    {
+        double t0 = secs();
+        int okA = flyAll(A, 0), okB = flyAll(B, 1), okC = flyAll(Cs, 2);
+        double tFly = secs() - t0;
+        match(T);
+        int hitAB = 0, hitBC = 0;
+        for (auto& t : T) { if (t.a >= 0 && t.gA < 100.0 && t.dvA <= midMax) hitAB++; if (t.c >= 0 && t.gC < 100.0) hitBC++; }
+        report(1, okA, okB, okC, tFly, hitAB, hitBC, T[0], T[0].a >= 0 ? &A[T[0].a] : nullptr, &B[T[0].b], T[0].c >= 0 ? &Cs[T[0].c] : nullptr);
+        keep(A, keepA0, 50); keep(B, keepB0, 40); keep(Cs, keepC0, 50);
+    }
+    // ---- Zoom levels. Each of the best K triples (distinct B) becomes a track: 3 x 3 x ... samples around its
+    // A, B and C. The samples give the local slopes of the meeting states (least squares, nothing aimed);
+    // the next centres are where those slopes say the gaps close, at half the spacing when that point lay
+    // inside the sampled box.
+    struct Track { SwarmPath cA, cB, cC; double sA[5], sB[6], sC[5]; };
+    std::vector<Track> tracks;
+    for (auto& tr : T) {
+        if ((int)tracks.size() >= K || tr.a < 0 || tr.c < 0) break;
+        Track k; k.cA = A[tr.a]; k.cB = B[tr.b]; k.cC = Cs[tr.c];
+        for (int i = 0; i < 5; i++) { k.sA[i] = spA[i] / 2; k.sC[i] = spC[i] / 2; }
+        for (int i = 0; i < 6; i++) k.sB[i] = spB[i] / 2;
+        tracks.push_back(k);
+    }
+    auto around = [](const SwarmPath& c, const double* sp, int nk, std::vector<SwarmPath>& out) {
+        int tot = 1; for (int i = 0; i < nk; i++) tot *= 3;
+        for (int m = 0; m < tot; m++) {
+            SwarmPath p = c; p.ok = false; int mm = m;
+            for (int i = 0; i < nk; i++) { int o = mm % 3 - 1; mm /= 3; p.k[i] += o * sp[i]; }
+            out.push_back(p);
+        }
+    };
+    auto clampA = [&](SwarmPath& p) { p.k[3] = fmax(X.vinfOf(pushLo), fmin(X.vinfOf(pushHi), p.k[3])); };
+    auto clampB = [&](SwarmPath& p) { p.k[4] = fmax(rE + tp.passMinKm * 1e-3, p.k[4]); p.k[5] = fmax(p.k[5], sqrt(2 * C.muE / p.k[4]) * 1.00001); };
+    auto clampC = [&](SwarmPath& p) { p.k[4] = fmax(vescT * 1.0001, fmin(vcT + tp.brakeKms * 1e-3, p.k[4])); };
+    // Linear model of a group's meeting state (6 values) in its knob offsets (scaled by the spacing).
+    auto fit = [&](const std::vector<SwarmPath>& v, int from, int n, const SwarmPath& c, const double* sp, int nk, int slot, double* y0, double J[6][6]) {
+        int m = nk + 1;
+        std::vector<double> AtA(m * m, 0.0), Aty(m * 6, 0.0);
+        int used = 0;
+        for (int i = from; i < from + n; i++) {
+            if (!v[i].ok) continue;
+            double row[7]; row[0] = 1; for (int j = 0; j < nk; j++) row[1 + j] = (v[i].k[j] - c.k[j]) / sp[j];
+            const St& st = slot == 1 ? v[i].at1 : v[i].at2;
+            double y[6] = { st.r.x, st.r.y, st.r.z, 1e5 * st.v.x, 1e5 * st.v.y, 1e5 * st.v.z };
+            for (int a = 0; a < m; a++) { for (int b = 0; b < m; b++) AtA[a * m + b] += row[a] * row[b]; for (int q = 0; q < 6; q++) Aty[a * 6 + q] += row[a] * y[q]; }
+            used++;
+        }
+        if (used < 2 * m) return false;
+        for (int q = 0; q < 6; q++) {
+            std::vector<double> rhs(m), x;
+            for (int a = 0; a < m; a++) rhs[a] = Aty[a * 6 + q];
+            if (!solveLinear(AtA, rhs, m, x)) return false;
+            y0[q] = x[0]; for (int j = 0; j < nk; j++) J[q][j] = x[1 + j];
+        }
+        return true;
+    };
+    for (int level = 2; level <= maxLevel && !tracks.empty(); level++) {
+        if ((int)conv.size() >= nCand) break;
+        A.clear(); B.clear(); Cs.clear();
+        for (auto& k : tracks) { around(k.cA, k.sA, 5, A); around(k.cB, k.sB, 6, B); around(k.cC, k.sC, 5, Cs); }
+        for (auto& p : A) clampA(p); for (auto& p : B) clampB(p); for (auto& p : Cs) clampC(p);
+        double t0 = secs();
+        int okA = flyAll(A, 0), okB = flyAll(B, 1), okC = flyAll(Cs, 2);
+        double tFly = secs() - t0;
+        const int nA = 243, nB = 729, nC = 243;
+        int hitAB = 0, hitBC = 0;
+        Triple lb{ -1, -1, -1, 1e300, 0, 1e300, 1e300 };
+        std::vector<Track> next;
+        std::vector<Triple> tb(tracks.size());
+        parallelFor((int)tracks.size(), [&](int ti) {
+            // the flown samples of this track, matched among themselves
+            Triple t{ -1, -1, -1, 1e300, 0, 1e300, 1e300 };
+            for (int ib = ti * nB; ib < (ti + 1) * nB; ib++) {
+                if (!B[ib].ok) continue;
+                double bgA = 1e300, bdv = 0, bsA = 1e300; int ba = -1;
+                for (int ia = ti * nA; ia < (ti + 1) * nA; ia++) {
+                    if (!A[ia].ok) continue;
+                    double g = norm(A[ia].at1.r - B[ib].at1.r), dv = norm(B[ib].at1.v - A[ia].at1.v), sc = g + 1e7 * fmax(0.0, dv - midMax);
+                    if (sc < bsA) { bsA = sc; bgA = g; bdv = dv; ba = ia; }
+                }
+                double bgC = 1e300; int bc = -1;
+                for (int ic = ti * nC; ic < (ti + 1) * nC; ic++) {
+                    if (!Cs[ic].ok) continue;
+                    double3 dr = Cs[ic].at1.r - B[ib].at2.r, dw = 1e5 * (Cs[ic].at1.v - B[ib].at2.v);
+                    double g = sqrt(dot(dr, dr) + dot(dw, dw));
+                    if (g < bgC) { bgC = g; bc = ic; }
+                }
+                if (ba >= 0 && bc >= 0 && bsA + bgC < t.score) t = Triple{ ib, ba, bc, bgA, bdv, bgC, bsA + bgC };
+            }
+            tb[ti] = t;
+        });
+        for (int ti = 0; ti < (int)tracks.size(); ti++) {
+            const Triple& t = tb[ti];
+            if (t.a >= 0 && t.gA < 100.0 && t.dvA <= midMax) hitAB++;
+            if (t.c >= 0 && t.gC < 100.0) hitBC++;
+            if (t.score < lb.score) lb = t;
+            // slopes from the samples, then the joint step (16 scaled offsets, 9 gaps, least change)
+            Track& k = tracks[ti];
+            double yA[6], JA[6][6], yBd[6], JBd[6][6], yBm[6], JBm[6][6], yC[6], JC[6][6];
+            if (!fit(A, ti * nA, nA, k.cA, k.sA, 5, 1, yA, JA) || !fit(B, ti * nB, nB, k.cB, k.sB, 6, 1, yBd, JBd) ||
+                !fit(B, ti * nB, nB, k.cB, k.sB, 6, 2, yBm, JBm) || !fit(Cs, ti * nC, nC, k.cC, k.sC, 5, 1, yC, JC)) continue;
+            // Rows: A-B position at td (3), B-C state at tm (6), and while the middle push (the velocity jump
+            // at td) is above 97 % of its limit, one row bringing its size down to that.
+            double M[10][16] = {}, e[10];
+            for (int q = 0; q < 3; q++) { e[q] = yA[q] - yBd[q]; for (int j = 0; j < 5; j++) M[q][j] = JA[q][j]; for (int j = 0; j < 6; j++) M[q][5 + j] = -JBd[q][j]; }
+            for (int q = 0; q < 6; q++) { e[3 + q] = yBm[q] - yC[q]; for (int j = 0; j < 6; j++) M[3 + q][5 + j] = JBm[q][j]; for (int j = 0; j < 5; j++) M[3 + q][11 + j] = -JC[q][j]; }
+            int nr = 9;
+            {
+                double3 w = make_double3(yBd[3] - yA[3], yBd[4] - yA[4], yBd[5] - yA[5]);   // x 1e5
+                double wn = norm(w), want = 0.97 * midMax * 1e5;
+                if (wn > want) {
+                    double3 wh = (1.0 / wn) * w;
+                    e[9] = wn - want;
+                    for (int j = 0; j < 5; j++) M[9][j] = -(wh.x * JA[3][j] + wh.y * JA[4][j] + wh.z * JA[5][j]);
+                    for (int j = 0; j < 6; j++) M[9][5 + j] = wh.x * JBd[3][j] + wh.y * JBd[4][j] + wh.z * JBd[5][j];
+                    nr = 10;
+                }
+            }
+            std::vector<double> MMt(nr * nr, 0.0), rhs(nr), z;
+            for (int i = 0; i < nr; i++) { for (int j = 0; j < nr; j++) for (int c = 0; c < 16; c++) MMt[i * nr + j] += M[i][c] * M[j][c]; MMt[i * nr + i] *= 1 + 1e-10; rhs[i] = -e[i]; }
+            if (!solveLinear(MMt, rhs, nr, z)) continue;
+            double u[16], umax = 0;
+            for (int c = 0; c < 16; c++) { u[c] = 0; for (int i = 0; i < nr; i++) u[c] += M[i][c] * z[i]; umax = fmax(umax, fabs(u[c])); }
+            double lim = 3.0, f = umax > lim ? lim / umax : 1.0;   // at most 3 spacings from the centre
+            Track n = k;
+            for (int j = 0; j < 5; j++) n.cA.k[j] += f * u[j] * k.sA[j];
+            for (int j = 0; j < 6; j++) n.cB.k[j] += f * u[5 + j] * k.sB[j];
+            for (int j = 0; j < 5; j++) n.cC.k[j] += f * u[11 + j] * k.sC[j];
+            clampA(n.cA); clampB(n.cB); clampC(n.cC);
+            double sc = umax <= 1.0 ? 0.25 : umax <= 3.0 ? 0.5 : 1.0;   // inside the box: the slopes hold there
+            for (int j = 0; j < 5; j++) { n.sA[j] *= sc; n.sC[j] *= sc; }
+            for (int j = 0; j < 6; j++) n.sB[j] *= sc;
+            next.push_back(n);
+        }
+        report(level, okA, okB, okC, tFly, hitAB, hitBC, lb, lb.a >= 0 ? &A[lb.a] : nullptr, lb.b >= 0 ? &B[lb.b] : nullptr, lb.c >= 0 ? &Cs[lb.c] : nullptr);
+        for (auto& t : tb) {
+            if (t.a < 0 || t.c < 0 || !(t.gA < 5.0 && t.gC < 5.0 && t.dvA <= midMax)) continue;
+            bool dup = false;
+            for (auto& c : conv)
+                if (fabs(c.b.k[0] - B[t.b].k[0]) < 6 * 3600.0 && fabs(c.b.k[4] - B[t.b].k[4]) < 0.1) {
+                    dup = true; if (t.score < c.t.score) c = Cand{ A[t.a], B[t.b], Cs[t.c], t }; break; }
+            if (!dup) conv.push_back(Cand{ A[t.a], B[t.b], Cs[t.c], t });
+        }
+        if (!conv.empty()) printf("    converged distinct triples so far: %zu\n", conv.size());
+        keep(A, keepA1, 50); keep(B, keepB1, 40); keep(Cs, keepC1, 50);
+        tracks.swap(next);
+    }
+    if (lf) fclose(lf);
+    printf("  swarms done in %.1f min. Best triple before the closer: A-B %.1f km apart at the middle push day (jump %.4f km/s), B-C %.1f km (6D) at %s\n",
+           secs() / 60, best.gA * 1e3, best.dvA * 1e3, best.gC * 1e3, dateOf(C.tm).c_str());
+    if (best.a < 0) { printf("  no triple\n"); return 1; }
+    printf("    A: leave %s, push %.4f km/s | B: pass %s at %.1f km, %.3f km/s | C: arrive %s, brake %.4f km/s\n", dateOf(bestA.k[0]).c_str(),
+           (sqrt(bestA.k[3] * bestA.k[3] + 2 * C.muE / C.parkR) - sqrt(C.muE / C.parkR)) * 1e3, dateOf(bestB.k[0]).c_str(), (bestB.k[4] - rE) * 1e3,
+           bestB.k[5] * 1e3, dateOf(bestC.k[0]).c_str(), (bestC.k[4] - vcT) * 1e3);
+    if (conv.empty()) conv.push_back(Cand{ bestA, bestB, bestC, best });
+    auto startOf = [&](const Cand& c) {
+        TitanStart st;
+        double3 u = dirOf(c.a.k[1], c.a.k[2]);
+        st.x[0] = c.a.k[3] * u.x; st.x[1] = c.a.k[3] * u.y; st.x[2] = c.a.k[3] * u.z; st.x[3] = c.a.k[4];
+        for (int i = 0; i < 5; i++) st.x[4 + i] = c.b.k[1 + i];
+        for (int i = 0; i < 4; i++) st.x[9 + i] = c.c.k[1 + i];
+        st.t0 = c.a.k[0]; st.td = C.td; st.t2 = c.b.k[0]; st.tm = C.tm; st.tA = c.c.k[0];
+        return st;
+    };
+    if (FILE* f = fopen((outDir + "titan_swarm_start.txt").c_str(), "w")) {
+        fprintf(f, "# swarm matcher's converged triples (before the chain closer)\nswarm_minutes %.2f\n", secs() / 60);
+        for (size_t k = 0; k < conv.size(); k++) {
+            TitanStart st = startOf(conv[k]);
+            fprintf(f, "cand %zu t0 %.6f td %.6f t2 %.6f tm %.6f tA %.6f gapAB_km %.3f jumpAB_kms %.6f gapBC_km %.3f pass_alt_km %.1f\n", k, st.t0, st.td,
+                    st.t2, st.tm, st.tA, conv[k].t.gA * 1e3, conv[k].t.dvA * 1e3, conv[k].t.gC * 1e3, (conv[k].b.k[4] - rE) * 1e3);
+        }
+        fclose(f);
+    }
+    for (size_t k = 0; k < conv.size(); k++)
+        printf("  triple %zu: A-B %.1f km (middle push %.4f km/s), B-C %.1f km | leave %s | pass %s at %.1f km | arrive %s\n", k, conv[k].t.gA * 1e3,
+               conv[k].t.dvA * 1e3, conv[k].t.gC * 1e3, dateOf(conv[k].a.k[0]).c_str(), dateOf(conv[k].b.k[0]).c_str(), (conv[k].b.k[4] - rE) * 1e3,
+               dateOf(conv[k].c.k[0]).c_str());
+    // Viewer paths (titan_swarm_paths.bin, merged into route_swarm.bin by --titan-timed): the kept paths flown
+    // again on the CPU with all 29 bodies, points about every 1/1000 of the flight. Kinds: 0 A and B coarse,
+    // 5 A and B zoom levels, 1 C coarse, 6 C zoom levels (the viewer dims them; C is drawn by default only
+    // when it arrives within a day of the route's arrival, H shows all).
+    {
+        struct Job { St s; double tEnd; int kind; };
+        std::vector<Job> jobs;
+        auto addA = [&](const std::vector<SwarmPath>& v, int kind) { for (auto& p : v) jobs.push_back({ X.startA(p), C.td, kind }); };
+        auto addB = [&](const std::vector<SwarmPath>& v, int kind) { for (auto& p : v) { jobs.push_back({ X.startB(p), C.td, kind }); jobs.push_back({ X.startB(p), C.tm, kind }); } };
+        auto addC = [&](const std::vector<SwarmPath>& v, int kind) { for (auto& p : v) jobs.push_back({ X.startC(p), C.tm, kind }); };
+        addA(keepA0, 0); addB(keepB0, 0); addC(keepC0, 1); addA(keepA1, 5); addB(keepB1, 5); addC(keepC1, 6);
+        std::vector<std::vector<St>> tr(jobs.size());
+        parallelFor((int)jobs.size(), [&](int i) {
+            St s = jobs[i].s; double span = fabs(jobs[i].tEnd - s.t);
+            fly(F, s, jobs[i].tEnd, X.eta, X.hMax, nullptr, &tr[i], span / 1000.0);
+            if (tr[i].size() > SWARM_POINTS - 8) { std::vector<St> d; double st = (double)tr[i].size() / (SWARM_POINTS - 8);
+                for (double k = 0; k < tr[i].size(); k += st) d.push_back(tr[i][(size_t)k]); d.push_back(tr[i].back()); tr[i].swap(d); }
+        });
+        if (FILE* f = fopen((outDir + "titan_swarm_paths.bin").c_str(), "wb")) {
+            int n = (int)jobs.size(); fwrite(&n, sizeof(int), 1, f);
+            for (size_t j = 0; j < jobs.size(); j++) {
+                int kd = jobs[j].kind, c = (int)tr[j].size();
+                fwrite(&kd, sizeof(int), 1, f); fwrite(&c, sizeof(int), 1, f);
+                for (auto& a : tr[j]) { fwrite(&a.t, sizeof(double), 1, f); fwrite(&a.r, sizeof(double3), 1, f); }
+            }
+            fclose(f);
+        }
+        printf("  viewer: %zu swarm paths saved (titan_swarm_paths.bin)\n", jobs.size());
+    }
+    if (getenv("TS_STOP")) return 0;
+    // Chain closer for each converged triple; keep the earliest arrival that fits the limits.
+    int pick = -1; double pickT = 1e300; std::string pickDir;
+    for (size_t k = 0; k < conv.size(); k++) {
+        std::string d = outDir + "swarm_triple" + std::to_string(k) + "/";
+        std::filesystem::create_directories(d);
+        printf("\nChain closer from swarm triple %zu (log %srun.log):\n", k, d.c_str());
+        TitanStart st = startOf(conv[k]);
+        FILE* saved = nullptr; (void)saved;
+        runTitanSeed(seedPath, ephPath, bodies, d, tp, &st);
+        std::ifstream in(d + "titan_seed.txt"); std::string key; double v; double tA = 1e300; int fits = 0;
+        std::string line;
+        while (std::getline(in, line)) { std::istringstream ss(line); if (ss >> key >> v) { if (key == "tA") tA = v; if (key == "fits") fits = (int)v; } }
+        printf("  triple %zu: %s, arrival %s\n", k, fits ? "fits the limits" : "does not fit the limits", dateOf(tA).c_str());
+        if (fits && tA < pickT) { pickT = tA; pick = (int)k; pickDir = d; }
+    }
+    if (pick < 0) { printf("\nNo swarm triple closes within the limits.\n"); return 1; }
+    std::filesystem::copy_file(pickDir + "titan_seed.txt", outDir + "titan_seed.txt", std::filesystem::copy_options::overwrite_existing);
+    printf("\nSwarm search: triple %d gives the earliest arrival, %s (titan_seed.txt)\n", pick, dateOf(pickT).c_str());
+    return 0;
 }

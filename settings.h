@@ -30,6 +30,8 @@ struct TitanSettings {
     double maxBrakeKms = 5.25;          // brake into the Titan orbit
     double earthPassMinKm = 300;        // lowest Earth slingshot altitude
     std::string departureWindow = "2027-01-01,2027-12-31";   // UTC dates, the route designer's search window
+    std::string seeds = "both";         // "both": the swarm search and the designer's seed, the earliest verified route kept;
+                                        // "swarm": the swarm search only; "designer": the designer's seed only
 };
 
 struct RunSettings {
