@@ -117,12 +117,6 @@
     <CudaCompile Include="titan_swarm.cu" />
   </ItemGroup>
   <ItemGroup>
-    <Text Include="1.5PN_sim.txt" />
-    <Text Include="backup1.txt" />
-    <Text Include="backup2.txt" />
-    <Text Include="1PN_sim.txt" />
-  </ItemGroup>
-  <ItemGroup>
     <ClInclude Include="app.h" />
     <ClInclude Include="config.h" />
     <ClInclude Include="force_model.cuh" />
