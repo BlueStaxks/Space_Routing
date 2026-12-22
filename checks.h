@@ -11,12 +11,9 @@ int checkHorizonsAt(const Ephemeris& eph, const std::string& bodyFile, const std
 int checkTargetArrival(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report);
 int checkMatcher(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report);
 int checkForceSplit(const Ephemeris& eph, const MissionConfig& cfg, std::string& report);
-int checkMercury(const MissionConfig& cfg, std::string& report);
-
-// Departure state on the parking orbit at frame f0 (used by checks and the search).
-struct ShipState;
-void parkingDeparture(const Ephemeris& eph, const MissionConfig& cfg, int f0, double theta, double dv1, double beta,
-                      ShipState& out);
+// The SIMD 29-body pull (body_sum.h) must equal the scalar code to the last bit.
+int checkBodySum(const Ephemeris& eph, std::string& report);
+int checkMercury(std::string& report);
 
 // Step 3/4 checks need the swarms.
 struct SwarmResult;

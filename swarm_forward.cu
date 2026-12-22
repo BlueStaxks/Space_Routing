@@ -1,14 +1,14 @@
 // Forward swarm: thread -> (theta, dv1) -> departure -> propagate -> crossing record.
 #include "search.h"
+#include "gpu_batches.cuh"
+#include "parallel.h"
 #include <device_launch_parameters.h>
 #include <chrono>
 #include <cstdio>
 #include <cmath>
-#include <thread>
 #include <unordered_set>
 #include <algorithm>
 
-static const double kPi = 3.14159265358979323846;
 
 const char* pathStatusName(int s) {
     switch (s) {
@@ -149,7 +149,9 @@ static void keplerStep(double3 r0, double3 v0, double dt, double mu, double3& r,
 // conic around the Sun from the origin's position with the hyperbolic excess) to the target's own
 // 2-body orbit, sampled every 2 days. Returns a huge value for paths that do not escape the origin.
 struct ConicPrune {
+    static constexpr double kSample = 2 * 86400.0;   // s
     double muE, muS, tMax;
+    double targetTopSpeed;               // at its perihelion
     double3 E0, VE0;                     // origin, heliocentric
     std::vector<double3> targetAt;       // target position every 2 days from T0
     // Outgoing asymptote (unit) of the Earth hyperbola and the excess speed; false if bound.
@@ -165,33 +167,47 @@ struct ConicPrune {
         a = c * eh + sn * q; vinf = sqrt(2 * eps);
         return true;
     }
+    // Fastest speed on a conic around the Sun: at its perihelion.
+    double topSpeed(double3 r, double3 v) const {
+        const double3 h = cross(r, v), ev = (1.0 / muS) * (cross(v, h) - (muS / norm(r)) * r);
+        return muS / norm(h) * (1 + norm(ev));
+    }
     // Ship's heliocentric conic position k*2 days after T0 (k >= 1); false if it does not escape Earth.
     bool track(const ShipState& s, std::vector<double3>& R) const {
         double3 a; double vinf;
         if (!asymptote(muE, s.r - E0, s.v - VE0, a, vinf)) return false;
         R.assign(targetAt.size(), E0);
-        for (size_t k = 1; k < targetAt.size(); k++) { double3 V; keplerStep(E0, VE0 + vinf * a, k * 2 * 86400.0, muS, R[k], V); }
+        for (size_t k = 1; k < targetAt.size(); k++) { double3 V; keplerStep(E0, VE0 + vinf * a, k * kSample, muS, R[k], V); }
         return true;
     }
+    // Closest approach to the target over the samples.
     double miss(const ShipState& s) const {
-        double3 r = s.r - (E0), v = s.v - VE0;   // here E0 is still heliocentric; s is heliocentric too
-        double rn = norm(r), eps = 0.5 * dot(v, v) - muE / rn;
-        if (eps <= 0) return 1e300;
-        double3 h = cross(r, v);
-        double3 ev = (1.0 / muE) * (cross(v, h) - (muE / rn) * r);
-        double e = norm(ev);
-        if (e <= 1) return 1e300;
-        double3 eh = (1.0 / e) * ev, q = unit(cross(h, eh));
-        double c = -1.0 / e, sn = sqrt(1 - c * c);
-        double3 a = c * eh + sn * q;     // outgoing asymptote
-        double3 R0 = E0, V0 = VE0 + sqrt(2 * eps) * a;
+        double3 a; double vinf;
+        if (!asymptote(muE, s.r - E0, s.v - VE0, a, vinf)) return 1e300;
+        const double3 V0 = VE0 + vinf * a;
         double best = 1e300;
         for (size_t k = 1; k < targetAt.size(); k++) {
             double3 R, V;
-            keplerStep(R0, V0, k * 2 * 86400.0, muS, R, V);
+            keplerStep(E0, V0, k * kSample, muS, R, V);
             best = fmin(best, norm(R - targetAt[k]));
         }
         return best;
+    }
+    // miss(s) < limit, without the samples that are too far away to matter: the distance cannot shrink
+    // faster than both top speeds together (1 Mm margin).
+    bool comesWithin(const ShipState& s, double limit) const {
+        double3 a; double vinf;
+        if (!asymptote(muE, s.r - E0, s.v - VE0, a, vinf)) return false;
+        const double3 V0 = VE0 + vinf * a;
+        const double perSample = (topSpeed(E0, V0) + targetTopSpeed) * kSample;
+        for (size_t k = 1; k < targetAt.size();) {
+            double3 R, V;
+            keplerStep(E0, V0, k * kSample, muS, R, V);
+            const double d = norm(R - targetAt[k]);
+            if (d < limit) return true;
+            k += 1 + (size_t)fmin(1e6, fmax(0.0, floor((d - limit - 1.0) / perSample)));
+        }
+        return false;
     }
 };
 
@@ -207,18 +223,19 @@ static ConicPrune makeConicPrune(const Ephemeris& eph, const MissionConfig& cfg,
     // Everything relative to the Sun at T0 (the Sun's own drift over the flight is a few Gm at most;
     // the prune margin is 20 Gm).
     P.E0 = pE - pS; P.VE0 = vE - vS;
-    int n = (int)(P.tMax / (2 * 86400.0)) + 1;
+    P.targetTopSpeed = P.topSpeed(pT - pS, vT - vS);
+    int n = (int)(P.tMax / ConicPrune::kSample) + 1;
     P.targetAt.resize(n + 1);
     for (int k = 0; k <= n; k++) {
         double3 R, V;
-        if (k == 0) R = pT - pS; else keplerStep(pT - pS, vT - vS, k * 2 * 86400.0, P.muS, R, V);
+        if (k == 0) R = pT - pS; else keplerStep(pT - pS, vT - vS, k * ConicPrune::kSample, P.muS, R, V);
         P.targetAt[k] = R;
     }
     return P;
 }
 
 // Level 1 for a target beside the origin (Mars): every parking angle x push x tilt, pruned by the
-// patched conic. Runs on all CPU threads but one.
+// patched conic.
 static void levelOneHelio(const Ephemeris& eph, const MissionConfig& cfg, int f0, const Basis& B,
                           std::vector<FCell>& cells, long long& total) {
     double muE = G_CONST * eph.mass[cfg.earthId], muS = G_CONST * eph.mass[cfg.sunId];
@@ -239,17 +256,11 @@ static void levelOneHelio(const Ephemeris& eph, const MissionConfig& cfg, int f0
     total = (long long)all.size();
     const NavFrame& F = eph.nav[f0];
     std::vector<char> keep(all.size(), 0);
-    int nt = std::max(1, (int)std::thread::hardware_concurrency() - 1);
-    std::vector<std::thread> pool;
-    for (int w = 0; w < nt; w++)
-        pool.emplace_back([&, w]() {
-            for (size_t i = w; i < all.size(); i += nt) {
-                ShipState s = departureState(B, F.p[NB_EARTH] - F.p[NB_SUN], F.v[NB_EARTH] - F.v[NB_SUN], rp, vCirc, 0.0,
-                                             all[i].th, all[i].dv, all[i].be);
-                keep[i] = P.miss(s) < cfg.fwdPruneMiss;
-            }
-        });
-    for (auto& t : pool) t.join();
+    const double3 eP = F.p[NB_EARTH] - F.p[NB_SUN], eV = F.v[NB_EARTH] - F.v[NB_SUN];
+    parallelBlocks(all.size(), 1024, [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; i++)
+            keep[i] = P.comesWithin(departureState(B, eP, eV, rp, vCirc, 0.0, all[i].th, all[i].dv, all[i].be), cfg.fwdPruneMiss);
+    });
     for (size_t i = 0; i < all.size(); i++) if (keep[i]) cells.push_back(all[i]);
 }
 
@@ -258,7 +269,7 @@ static void levelOneHelio(const Ephemeris& eph, const MissionConfig& cfg, int f0
 // knob (2-body, exact); (2) how far the arrival moves per degree of plane tilt (patched conic), around
 // the push angle that comes nearest the target at a 5.4 km/s push.
 int checkPlaneTilt(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report) {
-    const double deg = 180.0 / kPi;
+    const double deg = kDeg;
     Basis B = searchBasis(eph, cfg, f0);
     char buf[1024];
     if (!B.planeTilt) { report = "plane tilt: the target orbits the origin, so the parking plane is not tilted (nothing to check)\n"; return 0; }
@@ -310,44 +321,30 @@ int checkPlaneTilt(const Ephemeris& eph, const MissionConfig& cfg, int f0, std::
     return pass ? 0 : 1;
 }
 
-static const int kBatch = 32768;   // keep each launch well under the Windows GPU watchdog
+static const int kWarpsPerSm = 8;   // per launch
 
-static void launchForward(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<double>& th,
-                          const std::vector<double>& dv, const std::vector<double>& be, std::vector<CrossingRecord>& recs,
-                          TraceSink trace) {
-    NavTable nav = eph.deviceNav();
-    Basis B = searchBasis(eph, cfg, f0);
+// One record per cell, in order. trace (optional) records every step.
+static std::vector<CrossingRecord> flyCells(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<FCell>& cells,
+                                            const TraceBuffers* trace = nullptr) {
+    const size_t n = cells.size();
+    std::vector<CrossingRecord> recs(n);
+    std::vector<double> knobs(3 * n);   // every angle, every push, every tilt
+    for (size_t i = 0; i < n; i++) { knobs[i] = cells[i].th; knobs[n + i] = cells[i].dv; knobs[2 * n + i] = cells[i].be; }
+    const NavTable nav = eph.deviceNav();
+    const Basis B = searchBasis(eph, cfg, f0);
     const NavFrame& F = eph.nav[f0];
-    double vCirc = sqrt(G_CONST * eph.mass[cfg.earthId] / cfg.parkingRadius);
-    double t0 = f0 * eph.dt, tLimit = t0 + cfg.maxFlightDays * 86400.0;
-    int n = (int)th.size();
-    recs.resize(n);
-    if (n == 0) return;
-    double *d_th, *d_dv, *d_be; CrossingRecord* d_out;
-    cudaMalloc(&d_th, n * sizeof(double)); cudaMalloc(&d_dv, n * sizeof(double)); cudaMalloc(&d_be, n * sizeof(double));
-    cudaMalloc(&d_out, n * sizeof(CrossingRecord));
-    cudaMemcpy(d_th, th.data(), n * sizeof(double), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_dv, dv.data(), n * sizeof(double), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_be, be.data(), n * sizeof(double), cudaMemcpyHostToDevice);
-    for (int off = 0; off < n; off += kBatch) {
-        int m = std::min(kBatch, n - off);
-        TraceSink tr = trace;
-        if (tr.pos) { tr.pos += (size_t)off * tr.maxPts; tr.t += (size_t)off * tr.maxPts; tr.count += off; }
-        forwardSwarmKernel<<<(m + 127) / 128, 128>>>(nav, cfg, B, F.p[NB_EARTH], F.v[NB_EARTH], vCirc, t0, tLimit,
-                                                     d_th + off, d_dv + off, d_be + off, m, d_out + off, tr);
-        cudaError_t err = cudaDeviceSynchronize();
-        if (err != cudaSuccess) { printf("forward swarm: CUDA error %s\n", cudaGetErrorString(err)); break; }
-    }
-    cudaMemcpy(recs.data(), d_out, n * sizeof(CrossingRecord), cudaMemcpyDeviceToHost);
-    cudaFree(d_th); cudaFree(d_dv); cudaFree(d_be); cudaFree(d_out);
-}
-
-static void flyCells(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<FCell>& cells,
-                     std::vector<CrossingRecord>& recs) {
-    std::vector<double> th, dv, be;
-    for (auto& c : cells) { th.push_back(c.th); dv.push_back(c.dv); be.push_back(c.be); }
-    launchForward(eph, cfg, f0, th, dv, be, recs, TraceSink{});
-    for (size_t i = 0; i < recs.size(); i++) recs[i].level = cells[i].level;
+    const double vCirc = sqrt(G_CONST * eph.mass[cfg.earthId] / cfg.parkingRadius);
+    const double t0 = f0 * eph.dt, tLimit = t0 + cfg.maxFlightDays * 86400.0;
+    const DeviceCopy<double> k(knobs.data(), knobs.size());
+    flyBatches("forward swarm", n, kWarpsPerSm, [&](long long first, int m, CrossingRecord* d_out) {
+        const double* th = k.p + first;
+        forwardSwarmKernel<<<warps(m), kWarp>>>(nav, cfg, B, F.p[NB_EARTH], F.v[NB_EARTH], vCirc, t0, tLimit, th, th + n, th + 2 * n, m,
+                                                d_out, trace ? trace->from(first) : TraceSink{});
+    }, [&](long long first, int m, const CrossingRecord* r) {
+        std::copy(r, r + m, recs.begin() + first);
+        for (int i = 0; i < m; i++) recs[first + i].level = cells[first + i].level;
+    });
+    return recs;
 }
 
 // Quantised knobs, to fly no cell twice.
@@ -377,8 +374,7 @@ void runForwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmResu
     auto fly = [&](std::vector<FCell>& batch) {
         std::vector<FCell> todo;
         for (auto& c : batch) if (flown.insert(cellKey(c)).second) todo.push_back(c);
-        std::vector<CrossingRecord> recs;
-        flyCells(eph, cfg, f0, todo, recs);
+        const std::vector<CrossingRecord> recs = flyCells(eph, cfg, f0, todo);
         for (size_t i = 0; i < recs.size(); i++) {
             all.push_back(recs[i]); allCells.push_back(todo[i]);
             out.statusCount[recs[i].status]++;
@@ -443,24 +439,10 @@ void runForwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmResu
 }
 
 std::vector<TracedPath> traceForward(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<CrossingRecord>& recs) {
-    std::vector<double> th, dv, be;
-    for (auto& r : recs) { th.push_back(r.k0); dv.push_back(r.k1); be.push_back(r.k3); }
-    int n = (int)th.size(), P = cfg.tracePoints;
-    std::vector<TracedPath> paths(n);
-    if (n == 0) return paths;
-    TraceSink tr; tr.maxPts = P;
-    cudaMalloc(&tr.pos, (size_t)n * P * sizeof(double3)); cudaMalloc(&tr.t, (size_t)n * P * sizeof(double));
-    cudaMalloc(&tr.count, n * sizeof(int)); cudaMemset(tr.count, 0, n * sizeof(int));
-    std::vector<CrossingRecord> dummy;
-    launchForward(eph, cfg, f0, th, dv, be, dummy, tr);
-    std::vector<double3> pos((size_t)n * P); std::vector<double> t((size_t)n * P); std::vector<int> cnt(n);
-    cudaMemcpy(pos.data(), tr.pos, pos.size() * sizeof(double3), cudaMemcpyDeviceToHost);
-    cudaMemcpy(t.data(), tr.t, t.size() * sizeof(double), cudaMemcpyDeviceToHost);
-    cudaMemcpy(cnt.data(), tr.count, n * sizeof(int), cudaMemcpyDeviceToHost);
-    cudaFree(tr.pos); cudaFree(tr.t); cudaFree(tr.count);
-    for (int i = 0; i < n; i++) {
-        paths[i].pos.assign(pos.begin() + (size_t)i * P, pos.begin() + (size_t)i * P + cnt[i]);
-        paths[i].t.assign(t.begin() + (size_t)i * P, t.begin() + (size_t)i * P + cnt[i]);
-    }
-    return paths;
+    if (recs.empty()) return {};
+    std::vector<FCell> cells;
+    for (auto& r : recs) cells.push_back({ r.k0, r.k1, r.k3, 0, 0, 0, r.level });
+    TraceBuffers trace((int)cells.size(), cfg.tracePoints);
+    flyCells(eph, cfg, f0, cells, &trace);
+    return trace.paths();
 }

@@ -1,16 +1,10 @@
 // Checks for the two swarms (CPU side; re-flies GPU paths with the same shared code).
 #include "checks.h"
 #include "search.h"
+#include "text.h"
 #include <cstdio>
-#include <cstdarg>
 #include <cmath>
 #include <algorithm>
-
-static std::string fmt(const char* f, ...) {
-    char buf[2048];
-    va_list ap; va_start(ap, f); vsnprintf(buf, sizeof(buf), f, ap); va_end(ap);
-    return buf;
-}
 
 std::string swarmSummary(const char* name, const SwarmResult& r) {
     std::string s = fmt("%s swarm: %lld paths launched", name, r.launched);

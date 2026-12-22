@@ -1,4 +1,4 @@
-// Live solar-system N-body kernel (produces the ephemeris).
+// The solar-system N-body kernel and the ephemeris it records.
 #include "nbody.cuh"
 #include "force_model.cuh"
 #include "ephemeris.h"
@@ -136,28 +136,8 @@ __global__ void physicsKernel(double3* pos, double3* vel, double* mass, double3*
     vel[i] = make_double3(s_velX[i], s_velY[i], s_velZ[i]);
 }
 
-void physicsWorker(double3* d_pos, double3* d_vel, double* d_mass, double3* d_spin, double3* d_history,
-    int numBodies, double dt, int stepsPerFrame) {
-
-    int localHistoryHead = 0;
-    while (simulationRunning) {
-        // Launch the kernel, now passing d_spin for General Relativity
-        physicsKernel << <1, numBodies >> > (d_pos, d_vel, d_mass, d_spin, d_history,
-            localHistoryHead, numBodies, dt, stepsPerFrame, 0);
-
-        localHistoryHead = (localHistoryHead + stepsPerFrame) % HISTORY_FRAMES;
-        sharedHistoryHead.store(localHistoryHead);
-
-        // Track time progress
-        totalSteps.fetch_add(stepsPerFrame);
-
-        cudaDeviceSynchronize();
-    }
-}
-
-
 // =====================================================================
-// --generate-ephemeris: the same kernel, run in chunks without a window
+// Ephemeris files: the kernel run in chunks
 // =====================================================================
 #include <cstdio>
 #include <vector>

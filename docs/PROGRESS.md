@@ -659,3 +659,71 @@ The day-146 and day-202 figures come from `--check horizons-at`, with
    out.
 5. **Report.** It names the target correctly (Mars orbit, periapsis).
 6. **Parking orbit before T0.** It is now drawn in the tilted plane.
+
+## Refactor and speed (2026-12-22)
+
+The Moon and Mars routes did not change: `route.bin` and `route_info.txt` are byte-identical before and
+after (Moon 100 and 200 km, Mars 300 and 3000 km, and three Moon searches at unusual altitudes), and so
+are all GPU swarm records. The Titan route was byte-identical too after the refactor alone; then the
+search was given a new goal, the shortest flight, and its route is now 38.9 days shorter (below).
+
+| SIM (Ryzen 9 9950X3D, RTX 5080) | before | after |
+| --- | --- | --- |
+| Moon | 6.8 s | 3.6 s |
+| Mars, 3000 km orbit | 34 s | 6.5 s |
+| Titan, bodies file saved | 23.2 min | 4.0 min |
+
+**The shortest Titan flight** (`shortest.h`). Before, the chain closer fitted the limits and then moved the
+arrival earlier in steps of 6 hours. Now every date, direction and speed of the route moves, by Newton steps
+on the flight time with the limits as conditions, first with instant pushes, then with the timed burns.
+
+- The brake limit ties the arrival to a few hours of each Titan orbit (15.9 days), so arrivals one Titan
+  orbit earlier are tried as long as they fit. One orbit earlier fits, two do not.
+- The flight time has more than one valley over the date of the middle push, so starting dates every 50 days
+  over the whole loop are tried, side by side. From most of them it ends in one of two valleys: the middle
+  push in spring 2029 (2333.5 days) or in February 2028 (2328.4 days). The designer's seed and the swarm
+  search now end on the same route (in orbit within 10 minutes of each other).
+- A middle push that early makes the route very sensitive: 1 nm/s more there moves the ship 42 km at Titan.
+  Rounding errors, added up over thousands of steps, came to kilometers there and the fine-tune often failed.
+  The Titan flights now carry what every sum rounds off over to the next step (`flight.h`), and the
+  fine-tune ends within meters.
+- The instant pushes' limits are computed from the engine (`instantPush`), no longer fixed for 10.5 m/s^2.
+- The Moon and Mars routes stay as they are: their departure is fixed and a limit already holds the flight
+  time (the push for the Moon, the brake for Mars).
+
+| Titan, limits 5.5 / 1.5 / 5.25 km/s, pass 300 km | before | after |
+| --- | --- | --- |
+| Push (KST) | 2027-08-22 22:02 | 2027-09-15 02:17 |
+| Middle push | 2030-01-01, 1.27 km/s | 2028-02-17, 1.50 km/s |
+| Earth pass | 349 km | 300 km |
+| In orbit (KST) | 2034-02-14 05:43 | 2034-01-29 11:31 |
+| Flight | 2367.3 days | 2328.4 days |
+
+Other limits tried with the designer's seed, all PASS (flight in days):
+
+| Changed limit | Flight | Changed limit | Flight |
+| --- | --- | --- | --- |
+| push 5.8 km/s | 2321.0 | engine 4 m/s^2 | 2354.7 |
+| middle push 1.0 km/s | 2331.3 | engine 7 m/s^2 | 2330.6 |
+| middle push 2.2 km/s | 2313.6 | engine 20 m/s^2 | 2327.0 |
+| brake 5.0 km/s | 2375.4 | departure by 5 September | 2337.0 |
+| brake 6.0 km/s | 2218.6 | departure from 10 September | 2328.4 |
+| Earth pass 1000 km | 2332.4 | departure from 1 October | no route |
+
+**What made it faster.**
+- **CPU flights.** The 29-body sum runs on AVX2 or AVX-512, whichever the CPU has, with the same
+  operations in the same order, so every bit is the same (`--check bodysum`). An RK4 step looks up the
+  bodies at two times instead of four.
+- **All cores.** Chain closer, timed burns, fine-tune and the route designer use every core.
+- **GPU swarms.** The Moon and Mars paths go to the GPU in even batches, two queued at a time, so it does
+  not wait for the CPU in between. The Titan paths fly in rounds of limited steps: finished paths are
+  dropped and the rest sorted by the steps they still need. The kernels' maths is unchanged.
+- **One load.** The Titan stages share one copy of the bodies file.
+
+**What changed in the code.** `titan_seed.cpp` was split into the flight, the chain closer, the swarm
+search and the timed burns. The viewer was split into the window, the renderer and the route files, and
+no longer uses CUDA. Code that could not run any more was removed (`types.h`, `data_io.*`,
+`globals.cpp`, `viz_kernels.*`, the live physics worker).
+
+**Small differences.** `route_swarm.bin` is now the same on every run (its path order used to vary).
+`--light-delay` also works with `--viewer`. T and Y do nothing on a Mars or Titan trip.

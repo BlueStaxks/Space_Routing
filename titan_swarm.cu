@@ -3,14 +3,18 @@
 #include "force_model.cuh"
 #include <cuda_runtime.h>
 #include <device_launch_parameters.h>
-#include <cstdio>
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 
 namespace {
 
 constexpr int kTSN = 11;
 const int kTSId[kTSN] = { 0, 1, 2, 3, 9, 4, 5, 6, 16, 7, 8 };   // Sun, Mercury, Venus, Earth, Moon, Mars, Jupiter, Saturn, Titan, Uranus, Neptune
 constexpr int kSlotSun = 0, kSlotSaturn = 7;
+constexpr int kBlock = 32;                                      // lanes per block (one warp)
+constexpr long long kFirstRound = 1000, kLongestRound = 16000;  // steps per round
 
 struct TSView {
     const double3* pos;   // slot-major positions
@@ -37,10 +41,10 @@ __device__ inline double3 tsAccel(const TSView& V, double t, double3 r, double3 
     return a;
 }
 
-__global__ void tsFlyKernel(TSView V, TSState* s, const double* tEnd, int* ok, int n, double eta, double hMax, long long maxSteps) {
+__global__ void tsFlyKernel(TSView V, ShipState* s, const double* tEnd, int* ok, int n, double eta, double hMax, long long maxSteps) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    TSState x = s[i];
+    ShipState x = s[i];
     double te = tEnd[i];
     int dir = te >= x.t ? 1 : -1;
     long long k = 0;
@@ -72,7 +76,6 @@ __global__ void tsFlyKernel(TSView V, TSState* s, const double* tEnd, int* ok, i
 
 TSView gView;
 double3* gPos = nullptr;
-bool gReady = false;
 
 bool cudaOk(cudaError_t e, const char* what) {
     if (e == cudaSuccess) return true;
@@ -80,42 +83,80 @@ bool cudaOk(cudaError_t e, const char* what) {
     return false;
 }
 
+// Device copies of the paths one launch flies.
+struct Lanes {
+    ShipState* s = nullptr; double* tEnd = nullptr; int* ok = nullptr;
+    bool reserve(size_t n) {
+        return cudaOk(cudaMalloc(&s, n * sizeof(ShipState)), "malloc states") && cudaOk(cudaMalloc(&tEnd, n * sizeof(double)), "malloc times") &&
+               cudaOk(cudaMalloc(&ok, n * sizeof(int)), "malloc flags");
+    }
+    ~Lanes() { cudaFree(s); cudaFree(tEnd); cudaFree(ok); }
+};
+
 }  // namespace
 
 bool tsGpuInit(const FullEphem& full, const double* radius, double3 saturnPole) {
-    if (gReady) return true;
+    if (gPos) return true;
     size_t nf = (size_t)full.numFrames;
     std::vector<double3> h((size_t)kTSN * nf);
     for (int j = 0; j < kTSN; j++)
         for (size_t i = 0; i < nf; i++) h[(size_t)j * nf + i] = full.pos[(size_t)kTSId[j] * nf + i];
-    if (!cudaOk(cudaMalloc(&gPos, h.size() * sizeof(double3)), "malloc ephemeris")) return false;
-    if (!cudaOk(cudaMemcpy(gPos, h.data(), h.size() * sizeof(double3), cudaMemcpyHostToDevice), "copy ephemeris")) return false;
+    if (!cudaOk(cudaMalloc(&gPos, h.size() * sizeof(double3)), "malloc ephemeris")) { gPos = nullptr; return false; }
+    if (!cudaOk(cudaMemcpy(gPos, h.data(), h.size() * sizeof(double3), cudaMemcpyHostToDevice), "copy ephemeris")) { tsGpuFree(); return false; }
     gView.pos = gPos; gView.nf = (int)nf; gView.dt = full.dt; gView.satPole = saturnPole;
     for (int j = 0; j < kTSN; j++) {
         int id = kTSId[j];
         gView.mass[j] = full.mass[id]; gView.gm[j] = G_CONST * full.mass[id]; gView.rad[j] = radius[id]; gView.spin[j] = full.spin[id];
     }
-    gReady = true;
     printf("  GPU swarm gravity set uploaded: 11 bodies x %zu frames (%.0f MB)\n", nf, h.size() * sizeof(double3) / 1e6);
     return true;
 }
 
-bool tsGpuFly(std::vector<TSState>& s, const std::vector<double>& tEnd, std::vector<int>& ok, double eta, double hMax, long long maxSteps) {
-    int n = (int)s.size();
-    ok.assign(n, 0);
-    if (n == 0) return true;
-    TSState* dS = nullptr; double* dT = nullptr; int* dO = nullptr;
-    bool good = cudaOk(cudaMalloc(&dS, n * sizeof(TSState)), "malloc states") && cudaOk(cudaMalloc(&dT, n * sizeof(double)), "malloc times") &&
-                cudaOk(cudaMalloc(&dO, n * sizeof(int)), "malloc flags");
-    if (good) good = cudaOk(cudaMemcpy(dS, s.data(), n * sizeof(TSState), cudaMemcpyHostToDevice), "copy states") &&
-                     cudaOk(cudaMemcpy(dT, tEnd.data(), n * sizeof(double), cudaMemcpyHostToDevice), "copy times");
-    if (good) {
-        int bs = 64;
-        tsFlyKernel<<<(n + bs - 1) / bs, bs>>>(gView, dS, dT, dO, n, eta, hMax, maxSteps);
-        good = cudaOk(cudaGetLastError(), "launch") && cudaOk(cudaDeviceSynchronize(), "kernel");
+void tsGpuFree() { cudaFree(gPos); gPos = nullptr; }
+
+// Neighbouring lanes run in lockstep, so one path that circles Saturn for 400,000 steps holds up 31
+// others. The paths are therefore flown in rounds of limited length: after each round the finished ones
+// leave and the rest are sorted by the steps they probably still need. The kernel writes back its whole
+// state when it reaches the round's limit, so a path flown in rounds takes exactly the steps it takes in
+// one go, and a path fails after maxSteps + 1 steps either way.
+bool tsGpuFly(std::vector<ShipState>& s, const std::vector<double>& tEnd, std::vector<int>& ok, double eta, double hMax, long long maxSteps) {
+    const int total = (int)s.size();
+    ok.assign(total, 0);
+    if (total == 0) return true;
+    Lanes d;
+    if (!d.reserve(total)) return false;
+    std::vector<int> live(total);
+    for (int i = 0; i < total; i++) live[i] = i;
+    std::vector<ShipState> x(total);
+    std::vector<double> te(total), left(total);
+    std::vector<int> good(total);
+    long long done = 0;
+    for (long long round = kFirstRound; !live.empty(); round = round * 2 < kLongestRound ? round * 2 : kLongestRound) {
+        const int n = (int)live.size();
+        const long long limit = round < maxSteps - done ? round : maxSteps - done;
+        const bool last = limit == maxSteps - done;
+        for (int k = 0; k < n; k++) { x[k] = s[live[k]]; te[k] = tEnd[live[k]]; }
+        if (!cudaOk(cudaMemcpy(d.s, x.data(), n * sizeof(ShipState), cudaMemcpyHostToDevice), "copy states") ||
+            !cudaOk(cudaMemcpy(d.tEnd, te.data(), n * sizeof(double), cudaMemcpyHostToDevice), "copy times")) return false;
+        tsFlyKernel<<<(n + kBlock - 1) / kBlock, kBlock>>>(gView, d.s, d.tEnd, d.ok, n, eta, hMax, limit);
+        if (!cudaOk(cudaGetLastError(), "launch") || !cudaOk(cudaDeviceSynchronize(), "kernel") ||
+            !cudaOk(cudaMemcpy(x.data(), d.s, n * sizeof(ShipState), cudaMemcpyDeviceToHost), "copy back") ||
+            !cudaOk(cudaMemcpy(good.data(), d.ok, n * sizeof(int), cudaMemcpyDeviceToHost), "copy flags")) return false;
+        std::vector<int> on;
+        for (int k = 0; k < n; k++) {
+            const int i = live[k];
+            // Steps taken this round: all of them (limit + 1), unless it ended inside a body, which only
+            // shows as a round without a single step.
+            const double flown = fabs(x[k].t - s[i].t);
+            const bool stuck = memcmp(&x[k], &s[i], sizeof(ShipState)) == 0;
+            s[i] = x[k]; ok[i] = good[k];
+            if (good[k] || stuck || last) continue;
+            left[i] = fabs(tEnd[i] - x[k].t) / flown;
+            on.push_back(i);
+        }
+        std::sort(on.begin(), on.end(), [&](int a, int b) { return left[a] != left[b] ? left[a] < left[b] : a < b; });
+        live.swap(on);
+        done += limit + 1;
     }
-    if (good) good = cudaOk(cudaMemcpy(s.data(), dS, n * sizeof(TSState), cudaMemcpyDeviceToHost), "copy back") &&
-                     cudaOk(cudaMemcpy(ok.data(), dO, n * sizeof(int), cudaMemcpyDeviceToHost), "copy flags");
-    cudaFree(dS); cudaFree(dT); cudaFree(dO);
-    return good;
+    return true;
 }

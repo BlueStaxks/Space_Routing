@@ -65,19 +65,22 @@ HD inline double3 calculateRelativisticAccelOldSign(double3 p1, double3 v1, doub
     return t.newton - t.pn1 - t.lt1 + t.lt2;
 }
 
-// ---------------------------------------------------------------------------
-// Ship forces. Both use calculateRelativisticAccel; they differ only in which
-// bodies are summed. Interface used by the propagator:
-//   accel(t, r, v), near(t) for geometry (Sun/Earth/Moon states), and the table.
-// ---------------------------------------------------------------------------
 #include "nav_table.cuh"
+
+// ---------------------------------------------------------------------------
+// The force models a ship flies in. Both use calculateRelativisticAccel; they differ only in which bodies
+// are summed. Each has the type Bodies (what it needs to know about the bodies at one time), sample(t, bodies)
+// to look them up, and accel(bodies, r, v), the pull on a ship there. An RK4 step needs the bodies at only two
+// new times, and the sums over them are most of the work.
+// ---------------------------------------------------------------------------
 
 // Near/far split: the nav table's near bodies exact (Moon trip: Sun, Earth, Moon; Mars trip: also
 // Mars, Venus, Jupiter, Saturn, Mercury); the others as aFar + GFar (x - B).
 struct ShipForceNear {
     NavTable nav;
-    HD double3 accel(double t, double3 r, double3 v) const {
-        NearState s = navSample(nav, t);
+    typedef NearState Bodies;
+    HD void sample(double t, NearState& s) const { navSample(nav, t, s); }
+    HD double3 accel(const NearState& s, double3 r, double3 v) const {
         double3 a = make_double3(0, 0, 0);
         for (int b = 0; b < nav.nNear; b++)
             a += calculateRelativisticAccel(r, v, s.p[b], s.v[b], nav.mass[b], nav.spin[b]);
@@ -92,15 +95,17 @@ struct ShipForceNear {
     }
 };
 
-// Full switch: every body of the ephemeris, exact. Used by the verify flight and checks.
+// Every body of the ephemeris, exact: what the near/far split is checked against.
 struct ShipForceFull {
-    NavTable nav;     // geometry for the step rule and events
+    NavTable nav;     // for the step rule and events
     FullEphem full;
-    HD double3 accel(double t, double3 r, double3 v) const {
+    struct Bodies : NearState { double t; };
+    HD void sample(double t, Bodies& s) const { navSample(nav, t, s); s.t = t; }
+    HD double3 accel(const Bodies& s, double3 r, double3 v) const {
         double3 a = make_double3(0, 0, 0);
         for (int j = 0; j < full.numBodies; j++) {
             double3 p, w;
-            fullSample(full, j, t, p, w);
+            fullSample(full, j, s.t, p, w);
             a += calculateRelativisticAccel(r, v, p, w, full.mass[j], full.spin[j]);
         }
         return a;

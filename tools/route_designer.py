@@ -16,7 +16,8 @@ Route model
   straight into the Mars orbit.
 Goal: earliest arrival.
 
-How it searches (grids and a seeded local search: the same input gives the same answer)
+How it searches (grids and a seeded local search: the same input gives the same answer, with any
+number of worker processes; every row is computed on its own and read in the order below)
   1. Earth -> Saturn table: for each Earth pass day, the earliest arrival whose brake fits.
   2. Earth loop: for each pass day in order of arrival, the smallest deep-space push that brings the
      ship back to Earth on that day with a speed the pass can turn into the table's outgoing speed
@@ -29,7 +30,9 @@ usage
   python tools/route_designer.py --bodies FILE --case loop --mid-max 1.5 [--earth-min-alt 300] [--fix-departure 2027-08-13]
   python tools/route_designer.py --bodies FILE --case venus --mid-max 1.5 --window 2026-12-25,2028-12-31
 """
-import argparse, datetime, json, math, sys, time
+import argparse, datetime, json, math, multiprocessing, os, pickle, sys, tempfile, threading, time
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.optimize import differential_evolution
@@ -40,6 +43,64 @@ DAY = 86400.0
 AU = 149597870.7
 NORTH = np.array([0.0, 1.0, 0.0])   # ecliptic north in the project's axes (x_ecl, z_ecl, -y_ecl)
 TITAN_A, TITAN_MU, TITAN_R = 1221870.0, 8978.137, 2574.8   # km, km^3/s^2, km
+
+
+# ---------------------------------------------------------------- worker processes
+_shared = {}
+
+def _run_part(path, fn, items):
+    """In a worker: fn(shared, item) for a few items. The shared object is read once per worker."""
+    if path not in _shared:
+        _shared.clear()
+        with open(path, "rb") as f: _shared[path] = pickle.load(f)
+    return [fn(_shared[path], x) for x in items]
+
+def _end_with_parent():
+    """In a worker: end when the designer ends, even if it was killed."""
+    def wait():
+        multiprocessing.parent_process().join()
+        os._exit(1)
+    threading.Thread(target=wait, daemon=True).start()
+
+class Workers:
+    """Runs independent rows on every CPU core. A row's numbers do not depend on where or when it runs, so
+    the results are the ones a plain loop gives, in the same order."""
+    def __init__(self, jobs):
+        self.pool = None; self.dir = None; self.files = 0
+        if jobs > 1:
+            os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # read by the workers when they start
+            self.dir = tempfile.TemporaryDirectory(prefix="route_designer_")
+            self.pool = ProcessPoolExecutor(min(jobs, 61), initializer=_end_with_parent)   # 61: the Windows limit
+            for _ in range(min(jobs, 61)): self.pool.submit(int)   # a submit starts one worker: all start now, while the planets are integrated
+
+    def rows(self, fn, shared, items, chunk=1):
+        """Yields fn(shared, item) for each item, in order. Rows are computed ahead of the reader."""
+        if self.pool is None:
+            for x in items: yield fn(shared, x)
+            return
+        self.files += 1
+        path = os.path.join(self.dir.name, f"shared{self.files}.pickle")
+        with open(path, "wb") as f: pickle.dump(shared, f, pickle.HIGHEST_PROTOCOL)
+        parts = [items[i:i + chunk] for i in range(0, len(items), chunk)]
+        futures = []
+        try: futures = [self.pool.submit(_run_part, path, fn, p) for p in parts]
+        except BrokenProcessPool: pass
+        for i, p in enumerate(parts):
+            try: out = futures[i].result() if len(futures) == len(parts) else [fn(shared, x) for x in p]
+            except BrokenProcessPool: out = [fn(shared, x) for x in p]   # a worker died: go on without them
+            yield from out
+
+    def close(self):
+        """Drops the rows nobody read and ends the workers."""
+        if self.pool is None: return
+        if hasattr(self.pool, "terminate_workers"): self.pool.terminate_workers()   # Python 3.14
+        else: self.pool.shutdown(wait=True, cancel_futures=True)
+        self.pool = None
+        try: self.dir.cleanup()
+        except OSError: pass
+
+    def __enter__(self): return self
+    def __exit__(self, *_): self.close()
 
 
 # ---------------------------------------------------------------- planets
@@ -171,9 +232,13 @@ def titan_brake(V, decl, muS, rp, nPlane=360, nE=400):
         best = min(best, float(np.min(np.sqrt(vrel ** 2 + 2 * TITAN_MU / rp) - math.sqrt(TITAN_MU / rp))))
     return best
 
-def titan_brake_table(muS, rp):
+def titan_brake_row(shared, v):
+    muS, rp, D = shared
+    return [titan_brake(v, math.radians(d), muS, rp, 180, 300) for d in D]
+
+def titan_brake_table(muS, rp, workers):
     V = np.arange(4.0, 14.01, 0.1); D = np.arange(0.0, 90.1, 1.0)
-    B = np.array([[titan_brake(v, math.radians(d), muS, rp, 180, 300) for d in D] for v in V])
+    B = np.array(list(workers.rows(titan_brake_row, (muS, rp, D), V)))
     # In Saturn's equator exactly the plane has no node line: the crossing can be anywhere, best tangential.
     vrel = np.sqrt(V ** 2 + 2 * muS / TITAN_A) - math.sqrt(muS / TITAN_A)
     B[:, 0] = np.sqrt(vrel ** 2 + 2 * TITAN_MU / rp) - math.sqrt(TITAN_MU / rp)
@@ -191,6 +256,7 @@ class Case:
         self.vc = math.sqrt(muE / self.rPark); self.vesc2 = 2 * muE / self.rPark
         self.minAlt = {VEN: a.venus_min_alt, EAR: a.earth_min_alt}
         self.muS = P.mu[SUN]
+        self.brakeTable = None   # titan_brake_table: set before brakeTitan is used
 
     def push(self, vinf): return np.sqrt(vinf * vinf + self.vesc2) - self.vc
 
@@ -201,18 +267,14 @@ class Case:
         cancels the speed relative to Titan there. Best over every hyperbola plane and crossing (Titan's
         phase is matched by moving the arrival within half a Titan orbit). Depends on the arrival speed and
         on the arrival direction's angle to Saturn's equator: a table, interpolated."""
-        if not hasattr(self, "_btab"): self._btab = titan_brake_table(self.P.mu[SAT], TITAN_R + self.a.target_alt)
-        V, D, B = self._btab
+        V, D, B = self.brakeTable
         v = float(np.linalg.norm(vinfVec)); d = abs(math.degrees(math.asin(float(np.dot(vinfVec, self.P.saturnPole)) / v)))
         i = min(max(np.searchsorted(V, v) - 1, 0), len(V) - 2); j = min(max(np.searchsorted(D, d) - 1, 0), len(D) - 2)
         fv = (v - V[i]) / (V[i + 1] - V[i]); fd = (d - D[j]) / (D[j + 1] - D[j])
         return (1 - fv) * ((1 - fd) * B[i, j] + fd * B[i, j + 1]) + fv * ((1 - fd) * B[i + 1, j] + fd * B[i + 1, j + 1])
 
     def brake(self, target, vinf):
-        if target == SAT:
-            muSat = self.P.mu[SAT]; rp = TITAN_R + self.a.target_alt
-            vrel = np.sqrt(vinf * vinf + 2 * muSat / TITAN_A) - math.sqrt(muSat / TITAN_A)
-            return np.sqrt(vrel * vrel + 2 * TITAN_MU / rp) - math.sqrt(TITAN_MU / rp)
+        """Brake straight into the circular orbit of a planet (the Mars check)."""
         mu = self.P.mu[target]; rp = self.P.radius[target] + self.a.target_alt
         return np.sqrt(vinf * vinf + 2 * mu / rp) - math.sqrt(mu / rp)
 
@@ -234,19 +296,21 @@ class Case:
 
 
 # ---------------------------------------------------------------- 1. Earth -> Saturn table
-def saturn_table(C, first, last, step=2.0):
-    """For each Earth pass day: the earliest arrival whose brake fits, and the outgoing v-inf at Earth."""
-    P = C.P; rows = []
-    for t2 in np.arange(first, last, step):
-        rE, vE = P.state(EAR, t2)
-        for tof in np.arange(700, 2600, 3.0):
-            rS, vS = P.state(SAT, t2 + tof)
-            L = lambert(rE, rS, tof * DAY, C.muS)
-            if L is None: continue
-            vinA = float(np.linalg.norm(L[1] - vS))
-            if C.brakeTitan(L[1] - vS) <= C.a.brake_max:
-                rows.append(dict(t2=float(t2), tA=float(t2 + tof), vout=L[0] - vE, vinA=vinA, vinAvec=L[1] - vS)); break
-    return rows
+def saturn_row(C, t2):
+    """One Earth pass day: the earliest arrival whose brake fits, and the outgoing v-inf at Earth. None if none."""
+    P = C.P
+    rE, vE = P.state(EAR, t2)
+    for tof in np.arange(700, 2600, 3.0):
+        rS, vS = P.state(SAT, t2 + tof)
+        L = lambert(rE, rS, tof * DAY, C.muS)
+        if L is None: continue
+        vinA = float(np.linalg.norm(L[1] - vS))
+        if C.brakeTitan(L[1] - vS) <= C.a.brake_max:
+            return dict(t2=float(t2), tA=float(t2 + tof), vout=L[0] - vE, vinA=vinA, vinAvec=L[1] - vS)
+    return None
+
+def saturn_table(C, first, last, workers, step=2.0):
+    return [r for r in workers.rows(saturn_row, C, np.arange(first, last, step), chunk=4) if r is not None]
 
 
 # ---------------------------------------------------------------- 2. Earth loop
@@ -295,11 +359,14 @@ def loop_check(C, d, row):
     dv, alt, turn, tmax, ok = C.flyby(EAR, (vE_ship - vE2)[None], row["vout"][None])
     return float(np.linalg.norm(rE - rE2)), float(dv[0]), float(alt[0]), bool(ok[0])
 
-def search_loop(C, table, window, mid_max, fix_t0=None):
+def loop_row(shared, row):
+    C, window, fix_t0 = shared
+    return loop_inner(C, row["t2"], row["vout"], window, fix_t0)
+
+def search_loop(C, table, window, mid_max, workers, fix_t0=None):
     t0 = time.time()
-    for n, row in enumerate(sorted(table, key=lambda r: r["tA"])):
-        if fix_t0 is not None and row["t2"] - fix_t0 < 200: continue
-        c, d = loop_inner(C, row["t2"], row["vout"], window, fix_t0)
+    rows = [(n, r) for n, r in enumerate(sorted(table, key=lambda r: r["tA"])) if fix_t0 is None or r["t2"] - fix_t0 >= 200]
+    for (n, row), (c, d) in zip(rows, workers.rows(loop_row, (C, window, fix_t0), [r for _, r in rows])):
         if d is not None and c <= mid_max:
             d.update(t2=row["t2"], tA=row["tA"], vinA=row["vinA"], brake=float(C.brakeTitan(row["vinAvec"])), tried=n + 1, secs=time.time() - t0)
             return d, row
@@ -482,8 +549,26 @@ def main():
     ap.add_argument("--window", default="2027-01-01,2027-12-31", help="departure window")
     ap.add_argument("--fix-departure", default=None, help="loop only: fixed departure day")
     ap.add_argument("--combine", action="store_true", help="venus only: a looser bound, both passes may push (sum within --mid-max)")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count(), help="worker processes (1: none; the answer is the same)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
+    with Workers(1 if a.case == "mars-check" else a.jobs) as workers: res = design(a, workers)
+    if a.out:
+        with open(a.out, "w") as f: json.dump(res, f, indent=1)
+        if isinstance(res, dict) and "seed" in res: write_seed(a.out + ".seed.txt", res["seed"])
+    return 1 if a.case == "loop" and "seed" not in res else 0   # 1: no route within the limits
+
+def write_seed(path, sd):
+    """Plain text for the C++ seed flight (--titan-seed)."""
+    with open(path, "w") as f:
+        f.write("# route_designer.py loop seed: JD UTC of each event; vectors km/s, heliocentric, project axes\n")
+        for k, v in sd["jd_utc"].items(): f.write(f"jd_{k} {v:.9f}\n")
+        for k in ("leave_vinf", "middle_dv", "earth_vinf_in", "earth_vinf_out", "saturn_vinf_in"):
+            f.write(k + " " + " ".join(f"{x:.12g}" for x in sd[k]) + "\n")
+        f.write(f"earth_pass_alt_km {sd['earth_pass_alt_km']:.6g}\n")
+
+def design(a, workers):
+    """The case's result: what --out stores."""
     P = Planets(a.bodies, 13)
     log = lambda s: print(s, flush=True)
     w0, w1 = (P.day(s) for s in a.window.split(","))
@@ -502,11 +587,12 @@ def main():
     else:
         C = Case(P, a)
         t0 = time.time()
-        table = saturn_table(C, P.day("2028-01-01"), P.day("2032-06-01" if a.case == "loop" else "2034-01-01"))
-        log(f"Earth-Saturn table: {len(table)} Earth pass days ({time.time() - t0:.0f} s); earliest arrival {P.date(min(r['tA'] for r in table))}")
+        C.brakeTable = titan_brake_table(P.mu[SAT], TITAN_R + a.target_alt, workers)
+        table = saturn_table(C, P.day("2028-01-01"), P.day("2032-06-01" if a.case == "loop" else "2034-01-01"), workers)
+        log(f"Earth-Saturn table: {len(table)} Earth pass days ({time.time() - t0:.0f} s); earliest arrival {P.date(min(r['tA'] for r in table)) if table else 'none within the brake limit'}")
         if a.case == "loop":
             fix = P.day(a.fix_departure) if a.fix_departure else None
-            d, row = search_loop(C, table, (w0, w1), a.mid_max, fix)
+            d, row = search_loop(C, table, (w0, w1), a.mid_max, workers, fix)
             if d is None: res = dict(route="Earth loop", mid_max=a.mid_max, fixed_departure=a.fix_departure, found=False)
             else:
                 res = describe_loop(C, d); res.update(mid_max=a.mid_max, earth_min_alt=a.earth_min_alt, pass_days_tried=d["tried"], seconds=round(d["secs"]))
@@ -520,7 +606,7 @@ def main():
                                    earth_vinf_out=list(row["vout"]), saturn_vinf_in=list(row["vinAvec"]), earth_pass_alt_km=alt)
             log(json.dumps(res))
         else:
-            r = search_venus(C, table, a.mid_max, w0, w1, log=log, combine=a.combine)
+            r = search_venus(C, table, a.mid_max, w0, w1, log=log, combine=a.combine) if table else {}
             res = []
             for k in ("E-V-E-S", "E-V-E-E-S", "E-V-V-E-S"):
                 if k not in r: res.append(dict(route=k, mid_max=a.mid_max, found=False)); log(json.dumps(res[-1])); continue
@@ -530,16 +616,7 @@ def main():
                     o[f] = P.date(v) if f[0] == "t" else (round(v, 3) if isinstance(v, float) else v)
                 o["brake"] = round(float(C.brakeTitan(x["vinAvec"])), 3); o["years"] = round((x["tA"] - x["t0"]) / 365.25, 2)
                 res.append(o); log(json.dumps(o))
-    if a.out:
-        json.dump(res, open(a.out, "w"), indent=1)
-        if isinstance(res, dict) and "seed" in res:   # plain text for the C++ seed flight (--titan-seed)
-            sd = res["seed"]
-            with open(a.out + ".seed.txt", "w") as f:
-                f.write("# route_designer.py loop seed: JD UTC of each event; vectors km/s, heliocentric, project axes\n")
-                for k, v in sd["jd_utc"].items(): f.write(f"jd_{k} {v:.9f}\n")
-                for k in ("leave_vinf", "middle_dv", "earth_vinf_in", "earth_vinf_out", "saturn_vinf_in"):
-                    f.write(k + " " + " ".join(f"{x:.12g}" for x in sd[k]) + "\n")
-                f.write(f"earth_pass_alt_km {sd['earth_pass_alt_km']:.6g}\n")
+    return res
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

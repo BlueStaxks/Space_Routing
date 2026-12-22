@@ -1,22 +1,19 @@
 // Headless engine checks (CPU). They call the same force model, step and step rule as the GPU.
 #include "checks.h"
+#include "nbody.cuh"
 #include "propagator.cuh"
-#include <cstdio>
-#include <cstdarg>
-#include <cmath>
-#include <vector>
+#include "solar_system_data.h"
+#include "text.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <vector>
 
-static const double kPi = 3.14159265358979323846;
-
-static std::string fmt(const char* f, ...) {
-    char buf[1024];
-    va_list ap; va_start(ap, f); vsnprintf(buf, sizeof(buf), f, ap); va_end(ap);
-    return buf;
-}
-
-void parkingDeparture(const Ephemeris& eph, const MissionConfig& cfg, int f0, double theta, double dv1, double beta,
-                      ShipState& out) {
+// Departure state on the parking orbit at frame f0.
+static void parkingDeparture(const Ephemeris& eph, const MissionConfig& cfg, int f0, double theta, double dv1, double beta,
+                             ShipState& out) {
     double3 U, V, n;
     eph.planeBasis(f0, cfg, U, V, n);
     const NavFrame& F = eph.nav[f0];
@@ -84,9 +81,10 @@ static int keplerAround(const Ephemeris& eph, const MissionConfig& cfg, int body
     // (sub-frame steps put RK4 stages between stored frames, so they interpolate the ephemeris).
     auto fly = [&](double fixedH, int& steps, double& maxDr, double& finalDrift) {
         ShipState q = start; steps = 0; maxDr = 0; double maxDrift = 0;
+        NearState at = navSample(T, q.t);
         while (q.t < tEnd - 1e-9) {
-            double h = fixedH > 0 ? fixedH : chooseStep(T, q, 1, cfg.stepEta, cfg.stepMaxK, 0.0, tEnd);
-            rk4Step(f, q, h); steps++;
+            double h = fixedH > 0 ? fixedH : chooseStep(T, at, q, 1, cfg.stepEta, cfg.stepMaxK, 0.0, tEnd);
+            rk4Step(f, q, at, h); steps++;
             maxDrift = fmax(maxDrift, fabs((energy(q) - E0) / E0));
             maxDr = fmax(maxDr, fabs(norm(q.r - (p0 + q.t * v0)) - r0));
         }
@@ -132,7 +130,8 @@ int checkRoundTrip(const Ephemeris& eph, const MissionConfig& cfg, std::string& 
     ShipState mid = s;
     ok = ok && propagateTo(f, s, s0.t, cfg.stepEta, cfg.stepMaxK);
     double dr = norm(s.r - s0.r) * 1e6, dv = norm(s.v - s0.v) * 1e6;
-    double rE, rM; earthTargetDistances(f.nav, mid, rE, rM);
+    const NearState at = navSample(f.nav, mid.t);
+    const double rE = norm(mid.r - at.p[NB_EARTH]), rM = norm(mid.r - at.p[f.nav.target]);
     bool pass = ok && dr < 10.0;
     report = fmt("roundtrip: LEO push 3.15 km/s, 3 days forward (ends %.1f Mm from Earth, %.1f Mm from Moon), 3 days back\n"
                  "  position error %.4f m (limit 10 m)  %s\n  velocity error %.3e m/s\n",
@@ -188,7 +187,7 @@ int checkForceSplit(const Ephemeris& eph, const MissionConfig& cfg, std::string&
                       && propagateTo(old, c, tt, cfg.stepEta, cfg.stepMaxK);
             if (!ok) break;
             worst = fmax(worst, norm(a.r - b.r)); worstOld = fmax(worstOld, norm(c.r - b.r));
-            double3 rt, vt; relativeTo(near.nav, b, near.nav.target, rt, vt);
+            double3 rt, vt; relativeTo(navSample(near.nav, b.t), b, near.nav.target, rt, vt);
             closeT = fmin(closeT, norm(rt));
         }
         bool p = worst * 1e3 < limitKm;
@@ -214,7 +213,8 @@ int checkForceSplit(const Ephemeris& eph, const MissionConfig& cfg, std::string&
     auto steps = [&](ShipState s0, int maxK, ShipState& out) {
         ShipForceNear f{ eph.hostNav() };
         ShipState s = s0; int n = 0; double tEnd = s0.t + 3 * 86400.0;
-        while (s.t < tEnd - 1e-9) { double h = chooseStep(f.nav, s, 1, cfg.stepEta, maxK, s0.t, tEnd); if (h == 0) break; rk4Step(f, s, h); n++; }
+        NearState at = navSample(f.nav, s.t);
+        while (s.t < tEnd - 1e-9) { double h = chooseStep(f.nav, at, s, 1, cfg.stepEta, maxK, s0.t, tEnd); if (h == 0) break; rk4Step(f, s, at, h); n++; }
         out = s; return n;
     };
     bool p3 = true;
@@ -270,7 +270,9 @@ struct SunPull {
     int mode;        // 0 Newton only, 1 force model, 2 original signs
     double mSun;
     double3 spin;
-    HD double3 accel(double, double3 r, double3 v) const {
+    struct Bodies {};
+    HD void sample(double, Bodies&) const {}
+    HD double3 accel(const Bodies&, double3 r, double3 v) const {
         double3 z = make_double3(0, 0, 0);
         if (mode == 0) return relativisticTerms(r, v, z, z, mSun, spin).newton;
         if (mode == 1) return calculateRelativisticAccel(r, v, z, z, mSun, spin);
@@ -290,11 +292,12 @@ static double perihelionAdvance(int mode, double mSun, double3 spin, int orbits,
     const int perOrbit = 20000;
     double h = period / perOrbit;
     SunPull f{ mode, mSun, spin };
+    SunPull::Bodies sun;
     std::vector<double> angles;
     double prevRv = dot(s.r, s.v);
     for (int i = 0; i < orbits * perOrbit + perOrbit / 2; i++) {
         ShipState p = s;
-        rk4Step(f, s, h);
+        rk4Step(f, s, sun, h);
         double rv = dot(s.r, s.v);
         if (prevRv < 0 && rv >= 0) {
             double u = locateRadialZero(p.r, p.v, s.r, s.v, h);
@@ -310,8 +313,7 @@ static double perihelionAdvance(int mode, double mSun, double3 spin, int orbits,
     return (last - first) / (double)angles.size();
 }
 
-int checkMercury(const MissionConfig& cfg, std::string& report) {
-    (void)cfg;
+int checkMercury(std::string& report) {
     double mSun = 1988500.0;
     double3 spin = make_double3(0, 0, 0);   // Sun's spin only adds ~1e-3 of the effect; leave it out
     double P;
@@ -331,14 +333,16 @@ int checkMercury(const MissionConfig& cfg, std::string& report) {
     return pass ? 0 : 1;
 }
 
+// One body of a Horizons file: "id name x y z vx vy vz" (Mm, Mm/s). False for any other line.
+struct HorizonsRow { int id; std::string name; double3 p, v; };
+static bool parseHorizonsRow(const std::string& line, HorizonsRow& r) {
+    std::istringstream ss(line);
+    return (ss >> r.id >> r.name >> r.p.x >> r.p.y >> r.p.z >> r.v.x >> r.v.y >> r.v.z) && r.id >= 0 && r.id < NUM_BODIES;
+}
+
 // =====================================================================
 // --check horizons: 7 days of the live N-body physics vs JPL Horizons
 // =====================================================================
-#include "nbody.cuh"
-#include "solar_system_data.h"
-#include <fstream>
-#include <sstream>
-
 int checkHorizons(const std::string& bodyFile, const std::string& horizonsFile, std::string& report) {
     char buf[512];
     report = "check horizons: " + bodyFile + " run 7 days (10 s steps) vs " + horizonsFile + "\n";
@@ -349,9 +353,9 @@ int checkHorizons(const std::string& bodyFile, const std::string& horizonsFile, 
     double3 ref[NUM_BODIES], refV[NUM_BODIES]; std::string names[NUM_BODIES]; int got = 0;
     for (std::string line; std::getline(in, line); ) {
         if (line.empty() || line[0] == '#') continue;
-        std::istringstream ss(line); int i; std::string nm; double p[3], v[3];
-        if (!(ss >> i >> nm >> p[0] >> p[1] >> p[2] >> v[0] >> v[1] >> v[2]) || i < 0 || i >= NUM_BODIES) continue;
-        ref[i] = make_double3(p[0], p[1], p[2]); refV[i] = make_double3(v[0], v[1], v[2]); names[i] = nm; got++;
+        HorizonsRow r;
+        if (!parseHorizonsRow(line, r)) continue;
+        ref[r.id] = r.p; refV[r.id] = r.v; names[r.id] = r.name; got++;
     }
     if (got != NUM_BODIES) { report += "  Horizons file incomplete  FAIL\n"; return 1; }
     double3 pos[NUM_BODIES], vel[NUM_BODIES];
@@ -398,9 +402,9 @@ int checkHorizonsAt(const Ephemeris& eph, const std::string& bodyFile, const std
     for (std::string line; std::getline(in, line); ) {
         if (line.empty()) continue;
         if (line[0] == '#') { size_t p = line.find("epoch + "); if (p != std::string::npos) days = atof(line.c_str() + p + 8); continue; }
-        std::istringstream ss(line); int i; std::string nm; double p[3], v[3];
-        if (!(ss >> i >> nm >> p[0] >> p[1] >> p[2] >> v[0] >> v[1] >> v[2]) || i < 0 || i >= NUM_BODIES) continue;
-        ids.push_back(i); names.push_back(nm); ref.push_back(make_double3(p[0], p[1], p[2]));
+        HorizonsRow r;
+        if (!parseHorizonsRow(line, r)) continue;
+        ids.push_back(r.id); names.push_back(r.name); ref.push_back(r.p);
     }
     double T = days * 86400.0;
     if (days < 0 || T > (eph.numFrames - 1) * eph.dt + 1e-6) { report = "horizons-at: date outside the ephemeris  FAIL\n"; return 1; }

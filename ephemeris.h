@@ -36,7 +36,9 @@ public:
     std::vector<double3> spin;
     std::vector<NavFrame> nav;
 
-    // Reads the file and builds the nav table. mass/spin: NUM_BODIES entries.
+    // Reads the bodies' positions. mass/spin: NUM_BODIES entries.
+    bool loadPositions(const std::string& path, const double* h_mass, const double3* h_spin);
+    // The same, then builds the nav table.
     bool load(const std::string& path, const double* h_mass, const double3* h_spin, const MissionConfig& cfg);
     // Builds the nav table from pos (also used for synthetic test tables).
     void buildNav(const MissionConfig& cfg);

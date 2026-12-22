@@ -1,4 +1,5 @@
 #include "ephemeris.h"
+#include "parallel.h"
 #include "force_model.cuh"
 #include <cstdio>
 #include <fstream>
@@ -30,6 +31,12 @@ bool readEphemerisHeader(std::istream& in, const std::string& path, EphHeader& h
 }
 
 bool Ephemeris::load(const std::string& path, const double* h_mass, const double3* h_spin, const MissionConfig& cfg) {
+    if (!loadPositions(path, h_mass, h_spin)) return false;
+    buildNav(cfg);
+    return true;
+}
+
+bool Ephemeris::loadPositions(const std::string& path, const double* h_mass, const double3* h_spin) {
     std::ifstream in(path, std::ios::binary);
     if (!in) { printf("Could not open %s\n", path.c_str()); return false; }
     EphHeader hd;
@@ -42,7 +49,6 @@ bool Ephemeris::load(const std::string& path, const double* h_mass, const double
     if (!in) { printf("%s: file is truncated\n", path.c_str()); return false; }
     mass.assign(h_mass, h_mass + nb);
     spin.assign(h_spin, h_spin + nb);
-    buildNav(cfg);
     printf("Ephemeris: %s, %d bodies, %d frames of %g s (%.2f days)\n", path.c_str(), nb, nf, dt, (nf - 1) * dt / 86400.0);
     return true;
 }
@@ -63,7 +69,7 @@ void Ephemeris::buildNav(const MissionConfig& cfg) {
     FullEphem E = hostFull();
     nav.assign(numFrames, NavFrame{});
     double mE = mass[earthId], mM = mass[moonId];
-    for (int i = 0; i < numFrames; i++) {
+    parallelBlocks(numFrames, 1024, [&](size_t from, size_t to) { for (int i = (int)from; i < (int)to; i++) {
         NavFrame& F = nav[i];
         for (int b = 0; b < nn; b++) fullFrameState(E, nearIds[b], i, F.p[b], F.v[b]);
         F.bP = (1.0 / (mE + mM)) * (mE * F.p[NB_EARTH] + mM * F.p[NB_MOON]);
@@ -82,7 +88,7 @@ void Ephemeris::buildNav(const MissionConfig& cfg) {
             F.g[0] += c5 * d.x * d.x - c3; F.g[1] += c5 * d.x * d.y; F.g[2] += c5 * d.x * d.z;
             F.g[3] += c5 * d.y * d.y - c3; F.g[4] += c5 * d.y * d.z; F.g[5] += c5 * d.z * d.z - c3;
         }
-    }
+    } });
     freeDevice();
 }
 

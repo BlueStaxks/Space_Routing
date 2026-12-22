@@ -1,12 +1,12 @@
 // Hash-grid matching of forward and backward sphere crossings (CPU).
 #include "search.h"
+#include "parallel.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 
-static const double kPi = 3.14159265358979323846;
 
 struct Feature { double phi, vr, vt, t, z, vz; };
 
@@ -24,6 +24,12 @@ static Feature features(const CrossingRecord& r, const Basis& B) {
     return f;
 }
 
+static std::vector<Feature> featuresOf(const std::vector<CrossingRecord>& hits, const Basis& B) {
+    std::vector<Feature> f(hits.size());
+    parallelBlocks(hits.size(), 65536, [&](size_t from, size_t to) { for (size_t i = from; i < to; i++) f[i] = features(hits[i], B); });
+    return f;
+}
+
 struct Cells {
     double cPhi, cV, cT;
     int nPhi;
@@ -37,6 +43,27 @@ struct Cells {
     static uint64_t pack(int a, int b, int c, int d) {
         return ((uint64_t)(uint16_t)a << 48) | ((uint64_t)(uint16_t)b << 32) | ((uint64_t)(uint16_t)c << 16) | (uint64_t)(uint16_t)d;
     }
+};
+
+using Keyed = std::pair<uint64_t, int>;   // cell key, record
+static const size_t kPart = 65536;
+
+// Which (angle, time) cells lie within one cell of a forward record.
+struct NearForward {
+    int nPhi, t0 = 0, nT = 0;
+    std::vector<char> hit;
+    NearForward(const Cells& C, const std::vector<Feature>& f) : nPhi(C.nPhi) {
+        std::vector<std::pair<int, int>> cells;
+        for (const Feature& x : f) { int k[4]; C.key(x, k); cells.push_back({ k[0], k[3] }); }
+        if (cells.empty()) return;
+        int lo = cells[0].second, hi = lo;
+        for (auto& c : cells) { lo = std::min(lo, c.second); hi = std::max(hi, c.second); }
+        t0 = lo - 1; nT = hi - lo + 3;
+        hit.assign((size_t)nPhi * nT, 0);
+        for (auto& c : cells)
+            for (int a = -1; a <= 1; a++) for (int d = -1; d <= 1; d++) hit[(size_t)((c.first + a + nPhi) % nPhi) * nT + (c.second + d - t0)] = 1;
+    }
+    bool has(int phi, int t) const { return phi >= 0 && t >= t0 && t < t0 + nT && hit[(size_t)phi * nT + (t - t0)]; }
 };
 
 static bool tryMatch(const MatchTolerance& tol, double tolZ, double R, const Feature& a, const Feature& b,
@@ -57,9 +84,7 @@ MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
     MatchResult out;
     Basis B = searchBasis(eph, cfg, f0);
     double T0 = f0 * eph.dt, R = cfg.targetSphereRadius;
-    std::vector<Feature> ff(fwd.hits.size()), fb(bwd.hits.size());
-    for (size_t i = 0; i < ff.size(); i++) ff[i] = features(fwd.hits[i], B);
-    for (size_t i = 0; i < fb.size(); i++) fb[i] = features(bwd.hits[i], B);
+    const std::vector<Feature> ff = featuresOf(fwd.hits, B), fb = featuresOf(bwd.hits, B);
 
     MatchTolerance tol;
     tol.pos = cfg.matchTolPos; tol.vel = cfg.matchTolVel; tol.time = cfg.matchTolTime;
@@ -68,13 +93,32 @@ MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
         Cells C;
         C.nPhi = std::max(1, (int)floor(2 * kPi / (tol.pos / R)));
         C.cPhi = 2 * kPi / C.nPhi; C.cV = tol.vel; C.cT = tol.time;
-        // Backward records sorted by cell key.
-        std::vector<std::pair<uint64_t, int>> keyed(fb.size());
-        for (size_t i = 0; i < fb.size(); i++) {
-            int k[4]; C.key(fb[i], k);
-            keyed[i] = { Cells::pack(k[0], k[1], k[2], k[3]), (int)i };
-        }
-        std::sort(keyed.begin(), keyed.end());
+        // Backward records sorted by cell key: only those whose angle and time cell is next to a forward
+        // record's, the others cannot match.
+        const NearForward near(C, ff);
+        std::vector<std::vector<Keyed>> part((fb.size() + kPart - 1) / kPart);
+        parallelBlocks(fb.size(), kPart, [&](size_t from, size_t to) {
+            for (size_t i = from; i < to; i++) {
+                int k[4]; C.key(fb[i], k);
+                if (near.has(k[0], k[3])) part[from / kPart].push_back({ Cells::pack(k[0], k[1], k[2], k[3]), (int)i });
+            }
+        });
+        std::vector<Keyed> keyed;
+        for (auto& p : part) keyed.insert(keyed.end(), p.begin(), p.end());
+        // Of several partners with the same arrival time the first one below wins, so records with the same key
+        // are put in a fixed order: the grid's knobs, whatever order the paths were launched in, then the zoom levels.
+        std::sort(keyed.begin(), keyed.end(), [&](const Keyed& x, const Keyed& y) {
+            if (x.first != y.first) return x.first < y.first;
+            const CrossingRecord &p = bwd.hits[x.second], &q = bwd.hits[y.second];
+            if (p.level == 1 && q.level == 1) {
+                if (p.k0 != q.k0) return p.k0 < q.k0;
+                if (p.k3 != q.k3) return p.k3 < q.k3;
+                if (p.k1 != q.k1) return p.k1 < q.k1;
+                if (p.k2 != q.k2) return p.k2 < q.k2;
+                if (p.dir != q.dir) return p.dir > q.dir;
+            }
+            return x.second < y.second;
+        });
         // Best (shortest flight) backward partner per forward record.
         std::vector<Seed> best;
         for (size_t i = 0; i < ff.size(); i++) {

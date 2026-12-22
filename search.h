@@ -2,8 +2,12 @@
 // Route search pieces: the two GPU swarms, the matcher, refine and verify.
 #include "ephemeris.h"
 #include "swarm.cuh"
-#include <vector>
+#include <functional>
+#include <memory>
 #include <string>
+#include <vector>
+
+struct MatchResult;
 
 struct SwarmResult {
     std::vector<CrossingRecord> hits;   // paths that reached the sphere (status PS_SPHERE)
@@ -11,6 +15,7 @@ struct SwarmResult {
     long long pruned = 0;               // forward: removed analytically before launch
     int levels = 1;                     // zoom levels flown (1: the coarse grid only)
     std::vector<CrossingRecord> allRecords;   // every path flown, all levels (forward), for the viewer
+    std::shared_ptr<const MatchResult> match;   // backward: the matcher's result for these hits, if it found seeds
     long long statusCount[16] = {};
     long long steps = 0;
     double seconds = 0;
@@ -67,24 +72,13 @@ struct MatchResult {
     double seconds = 0;
 };
 
+// First tries the tolerances of cfg, then doubles them up to maxLoosen times until something matches.
 MatchResult matchSwarms(const Ephemeris& eph, const MissionConfig& cfg, int f0,
                         const SwarmResult& fwd, const SwarmResult& bwd, int keep, int maxLoosen = 3);
 
 // ---------------------------------------------------------------------------
 // Refine (forward single shooting, CPU) and verify (full 29-body sum).
 // ---------------------------------------------------------------------------
-struct Shot {
-    bool ok = false;
-    int status = PS_RUNNING;
-    double tEntry = 0;                 // sphere entry time
-    double3 rhoEntry, vEntry;          // Moon-relative at entry
-    double tPeri = 0;                  // first perilune after entry
-    ShipState peri;                    // heliocentric state at perilune
-    double3 rho, rhoDot;               // Moon-relative at perilune
-    double rp = 0, z = 0;              // perilune radius and out-of-plane offset (T0 basis)
-    double hn = 0;                     // (rho x rhoDot) . n at perilune: + prograde, - retrograde
-};
-
 // Best instant (impulsive) solution of one lunar-orbit direction, the seed of the timed-burn solve.
 struct InstantSolution {
     bool found = false;
@@ -141,21 +135,9 @@ struct RouteResult {
     std::string log;
 };
 
-// Forward single shot from T0 to the first perilune inside the sphere.
-// acc > 0: the push is a timed burn of dv1/acc seconds from T0 (thrust along the Earth-relative velocity).
-Shot shootNear(const Ephemeris& eph, const MissionConfig& cfg, int f0, double theta, double dv1, double beta, double acc = 0);
-
-// Timed-burn solve for the best instant solution of each direction (r.inst), engine acceleration acc.
-// Converged routes within the limits are returned; the steps go to log.
-std::vector<GradualRoute> solveGradualRoutes(const Ephemeris& eph, const MissionConfig& cfg, const RouteResult& r,
-                                             double acc, std::string& log);
-
 // --check finiteburn: with the engine 1000x stronger the timed-burn solve must reproduce the instant
 // route; at the real engine the gravity loss is reported.
 int checkFiniteBurn(Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& report);
-
-// Seeds -> converged, continued route (best flight time).
-RouteResult refineSeeds(const Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<Seed>& seeds);
 
 // Fine-tune stage, for display: every trial flight the refine accepted on its way to the route.
 struct FineShot {
@@ -164,18 +146,32 @@ struct FineShot {
     int stage;                   // 0 seed, 1 Newton step (instant), 2 continuation toward the push limit, 3 timed-burn solve
     int seed;                    // which refined seed
 };
-// While set (non-null), refineSeeds and solveGradualRoutes on this thread append their accepted steps.
-void setFineTuneRecorder(std::vector<FineShot>* rec);
-// Flies each shot from the push to its first perilune (at most maxPoints points per path).
-std::vector<TracedPath> traceFineTune(const Ephemeris& eph, const MissionConfig& cfg, int f0,
-                                      const std::vector<FineShot>& shots, int maxPoints);
 
-// Full-sum flight of the route (with timed burns when r.gradual); fills the verify fields and the ship positions at every frame
-// from 0 to the end of the data (parking orbit before T0, lunar orbit after the brake).
-void verifyRoute(const Ephemeris& eph, const MissionConfig& cfg, RouteResult& r, std::vector<double3>* framePositions);
+// Turns seeds into routes, for one start frame. eph and cfg must outlive it.
+class RouteSolver {
+public:
+    RouteSolver(const Ephemeris& eph, const MissionConfig& cfg, int f0);
+    ~RouteSolver();
+    // Seeds -> converged, continued route (best flight time), instant burns.
+    RouteResult refineSeeds(const std::vector<Seed>& seeds);
+    // Timed-burn solve for the best instant solution of each direction (r.inst), engine acceleration acc.
+    // Converged routes within the limits are returned; the steps go to log.
+    std::vector<GradualRoute> solveGradualRoutes(const RouteResult& r, double acc, std::string& log);
+    // Full-sum flight of each route (with timed burns when it is gradual); fills the verify fields and the
+    // ship positions at every frame from 0 to the end of the data (parking orbit before T0, target orbit
+    // after the brake; empty if the flight failed).
+    void verifyRoutes(std::vector<RouteResult>& routes, std::vector<std::vector<double3>>& framePositions) const;
+    // Flies each shot from the push to its first perilune (at most maxPoints points per path).
+    std::vector<TracedPath> traceFineTune(const std::vector<FineShot>& shots, int maxPoints) const;
+
+    std::vector<FineShot> fine;   // the steps accepted so far, in order
+
+private:
+    struct Trip;
+    std::unique_ptr<const Trip> trip;
+};
 
 // Whole pipeline for one start frame. progress(stage text) is called as it goes.
 // Writes out/route.bin (ship position per frame), out/route_swarm.bin and out/route_summary.txt.
-#include <functional>
 RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::string& outDir,
                            const std::function<void(const std::string&)>& progress);

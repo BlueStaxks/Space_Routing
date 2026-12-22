@@ -6,7 +6,6 @@
 #include "app.h"
 #include "headless.h"
 #include "solar_system_data.h"
-#include "globals.h"
 #include "nbody.cuh"
 #include <filesystem>
 #include <cstdio>
@@ -18,7 +17,7 @@ static RunSettings settings() {
     //  SETTINGS: change these, then Ctrl+F5.
     // =====================================================================================
     s.mode = RunMode::VIEW;                   // SIM: download, build, search, verify, save, then show.
-                                              // Titan: SIM recomputes the route in about 10 minutes with the saved bodies file.
+                                              // Titan: SIM recomputes the route in about 4 minutes with the saved bodies file.
                                               // VIEW: show the saved result for these settings (no search).
     s.pushStartKst = "2026-12-25 18:00:00";   // push ignition, Korea time (UTC+9), "YYYY-MM-DD HH:MM:SS".
                                               // The ship is on the parking orbit; the search picks where.
@@ -42,7 +41,7 @@ static RunSettings settings() {
     s.titan.maxBrakeKms = 5.25;               // brake into the Titan orbit, km/s
     s.titan.earthPassMinKm = 300;             // lowest Earth slingshot altitude, km
     s.titan.departureWindow = "2027-01-01,2027-12-31";   // departure dates searched (UTC)
-    s.titan.seeds = "both";                   // "both" (swarm search and the designer's seed, the earliest verified route kept), "swarm" or "designer"
+    s.titan.seeds = "both";                   // "both" (swarm search and the designer's seed, the shortest verified flight kept), "swarm" or "designer"
     s.rebuildBodies = false;                  // true: simulate the bodies again even if a saved file covers the span
 
     // Viewer at start (keys change them while it runs: [ ] R Space H L F V B F11; camera E M A(Mars) G(Saturn) N(Titan) U(Sun) S).

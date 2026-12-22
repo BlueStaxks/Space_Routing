@@ -69,24 +69,23 @@ struct NearState {
     double g[6];
 };
 
-HD inline NearState navSample(const NavTable& T, double t) {
+HD inline void navSample(const NavTable& T, double t, NearState& s) {
     int i; double f;
     frameOf(t, T.dt, T.numFrames, i, f);
     const NavFrame& a = T.frames[i];
-    NearState s;
     if (f == 0.0) {
         for (int b = 0; b < T.nNear; b++) { s.p[b] = a.p[b]; s.v[b] = a.v[b]; }
         s.bP = a.bP; s.bV = a.bV; s.aFar = a.aFar;
         for (int k = 0; k < 6; k++) s.g[k] = a.g[k];
-        return s;
+        return;
     }
     const NavFrame& c = T.frames[i + 1];
     for (int b = 0; b < T.nNear; b++) hermite(a.p[b], a.v[b], c.p[b], c.v[b], T.dt, f, s.p[b], s.v[b]);
     hermite(a.bP, a.bV, c.bP, c.bV, T.dt, f, s.bP, s.bV);
     s.aFar = (1.0 - f) * a.aFar + f * c.aFar;
     for (int k = 0; k < 6; k++) s.g[k] = (1.0 - f) * a.g[k] + f * c.g[k];
-    return s;
 }
+HD inline NearState navSample(const NavTable& T, double t) { NearState s; navSample(T, t, s); return s; }
 
 // Position and velocity of body j of the full ephemeris at frame i (central differences).
 HD inline void fullFrameState(const FullEphem& E, int j, int i, double3& p, double3& v) {

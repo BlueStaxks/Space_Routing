@@ -1,5 +1,5 @@
 #pragma once
-#include "types.h"
+#include "config.h"
 #include <string>
 
 // Command-line options. Without --headless the windowed viewer runs as before.
@@ -38,9 +38,9 @@ struct CliOptions {
     double startDay = 0;      // --start-day D
     double days = 7;          // --days N
     int saturnJ2 = 0;         // --saturn-j2: Saturn's flattening in --generate-ephemeris
-    std::string titanSeed;
-    std::string titanSwarm;   // --titan-swarm FILE: unaimed swarms A/B/C from a route designer .seed.txt, then the chain closer
-    std::string titanTimed;   // --titan-timed FILE: timed burns, fine-tune and verify from a titan_seed.txt    // --titan-seed FILE: fly and close the route designer's Titan seed (titan_seed.cpp)
+    std::string titanSeed;    // --titan-seed FILE: fly and close the route designer's Titan seed (titan_seed.cpp)
+    std::string titanSwarm;   // --titan-swarm FILE: unaimed swarms A/B/C from a route designer .seed.txt, then the chain closer (titan_search.cpp)
+    std::string titanTimed;   // --titan-timed FILE: timed burns, fine-tune and verify from a titan_seed.txt (titan_timed.cpp)
     double frameStep = 10;    // --frame-step S: stored seconds per ephemeris frame (a multiple of the 10 s integration step)
     std::string genOut;       // --out FILE (must not exist outside out/)
     std::string bodies = "data/bodies_2026-01-01.txt";      // --bodies FILE|legacy: start data for --generate-ephemeris
