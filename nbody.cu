@@ -143,7 +143,6 @@ __global__ void physicsKernel(double3* pos, double3* vel, double* mass, double3*
 #include <vector>
 #include <chrono>
 #include <algorithm>
-#include <ctime>
 
 struct NBodyGpu {
     double3 *pos = nullptr, *vel = nullptr, *spin = nullptr, *hist = nullptr; double* mass = nullptr;
@@ -184,20 +183,6 @@ bool runNBody(const BodySet& b, double3* pos, double3* vel, long long steps, dou
     if (ok) g.get(pos, vel);
     else printf("CUDA error: %s\n", cudaGetErrorString(cudaGetLastError()));
     return ok;
-}
-
-EphKey ephemerisKey(const BodySet& b, double dt, int physicsFlags) {
-    EphKey k;
-    k.integrationDt = dt; k.physicsFlags = physicsFlags;
-    unsigned long long h = 1469598103934665603ull;
-    auto mix = [&](const void* p, size_t n) { const unsigned char* c = (const unsigned char*)p; for (size_t i = 0; i < n; i++) { h ^= c[i]; h *= 1099511628211ull; } };
-    mix(b.pos, sizeof(double3) * NUM_BODIES); mix(b.vel, sizeof(double3) * NUM_BODIES);
-    mix(b.mass, sizeof(double) * NUM_BODIES); mix(b.spin, sizeof(double3) * NUM_BODIES);
-    mix(&b.epochJD, sizeof(double)); mix(&b.frame0OffsetSec, sizeof(b.frame0OffsetSec));
-    k.sourceHash = h;
-    time_t now = time(nullptr); tm lt; localtime_s(&lt, &now);
-    strftime(k.built, sizeof k.built, "%Y-%m-%d %H:%M", &lt);
-    return k;
 }
 
 bool generateEphemeris(const BodySet& b, double startDay, double days, double dt, const char* outPath, int storeEvery, int physicsFlags) {
@@ -262,21 +247,12 @@ bool generateEphemeris(const BodySet& b, double startDay, double days, double dt
     if (ok) progress(frames, true);
     if (!ok) { printf("CUDA error: %s\n", cudaGetErrorString(cudaGetLastError())); return false; }
 
-    FILE* f = fopen(outPath, "wb");
-    if (!f) { printf("Cannot write %s\n", outPath); return false; }
-    int nb = n, nf = (int)frames, magic = kEphMagic, version = 2;
     EphKey key = ephemerisKey(b, dt, physicsFlags);
     key.startJD = start.epochJD;
-    bool w = fwrite(&magic, sizeof(int), 1, f) == 1 && fwrite(&version, sizeof(int), 1, f) == 1
-        && fwrite(&nb, sizeof(int), 1, f) == 1 && fwrite(&nf, sizeof(int), 1, f) == 1
-        && fwrite(&frameDt, sizeof(double), 1, f) == 1
-        && fwrite(&key, sizeof(EphKey), 1, f) == 1
-        && fwrite(out.data(), sizeof(double3), out.size(), f) == out.size();
-    fclose(f);
-    if (!w) { printf("Write to %s failed\n", outPath); return false; }
     char note[256];
-    snprintf(note, sizeof(note), "ephemeris %s: frame 0 is this epoch, %g s per frame (integrated at %g s), %d frames", outPath, frameDt, dt, nf);
-    if (!writeBodyFile(bodySidecar(outPath), start, note)) return false;
+    snprintf(note, sizeof(note), "ephemeris %s: frame 0 is this epoch, %g s per frame (integrated at %g s), %d frames", outPath, frameDt, dt, (int)frames);
+    if (!writeEphemeris(outPath, key, frameDt, out, start, note)) return false;
+    const int nf = (int)frames;
     printf("Ephemeris: from %s, fast-forward %.3f days (%lld steps) in %.1f s, recorded %.3f days (%d frames) in %.1f s -> %s\n"
            "  frame 0 = %s; masses, spins and epoch in %s\n",
         b.source.c_str(), startDay, skipSteps, std::chrono::duration<double>(t1 - t0).count(), days, nf,

@@ -36,6 +36,8 @@ public:
     BodySum(const FullEphem& E, int j2Body = -1, double3 j2Pole = { 0, 0, 0 }, int level = bestLevel());
     // The near bodies of the nav table (body j is slot j) and its far field. nav must outlive this object.
     explicit BodySum(const NavTable& nav, int level = bestLevel());
+    // The pulls alone, without a table: the caller fills BodiesAt itself (bodies_cpu.cpp), sample() is not used.
+    BodySum(const double* mass, const double3* spin, int numBodies, int level = bestLevel());
 
     void sample(double t, BodiesAt& b) const { sampleFn(*this, t, b); if (nav.frames) sampleFar(t, b); b.t = t; }
     // Pull on a ship at (r, v). tau2 (optional): the smallest r^3 / GM over the bodies that set the step.

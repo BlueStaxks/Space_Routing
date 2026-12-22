@@ -1,7 +1,9 @@
 #include "ephemeris.h"
 #include "parallel.h"
 #include "force_model.cuh"
+#include "solar_system_data.h"
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 
 bool readEphemerisHeader(std::istream& in, const std::string& path, EphHeader& h) {
@@ -28,6 +30,34 @@ bool readEphemerisHeader(std::istream& in, const std::string& path, EphHeader& h
         return false;
     }
     return true;
+}
+
+EphKey ephemerisKey(const BodySet& b, double integrationDt, int physicsFlags) {
+    EphKey k;
+    k.integrationDt = integrationDt; k.physicsFlags = physicsFlags;
+    unsigned long long h = 1469598103934665603ull;
+    auto mix = [&](const void* p, size_t n) { const unsigned char* c = (const unsigned char*)p; for (size_t i = 0; i < n; i++) { h ^= c[i]; h *= 1099511628211ull; } };
+    mix(b.pos, sizeof(double3) * NUM_BODIES); mix(b.vel, sizeof(double3) * NUM_BODIES);
+    mix(b.mass, sizeof(double) * NUM_BODIES); mix(b.spin, sizeof(double3) * NUM_BODIES);
+    mix(&b.epochJD, sizeof(double)); mix(&b.frame0OffsetSec, sizeof(b.frame0OffsetSec));
+    k.sourceHash = h;
+    time_t now = time(nullptr); tm lt; localtime_s(&lt, &now);
+    strftime(k.built, sizeof k.built, "%Y-%m-%d %H:%M", &lt);
+    return k;
+}
+
+bool writeEphemeris(const std::string& path, const EphKey& key, double frameDt, const std::vector<double3>& pos, const BodySet& frame0,
+                    const std::string& note) {
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) { printf("Cannot write %s\n", path.c_str()); return false; }
+    const int magic = kEphMagic, version = 2, nb = NUM_BODIES, nf = (int)(pos.size() / NUM_BODIES);
+    const bool ok = fwrite(&magic, sizeof(int), 1, f) == 1 && fwrite(&version, sizeof(int), 1, f) == 1
+        && fwrite(&nb, sizeof(int), 1, f) == 1 && fwrite(&nf, sizeof(int), 1, f) == 1
+        && fwrite(&frameDt, sizeof(double), 1, f) == 1
+        && fwrite(&key, sizeof(EphKey), 1, f) == 1
+        && fwrite(pos.data(), sizeof(double3), pos.size(), f) == pos.size();
+    if (fclose(f) != 0 || !ok) { printf("Write to %s failed\n", path.c_str()); return false; }
+    return writeBodyFile(bodySidecar(path), frame0, note);
 }
 
 bool Ephemeris::load(const std::string& path, const double* h_mass, const double3* h_spin, const MissionConfig& cfg) {
