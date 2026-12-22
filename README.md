@@ -352,6 +352,12 @@ what is shown (see above).
 - **Lighting:** planets and moons are lit by the Sun alone, with a faint night side (6%); the Sun is unlit at full brightness.
   With the light delay on, the light that reaches a body left the Sun r / c earlier (8 minutes for Earth, 80 for Saturn), and
   the lit side follows that. It moves the day/night line by about 0.01 degrees at most.
+- **Eclipses:** every planet and moon shades the others and Saturn's rings: a dark core where the Sun is fully covered (it
+  goes down to the 6%), and a half-shade that follows the part of the Sun's disc still seen from each point, as bright as in
+  a photo. The shading body stands where its shadow left it, by the same light delay. Of the 37 eclipses of the Sun and the
+  Moon in NASA's list from 2027 to 2034, 36 happen within about 3 minutes of their time. Earth's air is not modelled: the other
+  one (18 July 2027) only grazes the half-shade by the thickness of the air, and the eclipsed Moon turns dark, not red. The key
+  **X** jumps to an eclipse.
 - **Surfaces:** real maps, mostly from spacecraft pictures, turned by the IAU 2015 axis and rotation of each body: at any moment
   the right side of Earth faces the Sun, and the Moon shows its near side to Earth. Venus shows its clouds and Titan its
   ground seen in infrared, as to the eye its haze is an even orange. The five moons of Uranus are plain on the northern
@@ -385,6 +391,7 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 | V | Mars trip: drawing frame Sun (default) / Earth / Mars (see below) |
 | [ / ] | slower / faster: 1, 2, 5, 10, 20, 50 ... 100,000,000 x real time |
 | R | jump to 1x real time, and back |
+| X | next eclipse on the body the camera follows (Earth: of the Sun, Moon: of the Moon), played in 25 seconds. If that body has none (Mars, Titan, the Sun, the ship) it goes to Earth's next one. Eclipses with half-shade only are skipped |
 | Space | pause / resume |
 | H | coarse swarm paths: dim (default) / hidden / full brightness (Mars trip: full also shows every backward path, see below) |
 | F | fine-tune paths (green) on / off |

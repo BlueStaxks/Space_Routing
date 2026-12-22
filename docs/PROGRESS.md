@@ -749,6 +749,22 @@ planets, NASA for the Moon, mostly NASA, USGS and LPI maps for the other moons (
 **Rings.** A sheet in Saturn's equator, 74,510 to 140,390 km, with the opacity Voyager 2 measured every 5 km
 (a star seen through the rings, NASA PDS). Lit and unlit side, Saturn's shadow on the rings and the rings' shadow on Saturn.
 
+**Eclipses.** Planets and moons shade each other and Saturn's rings (`shadowsOn` in `app.cpp`, `sunSeen` in `renderer.cpp`).
+The shading body is placed by the same light-time rule as the Sun, and each point gets the share of the Sun's disc it still
+sees. That share is light, so it is turned into screen brightness (power 1 / 2.2): used directly, the half-shade came out
+much too dark and the shadow's edge blurred. Checked without running the viewer:
+- In the saved Titan bodies file, 36 of the 37 eclipses of the Sun and the Moon in NASA's catalogue from 2027 to 2034 happen,
+  1 s off at the start and 3 minutes at the end; the Moon's shadow falls within 1.5 degrees of NASA's place. The other one, the
+  Moon's on 2027-07-18, only grazes the half-shade: NASA makes Earth's shadow 75 km wider for the air, the viewer does not.
+- The shader's formula, compiled for the CPU in 32-bit floats, agrees with counting 385,000 rays to the Sun at 3300
+  points within 0.5%.
+- X stops at 8 eclipses on Earth and 10 on the Moon during the Titan route, 1 on Earth on the Mars route, none on the Moon
+  route. It skips those with half-shade only.
+
+In the viewer: Australia on 2028-07-22 and the Moon on 2028-12-31 look like a drawing made separately from the same rules (99% of
+the picture within 4 of 255 brightness steps), Europa and Ganymede cast their shadows on Jupiter, X lands on the right moment, and
+a picture without an eclipse is the same to the last pixel as before.
+
 **Fixed on the way.** Bodies near the edge of the picture were cut off straight, and Earth vanished when its centre was
 beside the camera (ship camera in the parking orbit): the square a body is drawn on now faces the camera.
 

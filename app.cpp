@@ -112,10 +112,12 @@ private:
     // Every picture
     void handleInputs();
     bool pressed(int key);
+    void goToEclipse();
     void startSearch();
     void takeFinishedSearch();
     Instant shownInstant() const;
     void advancePlayback(double wallSec);
+    double playbackEnd() const;
     std::string titleText();
     std::string routeTitle() const;
     std::string seedText() const;
@@ -128,7 +130,8 @@ private:
     double3 bodyAt(int body, const Instant& now) const { return lerp(eph.bodyPos(body, now.frame), eph.bodyPos(body, now.next), now.frac); }
     double3 bodyAt(int body, double t) const { double3 p, v; fullSample(eph.hostFull(), body, t, p, v); return p; }
     double3 shipAt(const Instant& now) const;
-    double3 toSun(int body, const Instant& now) const;
+    double3 lightFrom(int source, int body, double t) const;
+    std::vector<float4> shadowsOn(int body, const Instant& now, double reach, double least, bool fullOnly) const;
     int lastRouteVertex(double t) const;
 
     bool interplanetary() const { return cfg.targetId != cfg.moonId; }
@@ -152,6 +155,8 @@ private:
     int fbW = 2400, fbH = 1800;
     Renderer renderer;
     bool keyWas[GLFW_KEY_LAST + 1] = {};
+    std::string notice;          // shown in the title for a moment
+    double noticeUntil = 0;
 
     double playback = 0;                      // the true time, in frames
     double speed = 5000, speedBeforeRealTime = 5000;   // multiple of real time; R toggles 1x and the one before
@@ -318,6 +323,7 @@ bool Viewer::pressed(int key) {
 void Viewer::handleInputs() {
     if (pressed(GLFW_KEY_ESCAPE)) glfwSetWindowShouldClose(window, true);
     for (auto& t : kCameraTargets) if (pressed(t.key)) focus = t.id;
+    if (pressed(GLFW_KEY_X)) goToEclipse();
     if (pressed(GLFW_KEY_1) && !searchThread.joinable()) startSearch();
 
     // The body everything is drawn around. Interplanetary trip: Sun -> Earth -> target -> Sun. Moon trip: Earth or Sun.
@@ -345,6 +351,57 @@ void Viewer::handleInputs() {
         else speed = speedBeforeRealTime;
     }
     if (pressed(GLFW_KEY_SPACE)) paused = !paused;
+}
+
+// X: to the next eclipse on the body the camera follows (Earth: the Moon's shadow, a solar eclipse; the Moon: Earth's, a
+// lunar one), or on Earth if that body has none. It plays in 25 seconds, seen from the sunny side. After the last one
+// comes the first again.
+void Viewer::goToEclipse() {
+    const int first = route.loaded ? route.startFrame : 0, count = (int)playbackEnd() - first;
+    if (count < 2) return;
+    auto instant = [&](int k) {
+        Instant at;
+        at.frame = at.next = first + k % count;
+        at.sec = at.frame * eph.dt;
+        return at;
+    };
+    // The core of a shadow (dark, or a ring of Sun left around the body), not the half-shade alone; only of bodies
+    // that look at least 3/4 as wide as the Sun.
+    auto cores = [&](int body, const Instant& at) { return shadowsOn(body, at, bodies.radius[body], 0.75, true); };
+    auto eclipse = [&](int body, int k) { return !cores(body, instant(k)).empty(); };
+
+    int body = cameraTarget();
+    if (body == kShip || body == kSun) body = kEarth;
+    for (;; body = kEarth) {
+        int k = std::min(std::max((int)playback - first, 0), count - 1);
+        const int last = k + count;
+        while (k < last && eclipse(body, k)) k++;    // past the one on screen
+        while (k <= last && !eclipse(body, k)) k++;
+        if (k <= last) {
+            const Instant start = instant(k);
+            int frames = 1;
+            while (start.frame + frames < first + count && eclipse(body, k + frames)) frames++;
+            playback = start.frame;
+            speed = std::max(1.0, frames * eph.dt / 25);
+
+            // From the Sun's direction. A small body's shadow can fall near a pole: turned towards where it is
+            // halfway through, by up to 45 degrees.
+            const Instant middle = instant(k + frames / 2);
+            const double3 sun = lightFrom(kSun, body, middle.sec), toSun = 1 / norm(sun) * sun;
+            const float4 b = cores(body, middle)[0];
+            const double3 at = make_double3(b.x, b.y, b.z), aside = at - dot(at, toSun) * toSun;
+            const double turn = b.w < bodies.radius[body] ? 1 / std::max(bodies.radius[body], norm(aside)) : 0;
+            const double3 from = toSun + turn * aside;
+            camera.distance = (float)(4 * bodies.radius[body]);
+            camera.pitch = (float)asin(from.y / norm(from));
+            camera.yaw = (float)atan2(from.x, from.z);
+            break;
+        }
+        if (body == kEarth) { notice = "X: no eclipse during this flight"; noticeUntil = glfwGetTime() + 4; return; }
+    }
+    focus = body;
+    paused = false;
+    renderer.restartTrails();
 }
 
 // 1: route search from the frame on screen.
@@ -405,16 +462,20 @@ Instant Viewer::shownInstant() const {
 // Driven by the wall clock: speed N is N simulated seconds per real second, whatever the frame rate.
 void Viewer::advancePlayback(double wallSec) {
     if (!paused) playback += speed * wallSec / eph.dt;
-    // The end: the bodies file, or (Titan) the end of the parked month saved with the route.
-    double end = eph.numFrames;
-    if (route.loaded && route.playEndT > 0) end = std::min(end, route.playEndT / eph.dt);
-    if (playback >= end) playback = route.loaded ? route.startFrame : 0;
+    if (playback >= playbackEnd()) playback = route.loaded ? route.startFrame : 0;
+}
+
+// In frames: the end of the bodies file, or (Titan) of the parked month saved with the route.
+double Viewer::playbackEnd() const {
+    const double end = eph.numFrames;
+    return route.loaded && route.playEndT > 0 ? std::min(end, route.playEndT / eph.dt) : end;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Title
 // ---------------------------------------------------------------------------------------------
 std::string Viewer::titleText() {
+    if (glfwGetTime() < noticeUntil) return notice;
     if (searching) {
         std::lock_guard<std::mutex> l(stageLock);
         return fmt("ROUTE SEARCH from %s (frame %d, day %.2f) | %s...", dateOf(searchFrame).c_str(), searchFrame, searchFrame * eph.dt / 86400,
@@ -508,15 +569,36 @@ double3 Viewer::shipAt(const Instant& now) const {
     return lerp(P.rel[a], P.rel[b], (now.sec - P.t[a]) / (P.t[b] - P.t[a])) + bodyAt(P.body, now);
 }
 
-// The direction (and distance) a body's sunlight comes from. With the light delay on, the light that arrives
-// now left the Sun r / c ago (8 minutes for Earth, 80 for Saturn). The body also moves through that light, which
-// turns the direction it arrives from forward by v / c; both together give the body-to-Sun line of the moment
-// the light left. That moves the day/night line by about 0.01 degrees at most.
-double3 Viewer::toSun(int body, const Instant& now) const {
-    const double3 d = bodyAt(kSun, now) - bodyAt(body, now);
-    if (!lightDelay || body == kSun) return d;
-    const double left = std::max(0.0, now.sec - norm(d) / C_SPEED);
-    return bodyAt(kSun, left) - bodyAt(body, left);
+// Where the light arriving at a body at time t shows another one, from its centre. With the light delay on, that
+// light left the Sun r / c ago (8 minutes for Earth, 80 for Saturn), and passed a body that shades this one d / c
+// ago. The body also moves through the light, which turns the direction it arrives from forward by v / c; both
+// together give the line between the two at the moment the light left. That moves the day/night line by about
+// 0.01 degrees at most.
+double3 Viewer::lightFrom(int source, int body, double t) const {
+    const double3 d = bodyAt(source, t) - bodyAt(body, t);
+    if (!lightDelay) return d;
+    const double left = std::max(0.0, t - norm(d) / C_SPEED);
+    return bodyAt(source, left) - bodyAt(body, left);
+}
+
+// The bodies whose shadow falls on a ball of `reach` Mm around a body: their places from its centre (lightFrom) and radii.
+// The half-shade counts too unless fullOnly. Left out: those that look smaller than `least` Suns from everywhere on the ball.
+std::vector<float4> Viewer::shadowsOn(int body, const Instant& now, double reach, double least, bool fullOnly) const {
+    std::vector<float4> found;
+    const double3 here = bodyAt(body, now), sun = lightFrom(kSun, body, now.sec);
+    const double sunRadius = bodies.radius[kSun], sunFar = norm(sun);
+    for (int j = kSun + 1; j < NUM_BODIES; j++) {
+        const double radius = bodies.radius[j];
+        if (j == body || radius * sunFar < least * sunRadius * (norm(bodyAt(j, now) - here) - reach)) continue;
+        const double3 at = lightFrom(j, body, now.sec);
+        const double part = dot(at, sun) / (sunFar * sunFar);   // of the way to the Sun
+        // There the lines from the ball to the Sun's centre fill a disc of the first radius, and those from one point of
+        // the ball to the whole Sun one of the second: the shadow is full where the body covers all of the second disc.
+        const double beam = reach * (1 - part) + (fullOnly ? -1 : 1) * sunRadius * part;
+        if (part > 0 && part < 1 && norm(at - part * sun) < beam + radius)
+            found.push_back(make_float4((float)at.x, (float)at.y, (float)at.z, (float)radius));
+    }
+    return found;
 }
 
 void Viewer::drawPicture(const Instant& now) {
@@ -547,8 +629,10 @@ void Viewer::drawPicture(const Instant& now) {
     for (int i = 0; i < NUM_BODIES; i++) {
         const glm::vec3 p = toFloat(bodyAt(i, now) - origin);
         s.bodies[i] = make_float4(p.x, p.y, p.z, (float)bodies.radius[i]);
-        const glm::vec3 l = toFloat(toSun(i, now));
+        const glm::vec3 l = toFloat(lightFrom(kSun, i, now.sec));
         s.toSun[i] = make_float4(l.x, l.y, l.z, 0);
+        // Saturn's rings are shaded too. A tenth of the Sun's width hides 1% of its light.
+        if (i != kSun) s.blockers[i] = shadowsOn(i, now, i == kSaturn ? kRingOuter : bodies.radius[i], 0.1, false);
         const BodyAxes a = bodyAxes(i, jd);
         s.turned[i] = glm::transpose(glm::mat3(toFloat(a.x), toFloat(a.y), toFloat(a.z)));
     }
