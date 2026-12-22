@@ -1,5 +1,6 @@
 // The windowed viewer: plays back a saved route, and searches a new one from the frame on screen (key 1).
 #include "app.h"
+#include "body_rotation.h"
 #include "search.h"
 #include "solar_system_data.h"
 #include "text.h"
@@ -127,6 +128,7 @@ private:
     double3 bodyAt(int body, const Instant& now) const { return lerp(eph.bodyPos(body, now.frame), eph.bodyPos(body, now.next), now.frac); }
     double3 bodyAt(int body, double t) const { double3 p, v; fullSample(eph.hostFull(), body, t, p, v); return p; }
     double3 shipAt(const Instant& now) const;
+    double3 toSun(int body, const Instant& now) const;
     int lastRouteVertex(double t) const;
 
     bool interplanetary() const { return cfg.targetId != cfg.moonId; }
@@ -245,7 +247,7 @@ bool Viewer::openWindow() {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glEnable(GL_PROGRAM_POINT_SIZE);
-    renderer.init();
+    renderer.init(offscreen);
     return true;
 }
 
@@ -506,6 +508,17 @@ double3 Viewer::shipAt(const Instant& now) const {
     return lerp(P.rel[a], P.rel[b], (now.sec - P.t[a]) / (P.t[b] - P.t[a])) + bodyAt(P.body, now);
 }
 
+// The direction (and distance) a body's sunlight comes from. With the light delay on, the light that arrives
+// now left the Sun r / c ago (8 minutes for Earth, 80 for Saturn). The body also moves through that light, which
+// turns the direction it arrives from forward by v / c; both together give the body-to-Sun line of the moment
+// the light left. That moves the day/night line by about 0.01 degrees at most.
+double3 Viewer::toSun(int body, const Instant& now) const {
+    const double3 d = bodyAt(kSun, now) - bodyAt(body, now);
+    if (!lightDelay || body == kSun) return d;
+    const double left = std::max(0.0, now.sec - norm(d) / C_SPEED);
+    return bodyAt(kSun, left) - bodyAt(body, left);
+}
+
 void Viewer::drawPicture(const Instant& now) {
     if (!offscreen) {   // the window can be resized, maximized or full screen
         int w = 0, h = 0;
@@ -530,11 +543,15 @@ void Viewer::drawPicture(const Instant& now) {
     }
 
     Scene s;
+    const double jd = bodies.epochJD + (bodies.frame0OffsetSec + now.sec) / 86400.0;
     for (int i = 0; i < NUM_BODIES; i++) {
         const glm::vec3 p = toFloat(bodyAt(i, now) - origin);
         s.bodies[i] = make_float4(p.x, p.y, p.z, (float)bodies.radius[i]);
+        const glm::vec3 l = toFloat(toSun(i, now));
+        s.toSun[i] = make_float4(l.x, l.y, l.z, 0);
+        const BodyAxes a = bodyAxes(i, jd);
+        s.turned[i] = glm::transpose(glm::mat3(toFloat(a.x), toFloat(a.y), toFloat(a.z)));
     }
-    s.sun = toFloat(bodyAt(kSun, now) - origin);
     s.anchor = SplitVec(bodyAt(trailBody, now) - origin);
     if (glideStart >= 0) {
         const double w = std::min(1.0, (glfwGetTime() - glideStart) / 1.5);

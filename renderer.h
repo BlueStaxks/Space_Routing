@@ -2,6 +2,7 @@
 // The OpenGL side of the viewer. app.cpp fills a Scene for every picture; every position in it is relative
 // to the camera target (in double before the float conversion: heliocentric floats round to ~18 km at 1 AU).
 #include "globals.h"
+#include "surface_maps.h"
 #include <GL/glew.h>
 #include <glm/glm.hpp>
 #include <vector_types.h>
@@ -38,7 +39,8 @@ constexpr float kShipRing = 60.0f;
 
 struct Scene {
     float4 bodies[NUM_BODIES];        // x, y, z, radius (Mm)
-    glm::vec3 sun{ 0.0f };            // for the lighting
+    float4 toSun[NUM_BODIES];         // from each body to the Sun that lights it (Mm; w unused)
+    glm::mat3 turned[NUM_BODIES];     // simulator axes to each body's own (bodyAxes), for its surface map
     SplitVec anchor;                  // where the frame body of the paths and the trails is now
     float glide = 0;                  // 1 - progress of a change of frame (0: none)
     std::vector<Ring> rings;          // body markers, ghosts, events and the ship
@@ -51,7 +53,8 @@ struct Scene {
 
 class Renderer {
 public:
-    void init();                      // needs a current OpenGL context
+    // Needs a current OpenGL context. waitForMaps: the first picture waits until every surface map is there.
+    void init(bool waitForMaps);
     void release();
     // The vertices of all slots, three parts one after the other: position, its rounding remainder, and while
     // the frame changes the old drawn position minus the new one (w: the old fade factor).
@@ -69,6 +72,7 @@ private:
     void drawPath(int path, int points) const;
     void drawSwarm(const Scene& s);
     void drawBodies(const Scene& s, const glm::mat4& view);
+    void drawSaturnRings(const Scene& s, const glm::mat4& view);
     void drawRoute();
     void drawTrails();
     void drawRings(const Scene& s, const glm::mat4& view);
@@ -77,8 +81,10 @@ private:
     void set1f(const char* name, float v) const;
     void set1i(const char* name, int v) const;
 
-    GLuint bodyShader = 0, lineShader = 0;
+    GLuint bodyShader = 0, ringShader = 0, lineShader = 0;
     Buffer bodyBuf, trailBuf, shipTrailBuf, pathBuf, lineBuf;
     PathSet set;
+    SurfaceMaps maps;
+    bool waitForMaps = false;
     int trailCount = 0, trailHead = 0;
 };
