@@ -11,6 +11,7 @@
 // and per leg the part of its time at which its deep-space push comes. The two arcs of a leg must meet there (3
 // joints); the difference of their speeds is the push. A push of a few minutes in deep space moves the ship like an
 // instant one at its middle, so only the burns near a body are flown as burns here.
+#include "long_flight.h"
 #include "route_plan.h"
 #include "route_trip.h"
 #include "titan_flight.h"
@@ -26,6 +27,7 @@ public:
     struct State {
         std::vector<double> y;
         std::vector<ShipState> ahead, back;    // per leg: the forward and the backward arc at the deep-space push
+        std::vector<LongFlight::Steps> steps;  // of those arcs, leg by leg
         std::vector<double> joints;            // 3 per leg, km; then the pushes that are held at 0, 0.1 m/s
         std::vector<double> limits;            // what must not be above 0 (m/s, km, h)
         double push = 0, middle = 0, brake = 0;   // Mm/s; middle: all pushes on the way together
@@ -44,10 +46,13 @@ public:
     // Then under all forces, as short as the limits allow, to the last m/s.
     bool solveFinely(const BodySum& all, titan::Log* log = nullptr);
 
+    // Shapes the start and the target orbit so that they have the low and the high point asked for as they are flown, with
+    // the pull of the moons and the Sun. The joints open a little.
+    void fitOrbits(titan::Log* log = nullptr);
     // Closes the joints (to 10 m). False if they do not close.
     bool close(titan::Log* log = nullptr);
-    // Goes to the shortest flight nearby that keeps the limits; ends when two steps in a row gain less than
-    // `enough` hours. False if the limits cannot be kept.
+    // Goes to the shortest flight nearby that keeps the limits; ends when two steps in a row gain less than `enough`
+    // hours, or when it only creeps. False if the limits cannot be kept.
     bool shorten(double enough, int maxSteps, titan::Log* log = nullptr);
 
     int legs() const { return (int)body.size() - 1; }
@@ -61,8 +66,10 @@ public:
     ShipState shipAt(int node, const double* own) const;
     // The burn at a body: its engine and how long it runs. A slingshot's is centred on the closest point.
     double burnAt(int node, const double* own, Engine& e) const;
-    // Flies from a body's own time to tEnd: the burn, then coasting (or both backwards).
-    ShipState arc(int node, const double* own, bool forward, double tEnd) const;
+    // Flies from a body's own time to tEnd: the burn, then coasting (or both backwards). With the steps in `steps`, or, if
+    // there are none, puts there what it took.
+    ShipState arc(int node, const double* own, bool forward, double tEnd, LongFlight::Steps& steps) const;
+    ShipState arc(int node, const double* own, bool forward, double tEnd) const { LongFlight::Steps any; return arc(node, own, forward, tEnd, any); }
     State fly(const std::vector<double>& y) const;
 
     const titan::World& w;
@@ -70,6 +77,8 @@ public:
     const BodySum* force;
     std::vector<int> body;
     std::vector<Axes> axes;
+    struct OrbitFit { double low = 0, speed = 0; };   // added to the low point and the speed there
+    OrbitFit fit[2];                           // of the start and the target orbit (fitOrbits)
     std::vector<char> noPush;                  // per leg, then per slingshot: its push on the way is held at 0
     double tolerance = 1e-7;                   // of the arcs (LongFlight)
     double smooth = 50e-6;                     // pushes on the way are rounded off below about this size (Mm/s)
@@ -83,8 +92,10 @@ private:
     std::vector<double> sizes;                 // a usual change of every unknown
     int own(int node) const { return offset[node + 1] - offset[node]; }
     bool isEnd(int node) const { return node == 0 || node == legs(); }
+    bool flownOrbit(int node, double& low, double& high) const;
     void setSizes();
     void recentre();                           // turns the axes so that all angles are 0
+    double3 farOut(int node, const double* own) const;
     void aimEnd(int node, double3 far);
     void sum(State& s) const;                  // joints and limits from the arcs
     std::vector<int> heldRows() const;

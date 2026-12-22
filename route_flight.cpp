@@ -90,8 +90,16 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
     ShipState s = f.state();
 
     o.ok = true;
-    const double muT = trip.gm(trip.to), rl = trip.toLow, rh = trip.toHigh;
-    const bool round = (rh - rl) < 1e-3 * (rh + rl);
+    // The orbit that the brake has to end on: the chain's (its low and high point as an ellipse around the target alone).
+    const double muT = trip.gm(trip.to);
+    const bool round = trip.isRound(true);
+    double rl, rh, vEnd;
+    {
+        const ShipState planned = C.shipAt(n, &y[C.at(n)]), B = C.force->body(trip.to, planned.t);
+        lowHigh(planned.r - B.r, planned.v - B.v, muT, rl, rh);
+        vEnd = norm(planned.v - B.v);
+        if (round) rl = rh = norm(planned.r - B.r);
+    }
     for (int k = 0; k < n; k++) {
         const bool last = k == n - 1;
         const double* next = &y[C.at(k + 1)];
@@ -118,14 +126,13 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
             // The last push and the brake together, until the orbit is the one asked for.
             x.push_back(begin); x.push_back(burn);
             const double w = 0.01 / reach, t = near ? 1 : 100, ht = 1e-4 * size / norm(goal.v - C.force->body(trip.to, begin).v);
-            const double vc = sqrt(muT / rl);
             const double miss = solveFor(x, round ? 3 : 2, { h, h, h, ht, ht }, { w, w, w, t, t }, 1e-6, 40, [&](const std::vector<double>& p, double* r) {
                 if (!(p[4] > 0)) return false;
                 Flight g(*C.force, leg.fly({ p[0], p[1], p[2] }, p[3]), step.eta, step.hMax);
                 g.burn(there, p[4], step.burn);
                 const ShipState B = C.force->body(trip.to, g.state().t);
                 const double3 d = g.state().r - B.r, v = g.state().v - B.v;
-                if (round) { r[0] = norm(d) - rl; r[1] = 1e3 * dot(d, v) / norm(d); r[2] = 1e3 * (norm(v) - vc); return true; }
+                if (round) { r[0] = norm(d) - rl; r[1] = 1e3 * dot(d, v) / norm(d); r[2] = 1e3 * (norm(v) - vEnd); return true; }
                 double lo, hi;
                 lowHigh(d, v, muT, lo, hi);
                 r[0] = lo - rl; r[1] = (hi - rh) * rl / rh;
@@ -142,11 +149,14 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
         o.burns.push_back({ -1, leg.centre - half, leg.centre + half, norm(push), unit(push) });
         s = leg.fly(push, at, track);
         const int b = C.body[k + 1];
-        if (!last) {
-            const ShipState B = C.force->body(b, s.t);
+        if (!last) {                                       // the closest point, in the middle of a burn there
+            Flight g(*C.force, s, step.eta, step.hMax);
+            if (time > 0) g.burn(there, 0.5 * time, step.burn);
+            const ShipState c = g.state(), B = C.force->body(b, c.t);
+            const double3 d = c.r - B.r, v = c.v - B.v;
             double lo, hi;
-            lowHigh(s.r - B.r, s.v - B.v, trip.gm(b), lo, hi);
-            o.passes.push_back({ b, next[0], lo - trip.radius(b), sqrt(dot(s.v - B.v, s.v - B.v) + 2 * trip.gm(b) * (1 / lo - 1 / norm(s.r - B.r))) });
+            lowHigh(d, v, trip.gm(b), lo, hi);
+            o.passes.push_back({ b, next[0], lo - trip.radius(b), sqrt(dot(v, v) + 2 * trip.gm(b) * (1 / lo - 1 / norm(d))) });
         }
         if (time > 0) {
             Flight g(*C.force, s, step.eta, step.hMax);
@@ -160,7 +170,7 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
     o.cut = s;
 
     // Orbits around the target.
-    const double a = 0.5 * (rl + rh), end = (C.w.eph.numFrames - 1) * C.w.eph.dt;
+    const double a = 0.5 * (trip.toLow + trip.toHigh), end = (C.w.eph.numFrames - 1) * C.w.eph.dt;
     o.period = 2 * kPi * sqrt(a * a * a / muT);
     const double until = fmin(end, s.t + fmax(o.period, fmin(10 * o.period, 30 * 86400.0)));
     o.orbits = (until - s.t) / o.period;

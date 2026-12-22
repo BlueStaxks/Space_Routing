@@ -285,23 +285,26 @@ static std::vector<std::string> titanProblems(const RunSettings& s, int& firstYe
     return e;
 }
 
-// A saved bodies file that covers a span (Julian dates, TDB; 600 s frames or finer, Saturn's J2), or "" if there is none.
+// The shortest saved bodies file that covers a span (Julian dates, TDB; 600 s frames or finer, Saturn's J2), or "" if there
+// is none.
 static std::string findBodies(double from, double to) {
     std::error_code ec;
     if (!fs::exists("out/bodies", ec)) return "";
+    std::string best, about;
+    double bestDays = 1e300;
     for (auto& d : fs::directory_iterator("out/bodies", ec)) {
         fs::path p = d.path() / "ephemeris.bin";
         if (!fs::exists(p, ec) || !fs::exists(bodySidecar(p.string()), ec)) continue;
         std::ifstream in(p, std::ios::binary);
         EphHeader h;
         if (!readEphemerisHeader(in, p.string(), h) || h.version < 2) continue;
-        double end = h.key.startJD + (h.numFrames - 1) * h.dt / 86400.0;
-        if (!(h.key.physicsFlags & kSaturnJ2Flag) || h.dt > 600 || h.key.startJD > from + 1e-6 || end < to) continue;
-        printf("[1/4] Loaded bodies from %s (built %s, %s to %s, frame step %g s)\n", p.generic_string().c_str(), h.key.built,
-               calendarAll(h.key.startJD).substr(0, 10).c_str(), calendarAll(end).substr(0, 10).c_str(), h.dt);
-        return p.generic_string();
+        const double days = (h.numFrames - 1) * h.dt / 86400.0, end = h.key.startJD + days;
+        if (!(h.key.physicsFlags & kSaturnJ2Flag) || h.dt > 600 || h.key.startJD > from + 1e-6 || end < to || days >= bestDays) continue;
+        bestDays = days; best = p.generic_string();
+        about = fmt("built %s, %s to %s, frame step %g s", h.key.built, calendarAll(h.key.startJD).substr(0, 10).c_str(), calendarAll(end).substr(0, 10).c_str(), h.dt);
     }
-    return "";
+    if (!best.empty()) printf("[1/4] Loaded bodies from %s (%s)\n", best.c_str(), about.c_str());
+    return best;
 }
 
 // A new folder for a bodies file. A recorded file is never overwritten: then the folder gets the time in its name.
@@ -506,9 +509,13 @@ static int runTrip(const RunSettings& s, const CliOptions* extra) {
     std::string ephPath, route;
     std::error_code ec;
     if (s.mode == RunMode::VIEW) {
+        fs::file_time_type newest{};                       // the same trip may lie next to more than one bodies file
         if (fs::exists("out/bodies", ec)) for (auto& d : fs::directory_iterator("out/bodies", ec)) {
-            const std::string dir = d.path().generic_string() + "/";
-            if (fs::exists(dir + q.folder + "/route_info.txt", ec) && fs::exists(dir + "ephemeris.bin", ec)) { ephPath = dir + "ephemeris.bin"; route = dir + q.folder + "/"; }
+            const std::string dir = d.path().generic_string() + "/", info = dir + q.folder + "/route_info.txt";
+            if (!fs::exists(info, ec) || !fs::exists(dir + "ephemeris.bin", ec)) continue;
+            const auto saved = fs::last_write_time(info, ec);
+            if (!route.empty() && saved < newest) continue;
+            newest = saved; ephPath = dir + "ephemeris.bin"; route = dir + q.folder + "/";
         }
         if (route.empty()) {
             printf("VIEW: there is no saved route for these settings. Set MODE to RunMode::SIM in main.cpp to search it (it is then saved, and VIEW opens it).\n");

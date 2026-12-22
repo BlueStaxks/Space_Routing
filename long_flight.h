@@ -3,9 +3,13 @@
 // a fifth as often as the RK4 of flight.h; the general search flies its many thousand arcs with it (route_chain.cpp). The
 // flights that check a route stay with RK4.
 #include "flight.h"
+#include <vector>
 
 class LongFlight {
 public:
+    // The steps of a burn and the coast after it; the coast's as parts of its whole time.
+    struct Steps { int burn = 0; std::vector<double> coast; };
+
     // tolerance: about a million times the error of a step's speed (Mm/s); 1e-7 brings a ship through years in
     // deep space to within some 10 m.
     LongFlight(const BodySum& F, const ShipState& start, double tolerance) : F(F), s(start), tolerance(tolerance) { F.sample(s.t, bodies); }
@@ -15,7 +19,10 @@ public:
     void burn(const Engine& e, double dur);
     // Coasts until exactly tEnd (either direction). False if that takes more than maxSteps steps: then it is on its way.
     bool coast(double tEnd, int maxSteps);
-    int steps = 0;
+    // Burn, then coast, and the steps that took. Or with the steps of a flight close by: the difference of the two ends is
+    // then exact to many digits, while the error of each jumps by some metres when a flight takes one step more.
+    bool burnAndCoast(const Engine& e, double dur, double tEnd, int maxSteps, Steps& taken);
+    void burnAndCoast(const Engine& e, double dur, double tEnd, const Steps& same);
 
 private:
     const BodySum& F;
@@ -24,5 +31,8 @@ private:
     BodiesAt bodies;           // at the ship's time
     // The longest step that keeps the tolerance here. thrust: of the engine, Mm/s^2.
     double ruleStep(double thrust) const;
+    int burnSteps(const Engine& e, double dur) const;
+    void burn(const Engine& e, double dur, int n);
     void step(double h, const Engine* e);
+    void arriveAt(double t);                   // takes the rounding off the time
 };
