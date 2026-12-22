@@ -61,7 +61,7 @@ void onMouse(GLFWwindow*, double x, double y) {
 // Zoom by height above the surface, 10% per notch, so it slows down near the ground.
 void onWheel(GLFWwindow*, double, double notches) {
     const float h = (camera.distance - camera.minDistance) * (float)pow(0.9, notches);
-    camera.distance = std::min(1e7f, camera.minDistance + std::max(h, 0.0f));
+    camera.distance = std::min(2e7f, camera.minDistance + std::max(h, 0.0f));
 }
 
 // F11: borderless full screen on the monitor the window is mostly on, and back to the window it was.
@@ -208,7 +208,15 @@ bool Viewer::load() {
     // Speed 0 (automatic): the whole flight in about a minute.
     if (cli.speed > 0) speed = cli.speed;
     else if (route.loaded && route.flightHours > 0) speed = route.flightHours * 3600.0 / 60.0;
+    if (cli.camDistance > 0) camera.distance = (float)cli.camDistance;
     if (cli.focus >= 0) { focus = cli.focus; moonTripFrame = focus == kShip ? kEarth : focus; }
+    else if (route.general()) {                              // the whole route from above, the Sun in the middle
+        focus = kSun;
+        camera.pitch = 1.5f;
+        double far = 0;
+        for (int f = route.startFrame; f < (int)route.ship.size(); f++) far = std::max(far, norm(route.ship[f] - eph.bodyPos(kSun, f)));
+        if (!(cli.camDistance > 0)) camera.distance = (float)(1.1 * far / tan(glm::radians(22.5)));
+    }
     const int start = startBody();
     for (int body : { planetOf(start), start, route.general() ? planetOf(cfg.targetId) : cfg.targetId, cfg.targetId })
         if (std::find(frames.begin(), frames.end(), body) == frames.end()) frames.push_back(body);
@@ -221,7 +229,6 @@ bool Viewer::load() {
     showMarkers = cli.showMarkers;
     showFine = cli.showFine;
     if (cli.mouseSensitivity > 0) camera.sensitivity = (float)cli.mouseSensitivity;
-    if (cli.camDistance > 0) camera.distance = (float)cli.camDistance;
     if (cli.camYawDeg > -999) camera.yaw = (float)(cli.camYawDeg / kDeg);
     if (cli.camPitchDeg > -999) camera.pitch = (float)std::min(1.5, std::max(-1.5, cli.camPitchDeg / kDeg));
     return true;

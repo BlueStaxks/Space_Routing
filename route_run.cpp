@@ -57,21 +57,6 @@ std::vector<int> chooseBest(const std::vector<Plan>& plans, int most) {
     return best;
 }
 
-// A plan in full physics (with the calm bodies). Roughly: closed, brought within the limits and shortened by a few steps,
-// enough to see which routes are the short ones. True if it fits the limits.
-bool solveRoughly(RouteChain& C) { return C.close() && (C.shorten(2, 12) || C.shorten(2, 30)); }
-
-// Then as short as the limits allow, and carried over to all bodies.
-bool solveFinely(RouteChain& C, const BodySum& full) {
-    bool fits = false;
-    for (double smooth : { 50e-6, 5e-6, 0.5e-6 }) { C.smooth = smooth; fits = C.shorten(smooth > 1e-6 ? 0.5 : 0.1, 60); }
-    if (!fits) return false;
-    C.setForce(full);
-    if (!C.settle()) return false;
-    C.step = { 0.004, 20480, 4 };
-    return C.settle();
-}
-
 // ---------------------------------------------------------------------------------------------
 // The check
 // ---------------------------------------------------------------------------------------------
@@ -104,10 +89,15 @@ Checked checkRoute(const RouteChain& C) {
     return c;
 }
 
+// A push under 5 mm/s only corrects the aim: it is flown, but not listed or marked.
+bool isCorrection(const RouteBurn& b) { return b.dv < 5e-9; }
+
 void describe(Report& say, const World& w, const Trip& t, const Checked& c) {
     const FlownRoute& r = c.one;
     auto altitude = [&](int body, double radius) { return (radius - t.radius(body)) * 1e3; };
+    int corrections = 0;
     for (const RouteBurn& b : r.burns) {
+        if (isCorrection(b)) { corrections++; continue; }
         const char* what = b.body == t.from && &b == &r.burns.front() ? "push" : &b == &r.burns.back() ? "brake" : b.body < 0 ? "on the way" : "slingshot";
         say("  %-11s %s, %.2f s, %.2f m/s", what, kst(w, b.t0).c_str(), b.t1 - b.t0, b.dv * 1e6);
         if (b.body >= 0 && *what != 's') { say(" at %s (limit %g)\n", kBodyNames[b.body], (*what == 'p' ? t.maxPush : t.maxBrake) * 1e6); continue; }
@@ -120,7 +110,9 @@ void describe(Report& say, const World& w, const Trip& t, const Checked& c) {
     for (const RoutePass& p : r.passes)
         say("  %-11s %s closest to %s, %.1f km up at %.2f km/s (floor %.0f km)\n", "slingshot", kst(w, p.t).c_str(), kBodyNames[p.body], p.altitude * 1e3,
             p.speed * 1e3, altitude(p.body, t.lowestPass(p.body)));
-    say("  all pushes on the way: %.2f m/s (limit %g)\n", r.middle * 1e6, t.maxMiddle * 1e6);
+    say("  all pushes on the way: %.2f m/s (limit %g)", r.middle * 1e6, t.maxMiddle * 1e6);
+    if (corrections) say(", with %d under 5 mm/s that only correct the aim", corrections);
+    say("\n");
     say("  %-11s %s around %s: %.1f to %.1f km up on the first orbit (asked for: %s); %.1f to %.1f km over %.1f orbits of %.2f h\n", "in orbit", kst(w, r.cut.t).c_str(),
         kBodyNames[t.to], r.lo1 * 1e3, r.hi1 * 1e3, orbitText(altitude(t.to, t.toLow), altitude(t.to, t.toHigh)).c_str(), r.lo * 1e3, r.hi * 1e3, r.orbits, r.period / 3600);
     if (r.nearest >= 0) say("  lowest flight over any other body: %s, %.0f km\n", kBodyNames[r.nearest], r.nearestAlt * 1e3);
@@ -226,7 +218,7 @@ bool saveRoute(const World& w, const Trip& t, const Checked& c, const std::vecto
             altitude(t.to, t.toHigh));
     fprintf(f, "burn1Start %.6f\nburn1End %.6f\nburn2Start %.6f\nburn2End %.6f\ninOrbitT %.3f\nplayEndT %.3f\nparkedDays %.4f\n", push.t0, push.t1, brake.t0, brake.t1, r.cut.t,
             playEnd, (playEnd - r.cut.t) / kDay);
-    for (const RouteBurn& b : r.burns) if (&b != &push && &b != &brake) fprintf(f, "wayBurn %d\nwayBurnStart %.6f\nwayBurnEnd %.6f\nwayBurnMs %.4f\n", b.body, b.t0, b.t1, b.dv * 1e6);
+    for (const RouteBurn& b : r.burns) if (&b != &push && &b != &brake && !isCorrection(b)) fprintf(f, "wayBurn %d\nwayBurnStart %.6f\nwayBurnEnd %.6f\nwayBurnMs %.4f\n", b.body, b.t0, b.t1, b.dv * 1e6);
     for (const RoutePass& p : r.passes) fprintf(f, "slingshot %d\nslingshotTime %.3f\nslingshotAltKm %.4f\n", p.body, p.t, p.altitude * 1e3);
     fclose(f);
     return true;
@@ -285,7 +277,7 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
         Solved& S = solved[k];
         S.plan = &plans[best[k]];
         S.C = std::make_unique<RouteChain>(w, t, *S.plan, calm);
-        S.stage = solveRoughly(*S.C) ? kRough : kNo;
+        S.stage = S.C->solveRoughly() ? kRough : kNo;
         S.days = S.C->now.flight / kDay;
         S.note = S.stage == kNo ? "does not fit the limits" : "(not worked out further)";
         tell(S, "about ");
@@ -299,7 +291,7 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
         parallelFor(to - from, [&](int i) {
             Solved& S = solved[from + i];
             if (S.stage != kRough) return;
-            S.stage = solveFinely(*S.C, *w.force) ? kFine : kNo;
+            S.stage = S.C->solveFinely(*w.force) ? kFine : kNo;
             S.days = S.C->now.flight / kDay;
             S.note = S.stage == kNo ? "does not fit the limits" : "";
             tell(S, "");

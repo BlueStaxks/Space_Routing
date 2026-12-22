@@ -20,7 +20,7 @@ void lowHigh(double3 r, double3 v, double mu, double& low, double& high) {
 // From where the ship coasts after one body to the next: the push on the way, then on.
 struct Leg {
     const RouteChain& C;
-    ChainStep step;
+    FlightStep step;
     ShipState from;                            // coasting, some minutes before the push
     double centre;                             // the middle of the push
     ShipState fly(double3 push, double until, Track* track = nullptr) const {
@@ -70,7 +70,7 @@ double solveFor(std::vector<double>& x, int m, const std::vector<double>& h, con
 
 }  // namespace
 
-FlownRoute flyRoute(const RouteChain& C, ChainStep step, bool keepTrack, const FlownRoute* near, Log& log) {
+FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const FlownRoute* near, Log& log) {
     const Trip& trip = C.trip;
     const std::vector<double>& y = C.now.y;
     const int n = C.legs();

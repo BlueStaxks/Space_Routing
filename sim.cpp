@@ -82,7 +82,7 @@ static std::vector<std::string> viewProblems(const RunSettings& s) {
     std::vector<std::string> e;
     if (s.viewSwarms != "dim" && s.viewSwarms != "hidden" && s.viewSwarms != "full")
         e.push_back("viewSwarms \"" + s.viewSwarms + "\" must be dim, hidden or full");
-    if (s.viewCamera != "ship" && bodyByName(s.viewCamera) < 0) e.push_back("viewCamera \"" + s.viewCamera + "\" must be a body's name (earth, moon, jupiter ...) or ship");
+    if (s.viewCamera != "auto" && s.viewCamera != "ship" && bodyByName(s.viewCamera) < 0) e.push_back("viewCamera \"" + s.viewCamera + "\" must be \"auto\", \"ship\" or a body's name (earth, moon, jupiter ...)");
     if (bodyByName(s.viewFrame) < 0) e.push_back("viewFrame \"" + s.viewFrame + "\" must be a body's name (sun, earth, mars ...)");
     if (!(s.viewSpeed >= 0 && s.viewSpeed <= 1e8)) e.push_back("viewSpeed must be 0 (automatic) to 100000000");
     if (!(s.viewCameraDistanceMm > 0)) e.push_back("viewCameraDistanceMm must be above 0");
@@ -240,8 +240,9 @@ static int openViewer(const RunSettings& s, const CliOptions* extra, const Missi
     if (!(cli.speed > 0)) cli.speed = s.viewSpeed;
     cli.swarmMode = titan ? 0 : s.viewSwarms == "hidden" ? 1 : s.viewSwarms == "full" ? 2 : 0;
     cli.lightDelay = cli.lightDelayOpt >= 0 ? cli.lightDelayOpt == 1 : s.viewLightDelay;
-    if (cli.focus < 0) cli.focus = s.viewCamera == "ship" ? 99 : bodyByName(s.viewCamera) >= 0 ? bodyByName(s.viewCamera) : 3;
-    if (!(cli.camDistance > 0)) cli.camDistance = s.viewCameraDistanceMm;
+    const bool wholeRoute = s.target == Target::TRIP && s.viewCamera == "auto";   // the viewer finds the place for it
+    if (cli.focus < 0 && !wholeRoute) cli.focus = s.viewCamera == "ship" ? 99 : bodyByName(s.viewCamera) >= 0 ? bodyByName(s.viewCamera) : 3;
+    if (!(cli.camDistance > 0) && cli.focus >= 0) cli.camDistance = s.viewCameraDistanceMm;
     if (cli.frame < 0) cli.frame = std::max(0, bodyByName(s.viewFrame));
     cli.showFine = s.viewFineTune;
     cli.mouseSensitivity = s.viewMouseSensitivity;

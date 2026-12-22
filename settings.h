@@ -78,7 +78,7 @@ struct RunSettings {
     double viewParkedDays = 30;           // Titan and any trip: days the saved route goes on in the target orbit (0 to 60; SIM)
     std::string viewSwarms = "dim";       // dim | hidden | full
     bool viewLightDelay = true;           // the picture as its light reaches the camera (L key)
-    std::string viewCamera = "earth";     // a body's name | ship
+    std::string viewCamera = "auto";      // auto (a trip: the whole route from above; the others: Earth) | a body's name | ship
     double viewCameraDistanceMm = 900;
     std::string viewFrame = "sun";        // interplanetary trip: sun | earth | mars (V key)
     bool viewFineTune = true;             // fine-tune paths (F key)

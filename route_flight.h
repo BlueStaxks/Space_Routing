@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+struct FlightStep { double eta, hMax, burn; };   // step rule (eta sqrt(r^3 / GM)), longest coasting step (s), burn step (s)
 struct RouteBurn { int body = -1; double t0 = 0, t1 = 0, dv = 0; double3 dir{}; };   // body -1: on the way, along dir
 struct RoutePass { int body = 0; double t = 0, altitude = 0, speed = 0; };           // the closest point, Mm above the ground
 struct FlownRoute {
@@ -24,4 +25,4 @@ struct FlownRoute {
 };
 
 // step: of this flight. near: another flight of the same route whose pushes are close (the check at half the steps).
-FlownRoute flyRoute(const RouteChain& C, ChainStep step, bool keepTrack, const FlownRoute* near, titan::Log& log);
+FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const FlownRoute* near, titan::Log& log);

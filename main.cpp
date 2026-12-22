@@ -74,8 +74,8 @@ static RunSettings settings() {
     s.viewParkedDays = 30;                    // TITAN and TRIP: days the viewer plays on in the target orbit after arrival (0 to 60; saved by SIM)
     s.viewSwarms = "dim";                     // coarse swarm paths not chosen: "dim", "hidden" or "full" (H key)
     s.viewLightDelay = true;                  // the picture as its light reaches the camera: the scene at the true time minus camera distance / c (L key)
-    s.viewCamera = "earth";                   // camera follows "ship" or any body: "earth", "moon", "jupiter", "sun" ...
-    s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
+    s.viewCamera = "auto";                    // camera at the start: "auto" (TRIP: the whole route from above; the others: Earth), "ship" or any body: "earth", "jupiter" ...
+    s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km; not used by a TRIP's "auto")
     s.viewFrame = "sun";                      // trips between planets: every line drawn around "sun", "earth" or another body (V key)
     s.viewFineTune = true;                    // show the fine-tune paths (green: the refine's trial flights; F key)
     s.viewMarkers = true;                     // a ring marks the Sun, a planet or the Moon when it is smaller than 3 pixels on screen (B key)
