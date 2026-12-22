@@ -7,22 +7,20 @@
 #include <string>
 #include <vector>
 
-// One planet of a plan: the start's, a slingshot's or the target's.
+// One body of a plan with the route's closest point to it: the start (the low point of its orbit), a slingshot, the target.
 struct PlanNode {
-    int planet = 0;
+    int body = 0;
     double t = 0;                          // s since frame 0
-    double3 in{}, out{};                   // speed far from the planet, before and after (relative to it, Mm/s)
-    double low = 0;                        // closest point (radius); 0: none (start or target)
-    double extra = 0;                      // push at the closest point (along the flight), Mm/s
+    double low = 0;                        // closest distance (radius)
+    double3 place{}, flight{};             // directions: from the body to the closest point, and of the flight there
+    double before = 0, after = 0;          // speed there, before and after the push along the flight (Mm/s)
 };
 struct Plan {
-    std::vector<PlanNode> nodes;           // the start's planet, slingshots, the target's planet
-    bool viaStart = false, viaEnd = false; // a moon's trip that first (last) swings by its own planet, with nodes[].extra there
+    std::vector<PlanNode> nodes;
     std::vector<double> middleT;           // per leg: the deep-space push
     std::vector<double3> middle;
     double push = 0, middleSum = 0, brake = 0, flight = 0;   // instant pushes, Mm/s; s
     double over = 0;                       // what is over the limits, km/s (0: the plan fits)
-    std::vector<double> genes;             // the planner's own unknowns
     std::string name() const;              // "Moon, Earth, Jupiter"
 };
 

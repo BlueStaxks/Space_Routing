@@ -39,6 +39,10 @@ public:
     // The pulls alone, without a table: the caller fills BodiesAt itself (bodies_cpu.cpp), sample() is not used.
     BodySum(const double* mass, const double3* spin, int numBodies, int level = bestLevel());
 
+    // The same bodies with some moons put into their planets: into[j] >= 0 gives moon j's mass to that body, which moves
+    // to the centre of mass of both (-1: left as it is). It has a table of its own. mass: as given at the start.
+    BodySum merged(const double* mass, const int* into) const;
+
     void sample(double t, BodiesAt& b) const { sampleFn(*this, t, b); if (nav.frames) sampleFar(t, b); b.t = t; }
     // Pull on a ship at (r, v). tau2 (optional): the smallest r^3 / GM over the bodies that set the step.
     double3 accel(const BodiesAt& b, double3 r, double3 v, double* tau2 = nullptr) const {
@@ -53,13 +57,17 @@ public:
     }
     // Only these bodies set the step (default: all of them).
     void setStepBodies(std::initializer_list<int> ids);
-    // One body alone (made from a FullEphem only).
-    ShipState body(int j, double t) const { ShipState s; s.t = t; fullSample(full, j, t, s.r, s.v); return s; }
+    // One body alone.
+    ShipState body(int j, double t) const {
+        ShipState s; s.t = t;
+        if (full.pos) { fullSample(full, j, t, s.r, s.v); return s; }
+        BodiesAt b; sample(t, b); s.r = b.pos(j); s.v = b.vel(j); return s;
+    }
     FullEphem full;
 
     // The tables the kernels read (body_sum.cpp).
     struct alignas(64) Eight { double v[8]; };
-    std::unique_ptr<Eight[]> table;              // per frame: every slot's x, then y, then z
+    std::shared_ptr<Eight[]> table;              // per frame: every slot's x, then y, then z
     const double* frame(int i) const { return table[(size_t)i * 3 * (slots / 8)].v; }
     struct alignas(64) Constants {
         double gm[kBodySlots], negGm[kBodySlots], fourGm[kBodySlots], stepGm[kBodySlots];
@@ -73,6 +81,7 @@ public:
 
 private:
     void setUp(const double* mass, const double3* spin, int level);
+    void setMass(int j, double gm);
     void sampleFar(double t, BodiesAt& b) const;
     NavTable nav;                                // frames null: no far field
     void (*sampleFn)(const BodySum&, double, BodiesAt&) = nullptr;

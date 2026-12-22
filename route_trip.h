@@ -2,6 +2,7 @@
 // The trip of the general search (Target::ROUTE): from an orbit around any body to an orbit around any other,
 // with slingshots on the way. Filled from the settings by route_run.cpp; units Mm, s, Mm/s.
 #include "solar_system_data.h"
+#include <cmath>
 #include <string>
 #include <vector>
 
