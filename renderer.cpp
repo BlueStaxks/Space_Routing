@@ -4,7 +4,45 @@
 #include <cmath>
 #include <cstdio>
 
-constexpr int kSaturn = 6;
+constexpr int kSun = 0, kSaturn = 6;
+
+// --------------------------------------------------------
+// ECLIPSES, for the bodies and Saturn's rings
+// --------------------------------------------------------
+constexpr int kMaxBlockers = 8;   // the size of blocker[]
+#define SUN_SEEN_SOURCE R"(
+    uniform int blockers;        // how many bodies may stand between this one and the Sun ...
+    uniform vec4 blocker[8];     // ... their places from its centre, and radii (Mm)
+    uniform float sunRadius;
+
+    // How bright they leave the sunlight at point X (X and toSun from the body's centre): 0 in the full shadow, 0 to 1
+    // in the half-shade. It follows from the share of the Sun's disc seen past them: two overlapping discs, in units of
+    // the Sun's apparent radius. No asin: the graphics card's is rough, and the Sun is small. A blocker 20 times as
+    // wide has as good as a straight edge.
+    float sunSeen(vec3 X, vec3 toSun) {
+        vec3 L = toSun - X;
+        float share = 1.0, sun = sunRadius / length(L);
+        L = normalize(L);
+        for (int i = 0; i < blockers; i++) {
+            vec3 B = blocker[i].xyz - X;
+            float r = blocker[i].w, along = dot(L, B), far2 = dot(B, B);
+            if (along <= 0.0) continue;
+            float size = min(r / sqrt(far2) / sun, 20.0);
+            float gap = (length(cross(L, B)) * sqrt(max(far2 - r * r, 0.0)) - along * r) / far2 / sun;   // its edge to the Sun's centre
+            float apart = size + gap;                                                                     // the two centres
+            if (gap >= 1.0) continue;
+            if (gap <= -1.0) return 0.0;
+            if (apart <= 1.0 - size) { share *= 1.0 - size * size; continue; }
+            // The line through the two points where the edges cross cuts a segment off each disc.
+            float x = (gap * (apart + size) + 1.0) / (2.0 * apart), h = sqrt(max(1.0 - x * x, 0.0));
+            float hidden = atan(h, x) - h * x + size * size * atan(h, apart - x) - h * (apart - x);
+            share *= clamp(1.0 - hidden / 3.14159265, 0.0, 1.0);
+        }
+        // Half the light is 73% of a screen's (or a photo's) brightness value. That is why the real half-shade is hard
+        // to see and the full shadow has a clear edge.
+        return pow(share, 1.0 / 2.2);
+    }
+)"
 
 // --------------------------------------------------------
 // BODY SHADERS (true-scale spheres, coloured by body id)
@@ -84,7 +122,7 @@ static const char* fragmentShaderSource = R"(
     uniform bool hasRings;       // Saturn with its rings (ringMap: surface_maps.h), which cast a shadow on it
     uniform sampler2D ringMap;
     uniform vec2 ringEdges;      // the strip's ends, Mm from the centre
-
+)" SUN_SEEN_SOURCE R"(
     // The map's colour at a surface normal n (body axes) that changes by dnx, dny to the next pixels. The steps
     // on the map come from these, not from the map position, which jumps at longitude 180 and at the poles.
     vec3 mapColor(vec3 n, vec3 dnx, vec3 dny) {
@@ -130,6 +168,7 @@ static const char* fragmentShaderSource = R"(
         
         float diffuse = max(dot(normal, lightDir), 0.0);
         float ambient = 0.06;   // night side dark but visible
+        if (blockers > 0) diffuse *= sunSeen(P - fragCenter, fragToSun);
         if (hasRings) {
             vec3 toSun = bodyFromView * lightDir;
             float along = -onBody.z * fragR / toSun.z;   // to the ring plane
@@ -172,7 +211,7 @@ static const char* ringFragmentShaderSource = R"(
     uniform vec2 ringEdges;
     uniform vec3 toSun, toEye;   // from Saturn's centre
     uniform float radius;        // Saturn's
-
+)" SUN_SEEN_SOURCE R"(
     void main() {
         float r = length(at);
         vec4 ring = texture(ringMap, vec2((r - ringEdges.x) / (ringEdges.y - ringEdges.x), 0.5));
@@ -183,6 +222,7 @@ static const char* ringFragmentShaderSource = R"(
         // a disc (0.5 thousandths of a radian from here), so the edge softens with the distance behind Saturn.
         float behind = -dot(X, L), miss = length(X + behind * L), soft = 0.0005 * abs(behind) + edge;
         float sunlit = behind > 0.0 ? smoothstep(radius - soft, radius + soft, miss) : 1.0;
+        if (blockers > 0) sunlit *= sunSeen(X, toSun);   // its moons' shadows
 
         // Light scattered once in a sheet of small bodies of optical depth tau (Chandrasekhar): back from the
         // side the Sun shines on, or through to the other.
@@ -452,6 +492,19 @@ void Renderer::drawSwarm(const Scene& s) {
     set1f("fadeR", 0);
 }
 
+// What sunSeen needs to know about a body. axes: from the simulator's to the shader's.
+static void setBlockers(GLuint program, const Scene& s, int body, const glm::mat3& axes) {
+    glm::vec4 v[kMaxBlockers];
+    const int n = std::min((int)s.blockers[body].size(), kMaxBlockers);
+    for (int k = 0; k < n; k++) {
+        const float4& b = s.blockers[body][k];
+        v[k] = glm::vec4(axes * glm::vec3(b.x, b.y, b.z), b.w);
+    }
+    glUniform1i(glGetUniformLocation(program, "blockers"), n);
+    if (n > 0) glUniform4fv(glGetUniformLocation(program, "blocker"), n, glm::value_ptr(v[0]));
+    glUniform1f(glGetUniformLocation(program, "sunRadius"), s.bodies[kSun].w);
+}
+
 void Renderer::drawBodies(const Scene& s, const glm::mat4& view) {
     maps.upload(waitForMaps);
     glUseProgram(bodyShader);
@@ -469,6 +522,7 @@ void Renderer::drawBodies(const Scene& s, const glm::mat4& view) {
         glUniform1i(hasMap, maps.of(i) != 0);
         glUniformMatrix3fv(turn, 1, GL_FALSE, glm::value_ptr(s.turned[i] * fromView));
         glBindTexture(GL_TEXTURE_2D, maps.of(i));
+        setBlockers(bodyShader, s, i, glm::mat3(view));
         glDrawArrays(GL_POINTS, i, 1);
     }
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -485,6 +539,7 @@ void Renderer::drawSaturnRings(const Scene& s, const glm::mat4& view) {
     set("toSun", turned * glm::vec3(sun.x, sun.y, sun.z));
     set("toEye", turned * (eye - center));
     glUniform1f(glGetUniformLocation(ringShader, "radius"), at.w);
+    setBlockers(ringShader, s, kSaturn, turned);
     glUniformMatrix3fv(glGetUniformLocation(ringShader, "turned"), 1, GL_FALSE, glm::value_ptr(turned));
     glBindVertexArray(bodyBuf.vao);   // the four corners come from the vertex number
     glEnable(GL_BLEND);

@@ -40,6 +40,7 @@ constexpr float kShipRing = 60.0f;
 struct Scene {
     float4 bodies[NUM_BODIES];        // x, y, z, radius (Mm)
     float4 toSun[NUM_BODIES];         // from each body to the Sun that lights it (Mm; w unused)
+    std::vector<float4> blockers[NUM_BODIES];   // bodies that may shade it, from its centre as its sunlight passed them; radius
     glm::mat3 turned[NUM_BODIES];     // simulator axes to each body's own (bodyAxes), for its surface map
     SplitVec anchor;                  // where the frame body of the paths and the trails is now
     float glide = 0;                  // 1 - progress of a change of frame (0: none)
