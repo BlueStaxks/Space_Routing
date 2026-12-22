@@ -41,6 +41,8 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 4. **Check** (`route_flight`). The route is flown again as one straight flight, from the start orbit through every burn and
    slingshot into the target orbit and 10 times around it, and once more with half the steps. It counts only if every push,
    the brake, every pass and the orbit are within what was asked for. If not, the next plan is tried.
+   If no route is left, SIM says so and why: the closest plan against every limit, and what the push, the pushes on the way
+   or the brake alone would have to be (searched again for each, about 10 s). It never changes your settings.
 5. The route is saved in `out\bodies\<bodies file>\trip_<from>_<to>_...\` (`route_summary.txt` has every burn and
    slingshot with its time). Other settings get another folder.
 
