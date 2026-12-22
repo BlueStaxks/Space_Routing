@@ -1,0 +1,100 @@
+#pragma once
+// The general search's full-physics solver: a route as arcs flown from the closest points of its bodies, forward and
+// backward in time, that meet at one deep-space push per leg (multiple shooting). 29 bodies, 1.5PN, timed burns.
+//
+//   start orbit, push -> arc | deep-space push | <- arc, slingshot, arc -> | deep-space push | <- arc, brake, target orbit
+//
+// Unknowns, body by body:
+//   start      ignition time, three angles (which orbit, and where on it), push
+//   slingshot  time, three angles, closest distance, speed there, push there (along the flight, around the closest point)
+//   target     cutoff time, three angles, brake
+// and per leg the part of its time at which its deep-space push comes. The two arcs of a leg must meet there (3
+// joints); the difference of their speeds is the push. A push of a few minutes in deep space moves the ship like an
+// instant one at its middle, so only the burns near a body are flown as burns here.
+#include "route_plan.h"
+#include "route_trip.h"
+#include "titan_flight.h"
+#include <vector>
+
+struct ChainStep { double eta = 0.012, hMax = 40960, burn = 10; };   // step rule, longest coasting step (s), burn step (s)
+
+class RouteChain {
+public:
+    // A body's unknowns, in this order. Start and target have the first five; kLow stands where their push is.
+    enum { kTime, kLon, kLat, kTurn, kPush, kLow = kPush, kSpeed, kExtra };
+    struct Axes { double3 x, y, z; };          // of a body's angles: at 0, 0, 0 the closest point is at x and the flight along y
+
+    // One set of unknowns and what was flown from it.
+    struct State {
+        std::vector<double> y;
+        std::vector<ShipState> ahead, back;    // per leg: the forward and the backward arc at the deep-space push
+        std::vector<double> joints;            // 3 per leg, km
+        std::vector<double> limits;            // what must not be above 0 (m/s, km, h)
+        double push = 0, middle = 0, brake = 0;   // Mm/s; middle: all pushes on the way together
+        double flight = 0;                     // from ignition to cutoff, s
+        double miss() const;                   // rms of the joints, km
+        double over() const;                   // the sum of what is over a limit
+    };
+
+    RouteChain(const titan::World& w, const Trip& trip, const Plan& plan, const BodySum& force);
+    // Flies on under other forces (the joints open a little).
+    void setForce(const BodySum& f);
+
+    // Closes the joints (to 10 m). False if they do not close.
+    bool close(titan::Log* log = nullptr);
+    // The same with the limits kept too: for a route that was the shortest under forces close to these.
+    bool settle(titan::Log* log = nullptr);
+    // Goes to the shortest flight nearby that keeps the limits; ends when two steps in a row gain less than
+    // `enough` hours. False if the limits cannot be kept.
+    bool shorten(double enough, int maxSteps, titan::Log* log = nullptr);
+
+    int legs() const { return (int)body.size() - 1; }
+    int at(int node) const { return offset[node]; }                  // index of a body's first unknown
+    int partAt(int leg) const { return offset[body.size()] + leg; }
+    int size() const { return offset[body.size()] + legs(); }
+    double pushTime(const std::vector<double>& y, int leg) const { const double a = y[at(leg)], b = y[at(leg + 1)]; return a + y[partAt(leg)] * (b - a); }
+    double3 middlePush(const State& s, int leg) const { return s.back[leg].v - s.ahead[leg].v; }
+    // The ship at a body's own time: at ignition (start), at the closest point (slingshot), at cutoff (target).
+    // own: the body's unknowns.
+    ShipState shipAt(int node, const double* own) const;
+    // The burn at a body: its engine and how long it runs. A slingshot's is centred on the closest point.
+    double burnAt(int node, const double* own, Engine& e) const;
+    // Flies from a body's own time to tEnd: the burn, then coasting (or both backwards).
+    ShipState arc(int node, const double* own, bool forward, double tEnd) const;
+    State fly(const std::vector<double>& y) const;
+
+    const titan::World& w;
+    const Trip& trip;
+    const BodySum* force;
+    std::vector<int> body;
+    std::vector<Axes> axes;
+    ChainStep step;
+    double smooth = 50e-6;                     // pushes on the way are rounded off below about this size (Mm/s)
+    double margin = 0.2;                       // stay this much inside the limits (m/s, km)
+    State now;
+
+private:
+    struct ArcShape;
+    struct Shape;
+    std::vector<int> offset;
+    std::vector<double> sizes;                 // a usual change of every unknown
+    int own(int node) const { return offset[node + 1] - offset[node]; }
+    bool isEnd(int node) const { return node == 0 || node == legs(); }
+    void setSizes();
+    void recentre();                           // turns the axes so that all angles are 0
+    void aimEnd(int node, double3 far);
+    void sum(State& s) const;                  // joints and limits from the arcs
+    Shape shapeOf(const State& s, bool second) const;
+    std::vector<double> curvature(const State& s, const Shape& d, const std::vector<double>& lam, double onMiddle) const;
+    bool closeFrom(State& s, const Shape* near, const std::vector<int>& held, int maxIt, titan::Log* log) const;
+};
+
+// The bodies of w with the moons that the trip does not visit put into their planets. A big moon that happens to be near
+// the ship's way moves the other end of a leg by millions of km, differently every hour, and makes its planet wobble; so
+// a route is first closed and shortened without them.
+BodySum calmForce(const titan::World& w, const Trip& trip);
+
+// min g'w + 1/2 w'Mw with G w <= b (m rows), after Goldfarb and Idnani. False if M is not positive definite or no w
+// keeps the limits. mult: the limits' multipliers.
+bool convexQP(int n, const std::vector<double>& M, const std::vector<double>& g, int m, const std::vector<double>& G, const std::vector<double>& b,
+              std::vector<double>& w, std::vector<double>& mult);
