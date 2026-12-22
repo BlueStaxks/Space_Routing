@@ -209,6 +209,10 @@ BodySum::BodySum(const NavTable& T, int level) : numBodies(T.nNear), numFrames(T
     fillTable(*this, [&](int j, size_t i) { return T.frames[i].p[j]; });
 }
 
+BodySum::BodySum(const double* mass, const double3* spin, int bodies, int level) : full{}, numBodies(bodies), nav{} {
+    setUp(mass, spin, level);
+}
+
 void BodySum::setStepBodies(std::initializer_list<int> ids) {
     for (int j = 0; j < numBodies; j++) c.stepGm[j] = kNoMass;
     for (int j : ids) c.stepGm[j] = c.gm[j];

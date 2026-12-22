@@ -6,6 +6,7 @@
 //            the same body-major positions. Written by --generate-ephemeris before 2026-12-17.
 //   EPH1 v2: as v1, then the key of what the bodies depend on (EphKey below), then the positions.
 //            Written by --generate-ephemeris since 2026-12-17; a run reuses a file whose key matches.
+#include <cuda_runtime.h>
 #include <vector>
 #include <string>
 #include <istream>
@@ -23,6 +24,11 @@ struct EphKey {
 struct EphHeader { int numBodies = 0, numFrames = 0, version = 0; double dt = 10.0; long long dataOffset = 8; EphKey key; };
 // Reads either header. False (and a message) if it is neither or the sizes are impossible.
 bool readEphemerisHeader(std::istream& in, const std::string& path, EphHeader& h);
+// The key for bodies simulated from b (startJD is set by the caller: the epoch of frame 0).
+struct BodySet;
+EphKey ephemerisKey(const BodySet& b, double integrationDt, int physicsFlags);
+// Writes an EPH1 v2 file from body-major positions, and <path>.bodies.txt (the bodies at frame 0) beside it.
+bool writeEphemeris(const std::string& path, const EphKey& key, double frameDt, const std::vector<double3>& pos, const BodySet& frame0, const std::string& note);
 #include "nav_table.cuh"
 #include "config.h"
 
