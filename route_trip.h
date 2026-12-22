@@ -1,6 +1,7 @@
 #pragma once
-// The trip of the general search (Target::ROUTE): from an orbit around any body to an orbit around any other,
-// with slingshots on the way. Filled from the settings by route_run.cpp; units Mm, s, Mm/s.
+// The trip of the general search (Target::TRIP): from an orbit around any body to an orbit around any other,
+// with slingshots on the way. Units Mm, s, Mm/s.
+#include "settings.h"
 #include "solar_system_data.h"
 #include <cmath>
 #include <string>
@@ -23,7 +24,7 @@ struct Trip {
     double maxFlight = 0;                     // from the push to the orbit
     double latest = 0;                        // the last arrival the bodies file allows
     std::vector<int> passBodies;              // planets that may be used for slingshots
-    int maxPasses = 3;                        // slingshots at planets on the way, at most
+    int minPasses = 0, maxPasses = 3;         // slingshots, a moon's own planet included
     double passAltitude = 0.3;                // lowest slingshot above a rocky planet; giants: 3% of their radius if that is more
     const BodySet* bodies = nullptr;
 
@@ -35,3 +36,17 @@ struct Trip {
     double startSpeed() const { return orbitSpeed(from, fromLow, fromHigh); }
     double targetSpeed() const { return orbitSpeed(to, toLow, toHigh); }
 };
+
+// The trip that the settings ask for. What they leave open is worked out from the bodies' orbits.
+struct TripRequest {
+    Trip trip;                                // all but its bodies and the times since frame 0
+    double windowFrom = 0, windowTo = 0;      // departure, Julian dates (UTC)
+    double bodiesFrom = 0, bodiesTo = 0;      // the span the bodies file has to cover (the same)
+    std::string name;                         // "Moon to Jupiter"
+    std::string settings;                     // everything that shapes the route, one value a line
+    std::string folder;                       // the route's folder name, another one for other settings
+    std::vector<std::string> notes;           // what was worked out, for the reader
+    std::vector<std::string> problems;        // why it cannot be flown
+};
+constexpr double kDaysAfterArrival = 75;      // the bodies file goes on after the last arrival: orbits, days parked
+TripRequest readTrip(const RunSettings& s, const BodySet& start);

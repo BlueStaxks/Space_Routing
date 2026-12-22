@@ -638,17 +638,6 @@ bool RouteChain::shorten(double enough, int maxSteps, Log* log) {
             if (t.p.over() > fmax(kFunnel, 0.95 * p.over())) return false;
             t.gain = (p.flight - t.p.flight) / 3600;
             for (int i = 0; i < NH; i++) t.gain += (fmax(penalty[i], 2 * t.m[i]) + 1e-3) * (fmax(0.0, h[i]) - fmax(0.0, t.p.limits[i]));
-#ifdef CHAIN_DEBUG
-            { double n = 0, lin = 0; for (int a = 0; a < NT; a++) { n += w[a] * w[a]; lin += g[a] * w[a]; }
-              printf("      it %d try %d: step %.3g, flight linear %+.3g h, real %+.3g h (%.2g km), over %.3g, worth %.3g %.3g; w:", it, k, sqrt(n), lin, (t.p.flight - p.flight) / 3600, t.p.miss(), t.p.over(), t.m[0], t.m[1]);
-              for (int j = 0; j < NY; j++) printf(" %.2g", (t.p.y[j] - p.y[j]) / sizes[j]); printf("\n");
-              if (lin > 0 && p.over() < 0.01) {
-                  double quad = 0; for (int a = 0; a < NT; a++) for (int e = 0; e < NT; e++) quad += 0.5 * w[a] * H[a * NT + e] * w[e];
-                  printf("        T rises: quad %.3g; b", quad); for (int i = 0; i < 4; i++) printf(" %.3g", b[i]); printf("; h"); for (int i = 0; i < 4; i++) printf(" %.3g", h[i]);
-                  printf("; Gw"); for (int i = 0; i < 4; i++) { double s = 0; for (int a = 0; a < NT; a++) s += G[(size_t)i * NT + a] * w[a]; printf(" %.3g", s); }
-                  printf("; r %.3g %.3g %.3g mu %.3g %.3g\n", r[0], r[1], r[2], mu[0], mu[1]);
-              } }
-#endif
             return t.gain > 0;
         });
         if (k < 0) {

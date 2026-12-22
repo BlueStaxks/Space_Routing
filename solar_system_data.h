@@ -25,6 +25,8 @@ std::string bodySidecar(const std::string& ephemerisPath);
 bool writeBodyFile(const std::string& path, const BodySet& b, const std::string& note);
 // "YYYY-MM-DD hh:mm:ss TDB"
 std::string calendarTDB(double jd);
+// The Julian date of a calendar day at 00:00.
+double julianDate(int year, int month, int day);
 // TDB - UTC in seconds (leap seconds since 1999 + 32.184 s; TDB-TT periodic terms < 2 ms ignored).
 double tdbMinusUtc(double jdTdb);
 // "YYYY-MM-DD hh:mm:ss KST (hh:mm:ss UTC, hh:mm:ss TDB)" for a TDB Julian date.

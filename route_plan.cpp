@@ -431,20 +431,31 @@ struct RoutePlanner::Impl {
         return { pop[0].v, pop[0].x };
     }
 
-    // ---- Every order of slingshots that could make sense
+    // ---- Every order of slingshots that could make sense: outwards first any planets inside the asteroid belt, then outer
+    // ones on the way, each farther out than the last; inwards the same from its end.
     std::vector<Order> orders() const {
         std::vector<Order> out;
-        std::vector<int> seq{ ends[0].planet };
+        const int a = ends[0].planet, b = ends[1].planet, nearer = std::min(a, b), farther = std::max(a, b);
+        constexpr int kLastInner = 4;
+        std::vector<int> seq;
         auto close = [&] {
             for (int s = 0; s <= (ends[0].moon ? 1 : 0); s++) for (int e = 0; e <= (ends[1].moon ? 1 : 0); e++) {
-                Order o; o.planets = seq; o.planets.push_back(ends[1].planet); o.viaStart = s == 1; o.viaEnd = e == 1;
+                const int passes = (int)seq.size() + s + e;
+                if (passes < trip.minPasses || passes > trip.maxPasses) continue;
+                Order o; o.planets = seq; o.viaStart = s == 1; o.viaEnd = e == 1;
+                if (a > b) std::reverse(o.planets.begin(), o.planets.end());
+                o.planets.insert(o.planets.begin(), a); o.planets.push_back(b);
                 out.push_back(o);
             }
         };
         auto grow = [&](auto&& self, int left) -> void {
             close();
             if (left == 0) return;
-            for (int p : trip.passBodies) { seq.push_back(p); self(self, left - 1); seq.pop_back(); }
+            const int last = seq.empty() ? nearer : seq.back();
+            for (int p : trip.passBodies) {
+                if (p <= kLastInner ? last > kLastInner : p <= last || p >= farther) continue;
+                seq.push_back(p); self(self, left - 1); seq.pop_back();
+            }
         };
         grow(grow, trip.maxPasses);
         return out;

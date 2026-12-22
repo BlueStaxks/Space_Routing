@@ -16,15 +16,39 @@ static RunSettings settings() {
     // =====================================================================================
     //  SETTINGS: change these, then Ctrl+F5.
     // =====================================================================================
-    s.mode = RunMode::VIEW;                   // SIM: download, build, search, verify, save, then show.
-                                              // Titan: SIM recomputes the route in about 4 minutes with the saved bodies file.
+    s.mode = RunMode::SIM;                    // SIM: simulate the bodies (if no saved file fits), search, check, save, then show.
                                               // VIEW: show the saved result for these settings (no search).
+    s.target = Target::TRIP;                  // Target::TRIP: any trip, set right below, by the general search.
+                                              // Target::MOON, Target::MARS, Target::TITAN: the older searches for one trip each.
+
+    // Any trip: from an orbit around one body to an orbit around another. The search finds the dates, the pushes and the
+    // slingshots by itself and keeps the shortest flight it can check. Names: Mercury Venus Earth Mars Jupiter Saturn Uranus
+    // Neptune, Moon, Io Europa Ganymede Callisto, Mimas Enceladus Tethys Dione Rhea Titan Iapetus, Miranda Ariel Umbriel
+    // Titania Oberon, Triton. (Two bodies of the same planet, like Earth and the Moon, need Target::MOON.)
+    s.trip.from = "Moon";
+    s.trip.to = "Jupiter";
+    s.trip.fromOrbitKm = 100;                 // start orbit, lowest altitude, km
+    s.trip.toOrbitKm = 5000;                  // target orbit, lowest altitude, km
+    s.trip.fromOrbitHighKm = 0;               // highest altitude, km. 0 = a round orbit, or where the push limit is too small
+    s.trip.toOrbitHighKm = 0;                 //   to leave (the brake limit to reach) a round one, stretched as far as needed
+    s.trip.maxPushKms = 5.5;                  // push out of the start orbit, km/s
+    s.trip.maxMiddleKms = 1.5;                // all pushes on the way together, km/s (deep space and slingshots; at least 0.001 is used)
+    s.trip.maxBrakeKms = 5.25;                // brake into the target orbit, km/s
+    s.trip.departureWindow = "2027-01-01,2027-12-31";   // departure dates searched (UTC), from 2026-01-01 on
+    s.trip.slingshots = "auto";               // "auto", "none", or the planets that may be used: "Venus,Earth"
+    s.trip.minSlingshots = 0;                 // 1: only routes with a slingshot, even if a direct flight is shorter
+    s.trip.maxSlingshots = 3;                 // 0 to 5; every one more takes about 3 times as long to search
+    s.trip.lowestPassKm = 300;                // lowest slingshot altitude, km (Jupiter to Neptune: 3% of the radius if that is more)
+    s.trip.maxFlightYears = 0;                // longest flight; 0 = worked out from the distance (at most 20)
+    s.trip.effort = 1;                        // 3 = the route finder tries three times as many routes
+    s.trip.solve = 6;                         // so many of its best plans are solved in full physics
+
+    // The older searches (MOON, MARS, TITAN)
     s.pushStartKst = "2026-12-25 18:00:00";   // push ignition, Korea time (UTC+9), "YYYY-MM-DD HH:MM:SS".
                                               // The ship is on the parking orbit; the search picks where.
-    s.target = Target::TITAN;                 // destination: Target::MOON, Target::MARS or Target::TITAN
     s.runMars = true;                         // a MARS SIM runs only with this true as well (long ephemeris, long search)
     s.parkingAltKm = 185;                     // parking orbit altitude above Earth, km (150 to 2000)
-    s.engineAccelMs2 = 10.5;                  // engine acceleration, m/s^2, constant, no mass loss (1 to 100)
+    s.engineAccelMs2 = 10.5;                  // every search: engine acceleration, m/s^2, constant, no mass loss (1 to 100)
     s.lunarDirection = LunarDirection::BOTH;  // target orbit direction: BOTH, PROGRADE or RETROGRADE
 
     // Per target. Only the chosen target's line is used.
@@ -42,16 +66,17 @@ static RunSettings settings() {
     s.titan.earthPassMinKm = 300;             // lowest Earth slingshot altitude, km
     s.titan.departureWindow = "2027-01-01,2027-12-31";   // departure dates searched (UTC)
     s.titan.seeds = "both";                   // "both" (swarm search and the designer's seed, the shortest verified flight kept), "swarm" or "designer"
-    s.rebuildBodies = false;                  // true: simulate the bodies again even if a saved file covers the span
+    s.rebuildBodies = false;                  // TITAN and TRIP, true: simulate the bodies again even if a saved file covers the span
 
-    // Viewer at start (keys change them while it runs: [ ] R Space H L F V B F11; camera E M A(Mars) G(Saturn) N(Titan) U(Sun) S).
+    // Viewer at start (keys change them while it runs: [ ] R Space H L F V B F11; camera E M A(Mars) J(Jupiter) G(Saturn) N(Titan) U(Sun)
+    // S(ship), C: the next body of the route).
     s.viewSpeed = 0;                          // playback speed, multiple of real time (1 = real time; 0 = the whole flight in about a minute)
-    s.viewParkedDays = 30;                    // Titan: days the viewer plays on in the Titan orbit after arrival (0 to 60; saved by SIM)
+    s.viewParkedDays = 30;                    // TITAN and TRIP: days the viewer plays on in the target orbit after arrival (0 to 60; saved by SIM)
     s.viewSwarms = "dim";                     // coarse swarm paths not chosen: "dim", "hidden" or "full" (H key)
     s.viewLightDelay = true;                  // the picture as its light reaches the camera: the scene at the true time minus camera distance / c (L key)
-    s.viewCamera = "earth";                   // camera follows "earth", "moon", "mars", "saturn", "titan", "sun" or "ship"
+    s.viewCamera = "earth";                   // camera follows "ship" or any body: "earth", "moon", "jupiter", "sun" ...
     s.viewCameraDistanceMm = 900;             // camera distance from it, Mm (1 Mm = 1000 km)
-    s.viewFrame = "sun";                      // Mars / Titan trip: every line drawn around "sun", "earth" or the target ("mars" / "titan") (V key)
+    s.viewFrame = "sun";                      // trips between planets: every line drawn around "sun", "earth" or another body (V key)
     s.viewFineTune = true;                    // show the fine-tune paths (green: the refine's trial flights; F key)
     s.viewMarkers = true;                     // a ring marks the Sun, a planet or the Moon when it is smaller than 3 pixels on screen (B key)
     s.viewWindow = "maximized";               // viewer window: "maximized" (fills the screen, with title bar), "fullscreen" or "window" (F11 toggles full screen)
@@ -113,12 +138,12 @@ int main(int argc, char** argv) {
         if (!cli.pushKst.empty()) s.pushStartKst = cli.pushKst;
         if (cli.parkingAltKm >= 0) s.parkingAltKm = cli.parkingAltKm;
         if (cli.lunarAltKm >= 0) s.lunarAltKm = cli.lunarAltKm;
-        Target want = cli.cfg.targetId == 16 ? Target::TITAN : cli.cfg.targetId == 4 ? Target::MARS : Target::MOON;
-        if (want != s.target) {   // --target given: take that target's own SETTINGS lines
-            s.target = want;
+        if (!cli.target.empty()) {   // --target given: take that target's own SETTINGS lines
+            s.target = cli.target == "trip" ? Target::TRIP : cli.target == "titan" ? Target::TITAN : cli.target == "mars" ? Target::MARS : Target::MOON;
             s = resolveTarget(s);
             if (cli.lunarAltKm >= 0) s.lunarAltKm = cli.lunarAltKm;
         }
+        for (const std::string& line : cli.trip) if (!setTripLine(s.trip, line)) { printf("--trip %s: s.trip has no such line\n", line.c_str()); return 2; }
         if (s.target == Target::TITAN && cli.lunarAltKm >= 0) s.titan.orbitAltKm = cli.lunarAltKm;
         return runFromSettings(s, &cli);
     }
