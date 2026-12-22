@@ -232,6 +232,9 @@ bool saveRoute(const World& w, const Trip& t, const Checked& c, const std::vecto
     return true;
 }
 
+// How far a plan got in full physics (out here because Visual Studio does not find a local enum in a local struct's defaults).
+enum Stage { kNo, kRough, kFine, kFailed, kKept };
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -269,7 +272,6 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
 
     // Full physics: all of them roughly, then the shortest ones finely until one passes its check.
     printf("[3/4] Full physics (29 bodies, timed burns) for %d of them...\n", (int)best.size());
-    enum Stage { kNo, kRough, kFine, kFailed, kKept };
     struct Solved { const Plan* plan = nullptr; std::unique_ptr<RouteChain> C; Stage stage = kNo; double days = 0; std::string note; };
     std::vector<Solved> solved(best.size());
     const BodySum calm = calmForce(w, t);
