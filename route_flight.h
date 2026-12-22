@@ -1,0 +1,27 @@
+#pragma once
+// The general search's last step: the route as one straight flight, from the start orbit through every burn and every
+// slingshot into the target orbit, all burns taking their time. The pushes on the way are aimed again from where the ship
+// really is, the brake is tuned until the orbit is the one asked for, and the ship then stays there for some orbits.
+#include "route_chain.h"
+#include <string>
+#include <vector>
+
+struct RouteBurn { int body = -1; double t0 = 0, t1 = 0, dv = 0; double3 dir{}; };   // body -1: on the way, along dir
+struct RoutePass { int body = 0; double t = 0, altitude = 0, speed = 0; };           // the closest point, Mm above the ground
+struct FlownRoute {
+    bool ok = false;                       // every aim was met
+    std::vector<double3> pushes;           // per leg, Mm/s
+    double brakeAt = 0, brakeTime = 0;     // s
+    std::vector<RouteBurn> burns;          // in the order of the flight
+    std::vector<RoutePass> passes;
+    double push = 0, middle = 0, brake = 0;   // Mm/s
+    ShipState start{}, cut{};              // at ignition, and in the target orbit when the brake ends
+    int nearest = -1; double nearestAlt = 0;  // the lowest flight over any body (the trip's own ones and slingshots left out)
+    // In the target orbit: heights over the first orbit and over all that were flown.
+    double lo1 = 0, hi1 = 0, lo = 0, hi = 0, orbits = 0, period = 0;
+    titan::Track track;                    // every step (if asked for)
+    double flight() const { return cut.t - start.t; }
+};
+
+// step: of this flight. near: another flight of the same route whose pushes are close (the check at half the steps).
+FlownRoute flyRoute(const RouteChain& C, ChainStep step, bool keepTrack, const FlownRoute* near, titan::Log& log);
