@@ -5,6 +5,7 @@
 #include "checks.h"
 #include "bench_engine.h"
 #include "search.h"
+#include "route_trip.h"
 #include "titan_seed.h"
 
 #include <cstdio>
@@ -29,7 +30,7 @@ static void printUsage() {
            "    --bench match         swarms + matcher, prints the best seeds\n"
            "    --search              full route search at --start-frame; writes out/route*.bin\n"
            "  --start-frame N         departure frame T0 (default 0)\n"
-           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N, --focus earth|moon|mars|saturn|titan|sun|ship, --frame sun|earth|mars|titan, --cam-distance MM, --cam-yaw DEG, --cam-pitch DEG, --light-delay on|off, --speed N\n"
+           "  viewer: --auto-exit S, --screenshot FILE.png, --playback-frame N, --focus BODY|ship, --frame BODY|target, --cam-distance MM, --cam-yaw DEG, --cam-pitch DEG, --light-delay on|off, --speed N\n"
            "  --generate-ephemeris --start-day D --days N --out FILE\n"
            "                          run the N-body physics from the --bodies epoch (default data/bodies_2026-01-01.txt,\n"
            "                          2026-01-01 00:00 TDB; 'legacy' = old J2000 tables) to day D and record N days\n"
@@ -38,10 +39,11 @@ static void printUsage() {
            "  --ephemeris FILE        ephemeris file (default ephemeris.bin)\n"
            "  --out-dir DIR           where outputs go (default out/)\n"
            "  --run-settings          run the SETTINGS block in main.cpp (what a run with no arguments does);\n"
-           "                          with --mode sim|view, --push-kst, --parking-alt-km, --lunar-alt-km overriding it\n"
+           "                          with --mode sim|view, --push-kst, --parking-alt-km, --lunar-alt-km, --target and\n"
+           "                          --trip NAME=VALUE (a line of s.trip, for example --trip from=Mars) overriding it\n"
            "  --parking-alt-km KM     parking orbit altitude above Earth (default 185, allowed 150-2000)\n"
            "  --lunar-alt-km KM       target orbit altitude (also --target-alt-km; Moon default 100, 20-500; Mars 300, 100-5000)\n"
-           "  --target moon|mars      destination for checks and tests (default: the SETTINGS block's)\n"
+           "  --target moon|mars|titan|trip   destination for checks and tests (default: the SETTINGS block's)\n"
            "  --frame-step S          stored ephemeris frame step for --generate-ephemeris (default 10 s)\n"
            "  --saturn-j2             --generate-ephemeris with Saturn's flattening (J2)\n"
            "  --titan-seed FILE       fly a tools/route_designer.py Titan seed (FILE.seed.txt) in the full force model and close it\n"
@@ -71,10 +73,15 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--cam-pitch") { if (!number(o.camPitchDeg)) return false; }
         else if (a == "--frame") {
             if (!next(v)) return false;
-            o.frameMode = v == "sun" ? 1 : v == "earth" ? 2 : v == "mars" || v == "titan" || v == "target" ? 3 : -1;
-            if (o.frameMode < 0) { fprintf(stderr, "--frame must be sun, earth, mars, titan or target\n"); return false; }
+            o.frame = v == "target" ? kTargetFrame : bodyByName(v);
+            if (o.frame < 0) { fprintf(stderr, "--frame must be a body's name or target\n"); return false; }
         }
-        else if (a == "--focus") { if (!next(v)) return false; o.focus = v == "moon" ? 9 : v == "earth" ? 3 : v == "ship" ? 99 : v == "mars" ? 4 : v == "saturn" ? 6 : v == "titan" ? 16 : 0; }
+        else if (a == "--focus") {
+            if (!next(v)) return false;
+            o.focus = v == "ship" ? 99 : bodyByName(v);
+            if (o.focus < 0) { fprintf(stderr, "--focus must be a body's name or ship\n"); return false; }
+        }
+        else if (a == "--trip") { if (!next(v)) return false; o.trip.push_back(v); }
         else if (a == "--run-settings") o.runSettings = true;
         else if (a == "--viewer") {}
         else if (a == "--mode") { if (!next(o.mode)) return false; }
@@ -82,10 +89,11 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--parking-alt-km") { if (!number(o.parkingAltKm)) return false; }
         else if (a == "--target") {
             if (!next(v)) return false;
+            o.target = v;
             if (v == "moon") setTarget(o.cfg, TARGET_MOON);
             else if (v == "mars") setTarget(o.cfg, TARGET_MARS);
             else if (v == "titan") setTarget(o.cfg, TARGET_TITAN);
-            else { printf("--target must be moon, mars or titan\n"); return false; }
+            else if (v != "trip") { printf("--target must be moon, mars, titan or trip\n"); return false; }
         }
         else if (a == "--lunar-alt-km" || a == "--target-alt-km") { if (!number(o.lunarAltKm)) return false; }
         else if (a == "--speed") { if (!number(o.speed)) return false; }

@@ -1,11 +1,14 @@
 #pragma once
 #include "config.h"
 #include <string>
+#include <vector>
 
 // Command-line options. Without --headless the windowed viewer runs as before.
 struct CliOptions {
     MissionConfig cfg;        // from the SETTINGS block in main.cpp; --parking-alt-km etc. override it
     bool runSettings = false; // --run-settings: run the main.cpp SETTINGS block (SIM/VIEW) with these overrides
+    std::string target;       // --target moon|mars|titan|trip ("": the block's)
+    std::vector<std::string> trip;   // --trip NAME=VALUE: a line of s.trip, for example from=Mars (with --run-settings)
     std::string mode;         // --mode sim|view (with --run-settings)
     std::string pushKst;      // --push-kst "YYYY-MM-DD HH:MM:SS" (with --run-settings)
     int swarmMode = 0;        // viewer: 0 dim, 1 hidden, 2 full
@@ -26,10 +29,10 @@ struct CliOptions {
     double autoExit = 0;      // --auto-exit S: viewer closes itself after S seconds (and leaves the mouse alone)
     std::string screenshot;   // --screenshot FILE.png: saved just before --auto-exit closes the viewer
     int playbackFrame = -1;   // --playback-frame N: viewer starts showing frame N
-    int frameMode = -1;       // --frame sun|earth|mars: drawing frame of an interplanetary trip (-1: settings)
+    int frame = -1;           // --frame BODY|target: the body an interplanetary trip is drawn around (-1: settings)
     double camYawDeg = -1000;  // --cam-yaw DEG: camera direction around the target at start (viewer checks)
     double camPitchDeg = -1000;   // --cam-pitch DEG (90: looking straight down on the ecliptic)
-    int focus = -1;           // --focus earth|moon: camera target at start (body id)
+    int focus = -1;           // --focus BODY|ship: camera target at start (body id; ship: 99)
     double camDistance = 0;   // --cam-distance MM: camera distance at start (Mm)
     double speed = 0;         // --speed N: viewer playback speed, multiple of real time
     double parkingAltKm = -1; // --parking-alt-km: parking orbit altitude (default 185 km)
@@ -47,6 +50,7 @@ struct CliOptions {
     std::string horizons = "data/horizons_2026-01-08.txt";  // --horizons FILE: reference states for --check horizons
 };
 
+constexpr int kTargetFrame = 100;   // CliOptions::frame: the trip's target, whatever it is
 bool parseCli(int argc, char** argv, CliOptions& o);
 
 struct BodySet;

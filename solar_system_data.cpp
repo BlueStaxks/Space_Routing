@@ -256,6 +256,12 @@ std::string calendarAll(double jdTdb) {
     return kst.substr(0, 19) + " KST (" + utc.substr(11, 8) + " UTC, " + tdb.substr(11, 8) + " TDB)";
 }
 
+double julianDate(int y, int m, int d) {   // Meeus
+    if (m <= 2) { y--; m += 12; }
+    const int A = y / 100, B = 2 - A + A / 4;
+    return floor(365.25 * (y + 4716)) + floor(30.6001 * (m + 1)) + d + B - 1524.5;
+}
+
 std::string calendarTDB(double jd) {
     // Julian date -> Gregorian calendar (Meeus), TDB.
     double z = floor(jd + 0.5), f = jd + 0.5 - z;

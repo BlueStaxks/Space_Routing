@@ -148,6 +148,13 @@
     <ClInclude Include="headless.h" />
     <ClInclude Include="renderer.h" />
     <ClInclude Include="route_files.h" />
+    <ClInclude Include="bodies_cpu.h" />
+    <ClInclude Include="route_chain.h" />
+    <ClInclude Include="route_flight.h" />
+    <ClInclude Include="route_plan.h" />
+    <ClInclude Include="route_run.h" />
+    <ClInclude Include="route_trip.h" />
+    <ClInclude Include="two_body.h" />
     <ClInclude Include="surface_maps.h" />
     <ClInclude Include="viewer_route.h" />
   </ItemGroup>
@@ -164,6 +171,12 @@
     <ClCompile Include="refine.cpp" />
     <ClCompile Include="renderer.cpp" />
     <ClCompile Include="route_files.cpp" />
+    <ClCompile Include="bodies_cpu.cpp" />
+    <ClCompile Include="route_chain.cpp" />
+    <ClCompile Include="route_flight.cpp" />
+    <ClCompile Include="route_plan.cpp" />
+    <ClCompile Include="route_run.cpp" />
+    <ClCompile Include="route_trip.cpp" />
     <ClCompile Include="surface_maps.cpp" />
     <ClCompile Include="viewer_route.cpp" />
     <ClCompile Include="search.cpp" />

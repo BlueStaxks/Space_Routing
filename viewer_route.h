@@ -14,9 +14,15 @@ struct ViewerRoute {
     int gradual = 0;                          // flown with timed burns
     double burn1Start = 0, burn1End = 0, burn2Start = 0, burn2End = 0;
     double parkingAltKm = -1, lunarAltKm = -1;  // saved with the route (older saves: 185 / 100 km)
-    // ... of a Titan route
-    double burn3Start = -1, burn3End = -1, passTime = -1;   // the middle push and the Earth pass
-    double middleMs = 0, passAltKm = 0;
+    // ... of a route with pushes and slingshots on the way
+    struct WayBurn { int body; double start, end, ms; };       // body -1: in deep space, else at a slingshot
+    struct Slingshot { int body; double t, altKm; };
+    std::vector<WayBurn> wayBurns;
+    std::vector<Slingshot> slingshots;
+    double middleMs = 0;                                       // all of them together
+    // ... of the general search: its start and target, and the highest points of both orbits
+    int from = -1, to = -1;
+    double parkingHighKm = -1, targetHighKm = -1;
     int denseRoute = 0;                       // the route line and the burns come in route_swarm.bin
     int fromSwarm = 0;                        // seeded by the swarm search
     double swarmInOrbitT = -1, designerInOrbitT = -1;       // both routes' arrival on the orbit
@@ -29,6 +35,9 @@ struct ViewerRoute {
     bool load(const std::string& dir, const Ephemeris& eph, const MissionConfig& cfg);
     double departure(double dt) const { return gradual ? burn1Start : startFrame * dt; }
     double arrival(double dt) const { return gradual ? burn2Start : startFrame * dt + flightHours * 3600.0; }
+    bool general() const { return from >= 0; }
+    // The start, the bodies of its slingshots and the target, in the order of the flight, a moon with its planet.
+    std::vector<int> stops(const MissionConfig& cfg) const;
     // The ship at time t, on the route line. False outside it.
     bool positionAt(double t, double3& p) const;
 

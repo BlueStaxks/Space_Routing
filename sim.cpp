@@ -2,6 +2,7 @@
 //   SIM : JPL start state (downloaded once per start time) -> ephemeris (built once per start time and
 //         length) -> route search, timed-burn solve, 29-body verify -> saved -> viewer.
 //   VIEW: viewer on the saved result for exactly these settings.
+// Titan and any other trip (Target::TRIP) have their own sections below.
 // Data:   out/sim/<start>KST_<days>d/            bodies.txt, horizons_plus7d.txt, ephemeris.bin
 // Routes: out/sim/<start>KST_<days>d/<route>/    route*.bin, route_info.txt, route_summary.txt, settings.txt
 #include "settings.h"
@@ -11,6 +12,8 @@
 #include "search.h"
 #include "nbody.cuh"
 #include "solar_system_data.h"
+#include "bodies_cpu.h"
+#include "route_run.h"
 #include "titan_flight.h"
 #include "titan_seed.h"
 #include "ephemeris.h"
@@ -75,6 +78,21 @@ MissionConfig missionConfig(const RunSettings& s) {
     return c;
 }
 
+static std::vector<std::string> viewProblems(const RunSettings& s) {
+    std::vector<std::string> e;
+    if (s.viewSwarms != "dim" && s.viewSwarms != "hidden" && s.viewSwarms != "full")
+        e.push_back("viewSwarms \"" + s.viewSwarms + "\" must be dim, hidden or full");
+    if (s.viewCamera != "ship" && bodyByName(s.viewCamera) < 0) e.push_back("viewCamera \"" + s.viewCamera + "\" must be a body's name (earth, moon, jupiter ...) or ship");
+    if (bodyByName(s.viewFrame) < 0) e.push_back("viewFrame \"" + s.viewFrame + "\" must be a body's name (sun, earth, mars ...)");
+    if (!(s.viewSpeed >= 0 && s.viewSpeed <= 1e8)) e.push_back("viewSpeed must be 0 (automatic) to 100000000");
+    if (!(s.viewCameraDistanceMm > 0)) e.push_back("viewCameraDistanceMm must be above 0");
+    if (s.viewWindow != "maximized" && s.viewWindow != "fullscreen" && s.viewWindow != "window")
+        e.push_back("viewWindow \"" + s.viewWindow + "\" must be maximized, fullscreen or window");
+    if (s.viewWindowWidth < 320 || s.viewWindowHeight < 240) e.push_back("viewWindowWidth / viewWindowHeight must be at least 320 x 240");
+    if (!(s.viewMouseSensitivity > 0 && s.viewMouseSensitivity <= 0.05)) e.push_back("viewMouseSensitivity must be above 0 and at most 0.05");
+    return e;
+}
+
 std::vector<std::string> validateSettings(const RunSettings& s) {
     std::vector<std::string> e;
     long long u; int v[6];
@@ -130,19 +148,7 @@ std::vector<std::string> validateSettings(const RunSettings& s) {
         if (s.maxPushKms > 12) e.push_back("maxPushKms " + fmt("%g", s.maxPushKms) + " is above 12 km/s (Earth escape is about 3.2 km/s from a low orbit)");
         if (s.maxBrakeKms > 12) e.push_back("maxBrakeKms " + fmt("%g", s.maxBrakeKms) + " is above 12 km/s");
     }
-    if (s.viewSwarms != "dim" && s.viewSwarms != "hidden" && s.viewSwarms != "full")
-        e.push_back("viewSwarms \"" + s.viewSwarms + "\" must be dim, hidden or full");
-    if (s.viewCamera != "earth" && s.viewCamera != "moon" && s.viewCamera != "mars" && s.viewCamera != "sun" && s.viewCamera != "ship" &&
-        s.viewCamera != "saturn" && s.viewCamera != "titan")
-        e.push_back("viewCamera \"" + s.viewCamera + "\" must be earth, moon, mars, saturn, titan, sun or ship");
-    if (s.viewFrame != "sun" && s.viewFrame != "earth" && s.viewFrame != "mars")
-        e.push_back("viewFrame \"" + s.viewFrame + "\" must be sun, earth or mars");
-    if (!(s.viewSpeed >= 0 && s.viewSpeed <= 1e8)) e.push_back("viewSpeed must be 0 (automatic) to 100000000");
-    if (!(s.viewCameraDistanceMm > 0)) e.push_back("viewCameraDistanceMm must be above 0");
-    if (s.viewWindow != "maximized" && s.viewWindow != "fullscreen" && s.viewWindow != "window")
-        e.push_back("viewWindow \"" + s.viewWindow + "\" must be maximized, fullscreen or window");
-    if (s.viewWindowWidth < 320 || s.viewWindowHeight < 240) e.push_back("viewWindowWidth / viewWindowHeight must be at least 320 x 240");
-    if (!(s.viewMouseSensitivity > 0 && s.viewMouseSensitivity <= 0.05)) e.push_back("viewMouseSensitivity must be above 0 and at most 0.05");
+    for (const std::string& p : viewProblems(s)) e.push_back(p);
     const MissionConfig& c = s.cfg;
     if (c.fwdThetaCount < 8 || c.fwdThetaCount > 65536) e.push_back("ADVANCED fwdThetaCount must be 8 to 65536");
     if (c.bwdThetaCount < 8 || c.bwdThetaCount > 65536) e.push_back("ADVANCED bwdThetaCount must be 8 to 65536");
@@ -234,11 +240,9 @@ static int openViewer(const RunSettings& s, const CliOptions* extra, const Missi
     if (!(cli.speed > 0)) cli.speed = s.viewSpeed;
     cli.swarmMode = titan ? 0 : s.viewSwarms == "hidden" ? 1 : s.viewSwarms == "full" ? 2 : 0;
     cli.lightDelay = cli.lightDelayOpt >= 0 ? cli.lightDelayOpt == 1 : s.viewLightDelay;
-    if (cli.focus < 0)
-        cli.focus = s.viewCamera == "moon" ? 9 : s.viewCamera == "mars" ? 4 : s.viewCamera == "sun" ? 0 : s.viewCamera == "ship" ? 99
-                  : titan && s.viewCamera == "saturn" ? 6 : titan && s.viewCamera == "titan" ? 16 : 3;
+    if (cli.focus < 0) cli.focus = s.viewCamera == "ship" ? 99 : bodyByName(s.viewCamera) >= 0 ? bodyByName(s.viewCamera) : 3;
     if (!(cli.camDistance > 0)) cli.camDistance = s.viewCameraDistanceMm;
-    if (cli.frameMode < 0) cli.frameMode = s.viewFrame == "earth" ? 2 : s.viewFrame == (titan ? "titan" : "mars") ? 3 : 1;
+    if (cli.frame < 0) cli.frame = std::max(0, bodyByName(s.viewFrame));
     cli.showFine = s.viewFineTune;
     cli.mouseSensitivity = s.viewMouseSensitivity;
     cli.showMarkers = s.viewMarkers;
@@ -262,12 +266,6 @@ static double since(std::chrono::steady_clock::time_point t) {
 // ---------------------------------------------------------------------------------------------
 static const double kTitanSpanDays = 2981;   // 2027-01-01 .. 2035-03-01: the latest arrivals plus orbits
 
-static double jdOfUtcDate(int y, int m, int d) {   // 00:00 UTC (Meeus), then TT/TDB is ~69 s later
-    if (m <= 2) { y--; m += 12; }
-    int A = y / 100, B = 2 - A + A / 4;
-    return floor(365.25 * (y + 4716)) + floor(30.6001 * (m + 1)) + d + B - 1524.5;
-}
-
 static std::vector<std::string> titanProblems(const RunSettings& s, int& firstYear) {
     const TitanSettings& T = s.titan;
     std::vector<std::string> e;
@@ -286,10 +284,8 @@ static std::vector<std::string> titanProblems(const RunSettings& s, int& firstYe
     return e;
 }
 
-// A saved bodies file that covers the span from January 1 of the year (600 s frames or finer, Saturn's
-// J2), or "" if there is none.
-static std::string findTitanBodies(int year) {
-    const double needStart = jdOfUtcDate(year, 1, 1) + 69.184 / 86400.0, needEnd = needStart + kTitanSpanDays - 0.5;
+// A saved bodies file that covers a span (Julian dates, TDB; 600 s frames or finer, Saturn's J2), or "" if there is none.
+static std::string findBodies(double from, double to) {
     std::error_code ec;
     if (!fs::exists("out/bodies", ec)) return "";
     for (auto& d : fs::directory_iterator("out/bodies", ec)) {
@@ -299,7 +295,7 @@ static std::string findTitanBodies(int year) {
         EphHeader h;
         if (!readEphemerisHeader(in, p.string(), h) || h.version < 2) continue;
         double end = h.key.startJD + (h.numFrames - 1) * h.dt / 86400.0;
-        if (!(h.key.physicsFlags & 1) || h.dt > 600 || h.key.startJD > needStart + 1e-6 || end < needEnd) continue;
+        if (!(h.key.physicsFlags & kSaturnJ2Flag) || h.dt > 600 || h.key.startJD > from + 1e-6 || end < to) continue;
         printf("[1/4] Loaded bodies from %s (built %s, %s to %s, frame step %g s)\n", p.generic_string().c_str(), h.key.built,
                calendarAll(h.key.startJD).substr(0, 10).c_str(), calendarAll(end).substr(0, 10).c_str(), h.dt);
         return p.generic_string();
@@ -307,18 +303,23 @@ static std::string findTitanBodies(int year) {
     return "";
 }
 
-// Downloads the start state and simulates the bodies over the span. Returns the new file, or "" (with a message).
-static std::string buildTitanBodies(int year) {
-    std::string dir = fmt("out/bodies/%04d0101_0000UTC_%gd_600s_j2", year, kTitanSpanDays);
+// A new folder for a bodies file. A recorded file is never overwritten: then the folder gets the time in its name.
+static std::string newBodiesFolder(int year, double days) {
+    std::string dir = fmt("out/bodies/%04d0101_0000UTC_%gd_600s_j2", year, days);
     std::error_code ec;
-    if (fs::exists(dir + "/ephemeris.bin", ec)) {   // never overwrite a recorded file: build beside it
+    if (fs::exists(dir + "/ephemeris.bin", ec)) {
         char sfx[32]; std::time_t now = std::time(nullptr); std::tm lt; localtime_s(&lt, &now);
         strftime(sfx, sizeof sfx, "_%Y%m%d_%H%M%S", &lt);
         dir += sfx;
     }
     dir += "/";
-    const std::string eph = dir + "ephemeris.bin";
-    fs::create_directories(dir);
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+// Downloads the start state and simulates the bodies over the span. Returns the new file, or "" (with a message).
+static std::string buildTitanBodies(int year) {
+    const std::string dir = newBodiesFolder(year, kTitanSpanDays), eph = dir + "ephemeris.bin";
     printf("[1/4] Building bodies (expected about 60 minutes): JPL start state %04d-01-01 00:00 UTC, %g days, 29 bodies at 1.5PN with"
            " Saturn's J2, integrated at 10 s, stored every 600 s -> %s\n", year, kTitanSpanDays, eph.c_str());
     if (!havePython()) { printf("Python is not installed or not on PATH.\n"); return ""; }
@@ -341,7 +342,7 @@ static int searchTitanRoute(const RunSettings& s, const std::string& ephPath, co
     tp.parkedDays = s.viewParkedDays;
     int d[6] = {};
     sscanf(T.departureWindow.c_str(), "%d-%d-%d,%d-%d-%d", &d[0], &d[1], &d[2], &d[3], &d[4], &d[5]);
-    tp.windowFromJd = jdOfUtcDate(d[0], d[1], d[2]); tp.windowToJd = jdOfUtcDate(d[3], d[4], d[5]) + 1;
+    tp.windowFromJd = julianDate(d[0], d[1], d[2]); tp.windowToJd = julianDate(d[3], d[4], d[5]) + 1;
     fs::create_directories(route);
 
     // 2. Dates and sequence (two-body legs).
@@ -430,7 +431,8 @@ static int runTitan(const RunSettings& s, const CliOptions* extra) {
            T.orbitAltKm, T.maxPushKms, T.maxMiddleKms, T.maxBrakeKms, T.earthPassMinKm, s.engineAccelMs2);
 
     // 1. The bodies: a saved file that covers the span, or a new one.
-    std::string ephPath = s.rebuildBodies ? "" : findTitanBodies(year);
+    const double firstFrame = julianDate(year, 1, 1) + 69.184 / 86400.0;
+    std::string ephPath = s.rebuildBodies ? "" : findBodies(firstFrame, firstFrame + kTitanSpanDays - 0.5);
     if (ephPath.empty()) {
         if (s.mode == RunMode::VIEW) {
             printf("VIEW: there is no saved bodies file for this window. Set MODE to RunMode::SIM in main.cpp first.\n");
@@ -463,9 +465,80 @@ static int runTitan(const RunSettings& s, const CliOptions* extra) {
     return openViewer(s, extra, c, ephPath, route);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Any trip (s.target = Target::TRIP), by the general search (route_run.cpp). The bodies are simulated on the CPU from the
+// start data in data/, about a minute for 8 years, into one file under out/bodies/ that every trip in its span uses.
+// Route folder: out/bodies/<file>/trip_<from>.._<to>.._push.._mid.._brake.._<window>_<hash of all its settings>/
+// ---------------------------------------------------------------------------------------------
+static const char* const kStartData = "data/bodies_2026-01-01.txt";
+
+// Simulates the bodies from January 1 of the first year to January 1 after the last date. Returns the new file, or "".
+static std::string simulateBodiesFor(const BodySet& start, const TripRequest& q) {
+    const int first = atoi(calendarTDB(q.bodiesFrom).c_str()), last = atoi(calendarTDB(q.bodiesTo).c_str()) + 1;
+    const double days = julianDate(last, 1, 1) - q.bodiesFrom;
+    const std::string dir = newBodiesFolder(first, days), eph = dir + "ephemeris.bin", part = dir + "unfinished.bin";
+    printf("[1/4] Simulating the bodies: %d-01-01 to %d-01-01, 29 bodies at 1.5PN with Saturn's J2, from %s, a frame every 600 s\n"
+           "  -> %s (%.0f MB; done once, later runs load it)\n", first, last, start.source.c_str(), eph.c_str(), days * 144 * 29 * 24 / 1e6);
+    const double lead = q.bodiesFrom + tdbMinusUtc(q.bodiesFrom) / 86400.0 - start.epochJD;
+    std::error_code ec;
+    if (!simulateBodies(start, lead, days, part, 600, kSaturnJ2Flag, 1)) return "";
+    fs::rename(bodySidecar(part), bodySidecar(eph), ec);
+    if (!ec) fs::rename(part, eph, ec);
+    if (ec) { printf("Cannot rename %s\n", part.c_str()); return ""; }
+    return eph;
+}
+
+static int runTrip(const RunSettings& s, const CliOptions* extra) {
+    const auto t0 = std::chrono::steady_clock::now();
+    BodySet start;
+    if (!loadBodyFile(kStartData, start)) return stop(extra, 1);
+    const TripRequest q = readTrip(s, start);
+    std::vector<std::string> problems = q.problems;
+    for (const std::string& p : viewProblems(s)) problems.push_back(p);
+    if (!problems.empty()) return stopForProblems(extra, problems);
+    const TripSettings& T = s.trip;
+    printf("%s %s | leave %s UTC | push <= %g, on the way <= %g, brake <= %g km/s, engine %g m/s^2 | %s\n", s.mode == RunMode::SIM ? "SIM" : "VIEW", q.name.c_str(),
+           T.departureWindow.c_str(), T.maxPushKms, T.maxMiddleKms, T.maxBrakeKms, s.engineAccelMs2,
+           q.trip.maxPasses == 0 ? "no slingshots" : fmt("%d to %d slingshots (%s)", q.trip.minPasses, q.trip.maxPasses, T.slingshots.c_str()).c_str());
+    for (const std::string& n : q.notes) printf("  %s\n", n.c_str());
+
+    std::string ephPath, route;
+    std::error_code ec;
+    if (s.mode == RunMode::VIEW) {
+        if (fs::exists("out/bodies", ec)) for (auto& d : fs::directory_iterator("out/bodies", ec)) {
+            const std::string dir = d.path().generic_string() + "/";
+            if (fs::exists(dir + q.folder + "/route_info.txt", ec) && fs::exists(dir + "ephemeris.bin", ec)) { ephPath = dir + "ephemeris.bin"; route = dir + q.folder + "/"; }
+        }
+        if (route.empty()) {
+            printf("VIEW: there is no saved route for these settings. Set MODE to RunMode::SIM in main.cpp to search it (it is then saved, and VIEW opens it).\n");
+            return stop(extra, 1);
+        }
+        printf("  results folder: %s\n", route.c_str());
+    } else {
+        const double utc = tdbMinusUtc(q.bodiesFrom) / 86400.0;
+        if (!s.rebuildBodies) ephPath = findBodies(q.windowFrom + utc, q.bodiesTo + utc);
+        if (ephPath.empty()) ephPath = simulateBodiesFor(start, q);
+        if (ephPath.empty()) return stop(extra, 1);
+        route = fs::path(ephPath).parent_path().generic_string() + "/" + q.folder + "/";
+        fs::create_directories(route, ec);
+        printf("  results folder: %s\n", route.c_str());
+        if (FILE* f = fopen((route + "settings.txt").c_str(), "w")) { fputs(q.settings.c_str(), f); fclose(f); }
+        BodySet bodies;
+        if (!bodySetForEphemeris(ephPath, bodies) || !searchTrip(s, q, ephPath, bodies, route)) return stop(extra, 1);
+        printf("SIM done in %.1f min. [4/4] Opening the viewer.\n", since(t0) / 60.0);
+    }
+
+    MissionConfig c = s.cfg;
+    c.targetId = q.trip.to;
+    c.targetRadius = q.trip.radius(q.trip.to); c.targetGM = q.trip.gm(q.trip.to); c.targetOrbitRadius = q.trip.toLow;
+    c.engineAccel = s.engineAccelMs2 * 1e-6;
+    return openViewer(s, extra, c, ephPath, route);
+}
+
 int runFromSettings(const RunSettings& s, const CliOptions* extra) {
     auto t0 = std::chrono::steady_clock::now();
     if (s.target == Target::TITAN) return runTitan(s, extra);
+    if (s.target == Target::TRIP) return runTrip(s, extra);
     std::vector<std::string> problems = validateSettings(s);
     if (!problems.empty()) return stopForProblems(extra, problems);
     if (isMars(s) && s.mode == RunMode::SIM && !s.runMars) {

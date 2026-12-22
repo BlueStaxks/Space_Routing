@@ -1,0 +1,335 @@
+// The general search, step by step:
+//   route finder    every order of slingshots with two-body arcs, all dates and pushes free (route_plan.h)
+//   full physics    its best plans in the 29-body model with timed burns, each made as short as the limits allow (route_chain.h)
+//   check           the shortest of them as one straight flight and some orbits, then again at half the steps (route_flight.h)
+//   files           for the viewer; the other routes go along as dim lines
+#include "route_run.h"
+#include "globals.h"
+#include "parallel.h"
+#include "route_chain.h"
+#include "route_files.h"
+#include "route_flight.h"
+#include "text.h"
+#include "two_body.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <memory>
+#include <mutex>
+
+using titan::Flight;
+using titan::Log;
+using titan::Track;
+using titan::World;
+
+namespace {
+
+constexpr double kDay = 86400, kAU = 149597.8707;
+
+// Prints, and keeps the text for route_summary.txt.
+class Report {
+public:
+    void operator()(const char* f, ...) {
+        va_list ap;
+        va_start(ap, f);
+        const std::string s = vfmt(f, ap);
+        va_end(ap);
+        printf("%s", s.c_str()); fflush(stdout);
+        text += s;
+    }
+    std::string text;
+};
+
+std::string day(const World& w, double t) { return w.dateOf(t).substr(0, 10); }
+std::string kst(const World& w, double t) { return w.dateOf(t).substr(0, 23); }
+std::string orbitText(double lowKm, double highKm) { return highKm - lowKm < 0.5 ? fmt("%.0f km", lowKm) : fmt("%.0f x %.0f km", lowKm, highKm); }
+
+// Which plans to solve: the best one of every order of slingshots, then other dates of them. None that is far over a limit.
+std::vector<int> chooseBest(const std::vector<Plan>& plans, int most) {
+    constexpr double kFarOver = 0.5;                       // km/s: full physics cannot save that much
+    std::vector<int> best;
+    for (int round = 0; round < 3; round++) for (int i = 0; i < (int)plans.size() && (int)best.size() < most; i++) {
+        if (plans[i].over > kFarOver || std::find(best.begin(), best.end(), i) != best.end()) continue;
+        int same = 0;
+        for (int b : best) same += plans[b].name() == plans[i].name();
+        if (same == round) best.push_back(i);
+    }
+    return best;
+}
+
+// A plan in full physics (with the calm bodies). Roughly: closed, brought within the limits and shortened by a few steps,
+// enough to see which routes are the short ones. True if it fits the limits.
+bool solveRoughly(RouteChain& C) { return C.close() && (C.shorten(2, 12) || C.shorten(2, 30)); }
+
+// Then as short as the limits allow, and carried over to all bodies.
+bool solveFinely(RouteChain& C, const BodySum& full) {
+    bool fits = false;
+    for (double smooth : { 50e-6, 5e-6, 0.5e-6 }) { C.smooth = smooth; fits = C.shorten(smooth > 1e-6 ? 0.5 : 0.1, 60); }
+    if (!fits) return false;
+    C.setForce(full);
+    if (!C.settle()) return false;
+    C.step = { 0.004, 20480, 4 };
+    return C.settle();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The check
+// ---------------------------------------------------------------------------------------------
+struct Checked {
+    FlownRoute one, half;                                  // the flight, and the same at half the steps
+    double pushesDiffer = 0;                               // the most a push on the way differs between them, Mm/s
+    std::vector<std::string> wrong;
+};
+
+Checked checkRoute(const RouteChain& C) {
+    const Trip& t = C.trip;
+    Checked c;
+    Log log(true);
+    c.one = flyRoute(C, { 0.0015, 10240, 1.0 }, true, nullptr, log);
+    c.half = flyRoute(C, { 0.00075, 10240, 0.5 }, false, &c.one, log);
+    const FlownRoute& r = c.one;
+    for (size_t k = 0; k < r.pushes.size(); k++) c.pushesDiffer = fmax(c.pushesDiffer, norm(r.pushes[k] - c.half.pushes[k]));
+    auto need = [&](bool ok, const std::string& what) { if (!ok) c.wrong.push_back(what); };
+    need(r.ok && c.half.ok, "a burn misses its goal");
+    need(r.push <= t.maxPush && r.middle <= t.maxMiddle && r.brake <= t.maxBrake, "a push is over its limit");
+    for (const RoutePass& p : r.passes) need(p.altitude >= t.lowestPass(p.body) - t.radius(p.body), std::string("the flight passes ") + kBodyNames[p.body] + " too low");
+    need(r.nearestAlt > 0, r.nearest >= 0 ? std::string("the flight hits ") + kBodyNames[r.nearest] : "");
+    // The first orbit within 20 km or 2% of the one asked for, and no crash on the later ones.
+    for (const FlownRoute* f : { &c.one, &c.half }) {
+        const double lo = f->lo1 + t.radius(t.to), hi = f->hi1 + t.radius(t.to);
+        need(fabs(lo - t.toLow) < fmax(0.02, 0.02 * t.toLow) && fabs(hi - t.toHigh) < fmax(0.02, 0.02 * t.toHigh), "the orbit is not the one asked for");
+        need(f->lo > 0, "the ship comes down on the target");
+    }
+    need(c.pushesDiffer < 10e-9, "half the steps give other pushes");   // 1 cm/s
+    return c;
+}
+
+void describe(Report& say, const World& w, const Trip& t, const Checked& c) {
+    const FlownRoute& r = c.one;
+    auto altitude = [&](int body, double radius) { return (radius - t.radius(body)) * 1e3; };
+    for (const RouteBurn& b : r.burns) {
+        const char* what = b.body == t.from && &b == &r.burns.front() ? "push" : &b == &r.burns.back() ? "brake" : b.body < 0 ? "on the way" : "slingshot";
+        say("  %-11s %s, %.2f s, %.2f m/s", what, kst(w, b.t0).c_str(), b.t1 - b.t0, b.dv * 1e6);
+        if (b.body >= 0 && *what != 's') { say(" at %s (limit %g)\n", kBodyNames[b.body], (*what == 'p' ? t.maxPush : t.maxBrake) * 1e6); continue; }
+        if (b.body >= 0) { say(" along the flight at %s's closest point\n", kBodyNames[b.body]); continue; }
+        const double at = 0.5 * (b.t0 + b.t1);
+        const auto p = std::lower_bound(r.track.begin(), r.track.end(), at, [](const ShipState& a, double x) { return a.t < x; });
+        if (p != r.track.end()) say(", %.2f AU from the Sun", norm(p->r - w.force->body(kSunId, p->t).r) / kAU);
+        say("\n");
+    }
+    for (const RoutePass& p : r.passes)
+        say("  %-11s %s closest to %s, %.1f km up at %.2f km/s (floor %.0f km)\n", "slingshot", kst(w, p.t).c_str(), kBodyNames[p.body], p.altitude * 1e3,
+            p.speed * 1e3, altitude(p.body, t.lowestPass(p.body)));
+    say("  all pushes on the way: %.2f m/s (limit %g)\n", r.middle * 1e6, t.maxMiddle * 1e6);
+    say("  %-11s %s around %s: %.1f to %.1f km up on the first orbit (asked for: %s); %.1f to %.1f km over %.1f orbits of %.2f h\n", "in orbit", kst(w, r.cut.t).c_str(),
+        kBodyNames[t.to], r.lo1 * 1e3, r.hi1 * 1e3, orbitText(altitude(t.to, t.toLow), altitude(t.to, t.toHigh)).c_str(), r.lo * 1e3, r.hi * 1e3, r.orbits, r.period / 3600);
+    if (r.nearest >= 0) say("  lowest flight over any other body: %s, %.0f km\n", kBodyNames[r.nearest], r.nearestAlt * 1e3);
+    say("  half the step sizes: the pushes on the way differ by at most %.4f mm/s, the first orbit is %.1f to %.1f km\n", c.pushesDiffer * 1e9, c.half.lo1 * 1e3, c.half.hi1 * 1e3);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The viewer's files
+// ---------------------------------------------------------------------------------------------
+// The flight and the days in the target orbit after it, and the ship's place at every frame of the bodies file.
+struct ShownFlight { Track steps; std::vector<double3> frames; };
+
+ShownFlight showFlight(const World& w, const Trip& t, const FlownRoute& r, double until) {
+    ShownFlight o;
+    Track& u = o.steps;
+    for (const ShipState& a : r.track) if (u.empty() || a.t > u.back().t + 1e-6) u.push_back(a);
+    Flight f(*w.force, u.back(), 0.003, 10240);
+    for (double kept = u.back().t; f.stepToward(until);)
+        if (f.state().t - kept >= 60 || f.state().t >= until) { u.push_back(f.state()); kept = f.state().t; }
+
+    // Before ignition on the start orbit, after the shown days on the target orbit: ellipses. Between: the flight's steps.
+    const double dt = w.eph.dt;
+    o.frames.resize(w.eph.numFrames);
+    auto onOrbit = [&](int body, const ShipState& at, double time) {
+        const ShipState B = w.force->body(body, at.t);
+        double3 p, v;
+        if (!keplerStep(at.r - B.r, at.v - B.v, time - at.t, t.gm(body), p, v)) p = at.r - B.r;
+        return w.force->body(body, time).r + p;
+    };
+    parallelBlocks(o.frames.size(), 4096, [&](size_t from, size_t to) {
+        size_t k = 0;
+        for (size_t i = from; i < to; i++) {
+            const double time = i * dt;
+            if (time <= u.front().t) { o.frames[i] = onOrbit(t.from, u.front(), time); continue; }
+            if (time >= u.back().t) { o.frames[i] = onOrbit(t.to, u.back(), time); continue; }
+            if (k == 0) k = std::upper_bound(u.begin(), u.end(), time, [](double x, const ShipState& a) { return x < a.t; }) - u.begin() - 1;
+            while (u[k + 1].t < time) k++;
+            const ShipState &A = u[k], &B = u[k + 1];
+            const double h = B.t - A.t, x = (time - A.t) / h, x2 = x * x, x3 = x2 * x;
+            o.frames[i] = (2 * x3 - 3 * x2 + 1) * A.r + (h * (x3 - 2 * x2 + x)) * A.v + (3 * x2 - 2 * x3) * B.r + (h * (x3 - x2)) * B.v;
+        }
+    });
+    return o;
+}
+
+// A flight as a line of the viewer: a point whenever the ship has moved 1% of its distance to the nearest body (at most 2 h
+// apart, in the target orbit 60 s), and whenever its direction has turned 0.0005 rad; in pieces that fit a slot.
+std::vector<DrawnPath> lineOf(const World& w, int kind, const Track& u, double cut, double until) {
+    std::vector<DrawnPath> pieces;
+    DrawnPath line;
+    line.kind = kind;
+    double lastT = -1e300;
+    double3 lastV{};
+    BodiesAt at;
+    for (size_t j = 0; j < u.size() && u[j].t <= until; j++) {
+        const ShipState& a = u[j];
+        double near = 2 * 3600.0;
+        if (a.t > cut) near = 60;
+        else {
+            w.force->sample(a.t, at);
+            for (int b = 0; b < NUM_BODIES; b++) near = fmin(near, 0.01 * norm(a.r - at.pos(b)) / fmax(norm(a.v - at.vel(b)), 1e-9));
+        }
+        const bool last = j + 1 == u.size() || u[j + 1].t > until, turned = !line.t.empty() && dot(unit(a.v), lastV) < cos(5e-4);
+        if (!line.t.empty() && !last && !turned && a.t - lastT < near - 1e-6) continue;
+        line.t.push_back(a.t); line.pos.push_back(a.r);
+        lastT = a.t; lastV = unit(a.v);
+        if ((int)line.t.size() == SWARM_POINTS - 8) { pieces.push_back(line); line.t = { a.t }; line.pos = { a.r }; }
+    }
+    if (line.t.size() > 1) pieces.push_back(line);
+    return pieces;
+}
+
+// Saves the route for the viewer. others: the other routes that were solved.
+bool saveRoute(const World& w, const Trip& t, const Checked& c, const std::vector<const RouteChain*>& others, double parkedDays, const std::string& dir) {
+    const FlownRoute& r = c.one;
+    const double end = (w.eph.numFrames - 1) * w.eph.dt, playEnd = fmin(end, r.cut.t + fmax(parkedDays * kDay, fmin(r.period, 10 * kDay)));
+    const ShownFlight shown = showFlight(w, t, r, playEnd);
+    writeShipFrames(dir + "route.bin", shown.frames);
+
+    std::vector<std::vector<DrawnPath>> dim(others.size());
+    parallelFor((int)others.size(), [&](int k) {
+        Log log(true);
+        const FlownRoute q = flyRoute(*others[k], { 0.004, 20480, 4 }, true, nullptr, log);
+        if (q.ok) dim[k] = lineOf(w, PATH_FORWARD, q.track, 1e300, q.cut.t + fmin(q.period, 10 * kDay));
+    });
+    std::vector<DrawnPath> paths;
+    for (auto& d : dim) paths.insert(paths.end(), d.begin(), d.end());
+    for (auto& p : lineOf(w, PATH_ROUTE, shown.steps, r.cut.t, playEnd)) paths.push_back(std::move(p));
+    for (const RouteBurn& b : r.burns) {
+        Track part;
+        for (const ShipState& a : shown.steps) if (a.t >= b.t0 - 1e-6 && a.t <= b.t1 + 1e-6) part.push_back(a);
+        if (part.size() > 1) paths.push_back(titan::drawnPath(PATH_BURN, part));
+    }
+    writePaths(dir + "route_swarm.bin", paths);
+
+    FILE* f = fopen((dir + "route_info.txt").c_str(), "w");
+    if (!f) { printf("Cannot write %sroute_info.txt\n", dir.c_str()); return false; }
+    auto altitude = [&](int body, double radius) { return (radius - t.radius(body)) * 1e3; };
+    const RouteBurn &push = r.burns.front(), &brake = r.burns.back();
+    fprintf(f, "from %d\nto %d\nstartFrame %d\nflightHours %.6f\npushMs %.4f\nbrakeMs %.4f\nmiddleMs %.4f\nverified %d\ngradual 1\ndenseRoute 1\n", t.from, t.to,
+            (int)floor(r.start.t / w.eph.dt), r.flight() / 3600, r.push * 1e6, r.brake * 1e6, r.middle * 1e6, c.wrong.empty() ? 1 : 0);
+    fprintf(f, "parkingAltKm %.3f\nparkingHighKm %.3f\nlunarAltKm %.3f\ntargetHighKm %.3f\n", altitude(t.from, t.fromLow), altitude(t.from, t.fromHigh), altitude(t.to, t.toLow),
+            altitude(t.to, t.toHigh));
+    fprintf(f, "burn1Start %.6f\nburn1End %.6f\nburn2Start %.6f\nburn2End %.6f\ninOrbitT %.3f\nplayEndT %.3f\nparkedDays %.4f\n", push.t0, push.t1, brake.t0, brake.t1, r.cut.t,
+            playEnd, (playEnd - r.cut.t) / kDay);
+    for (const RouteBurn& b : r.burns) if (&b != &push && &b != &brake) fprintf(f, "wayBurn %d\nwayBurnStart %.6f\nwayBurnEnd %.6f\nwayBurnMs %.4f\n", b.body, b.t0, b.t1, b.dv * 1e6);
+    for (const RoutePass& p : r.passes) fprintf(f, "slingshot %d\nslingshotTime %.3f\nslingshotAltKm %.4f\n", p.body, p.t, p.altitude * 1e3);
+    fclose(f);
+    return true;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------
+bool searchTrip(const RunSettings& s, const TripRequest& request, const std::string& ephPath, const BodySet& bodies, const std::string& dir) {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point t0 = Clock::now();
+    auto lap = [&] { const double sec = std::chrono::duration<double>(Clock::now() - t0).count(); t0 = Clock::now(); return sec; };
+    const auto world = titan::loadWorld(ephPath, bodies);
+    if (!world) return false;
+    const World& w = *world;
+    Trip t = request.trip;
+    t.bodies = &bodies;
+    t.leaveFrom = fmax(3600.0, w.timeOf(request.windowFrom)); t.leaveTo = w.timeOf(request.windowTo);
+    t.latest = (w.eph.numFrames - 1) * w.eph.dt - (kDaysAfterArrival - 5) * kDay;
+    Report say;
+
+    printf("[2/4] Route finder: every order of slingshots, all dates and pushes free (two-body arcs)...\n");
+    Log log;
+    const std::vector<Plan> plans = RoutePlanner(w, t).search(s.trip.solve, s.trip.effort, log);
+    const std::vector<int> best = chooseBest(plans, s.trip.solve);
+    if (best.empty()) {
+        if (plans.empty()) { printf("These settings allow no order of slingshots (s.trip.slingshots, minSlingshots, maxSlingshots).\n"); return false; }
+        const Plan& p = plans[0];
+        printf("No route fits the limits. The closest one (%s) leaves %s and flies %.0f days with a push of %.2f, %.2f on the way and a brake of %.2f km/s\n"
+               "(limits: %.2f, %.2f, %.2f km/s, %.0f days). Raise what is over its limit, or widen the departure window.\n", p.name().c_str(),
+               day(w, p.nodes[0].t).c_str(), p.flight / kDay, p.push * 1e3, p.middleSum * 1e3, p.brake * 1e3, t.maxPush * 1e3, t.maxMiddle * 1e3, t.maxBrake * 1e3, t.maxFlight / kDay);
+        return false;
+    }
+    say("Best plans of the route finder (two-body arcs, instant pushes), %.0f s:\n", lap());
+    for (int k : best) {
+        const Plan& p = plans[k];
+        say("  %-34s leaves %s, %6.0f days, push %.2f, on the way %.2f, brake %.2f km/s%s\n", p.name().c_str(), day(w, p.nodes[0].t).c_str(), p.flight / kDay, p.push * 1e3,
+            p.middleSum * 1e3, p.brake * 1e3, p.over > 1e-6 ? fmt(", %.2f over the limits", p.over).c_str() : "");
+    }
+
+    // Full physics: all of them roughly, then the shortest ones finely until one passes its check.
+    printf("[3/4] Full physics (29 bodies, timed burns) for %d of them...\n", (int)best.size());
+    enum Stage { kNo, kRough, kFine, kFailed, kKept };
+    struct Solved { const Plan* plan = nullptr; std::unique_ptr<RouteChain> C; Stage stage = kNo; double days = 0; std::string note; };
+    std::vector<Solved> solved(best.size());
+    const BodySum calm = calmForce(w, t);
+    std::mutex talk;
+    auto tell = [&](const Solved& S, const char* what) {
+        std::lock_guard<std::mutex> one(talk);
+        printf("  %-34s %s\n", S.plan->name().c_str(), S.stage == kNo ? "does not fit the limits" : fmt("%s%.2f days", what, S.days).c_str());
+        fflush(stdout);
+    };
+    parallelFor((int)best.size(), [&](int k) {
+        Solved& S = solved[k];
+        S.plan = &plans[best[k]];
+        S.C = std::make_unique<RouteChain>(w, t, *S.plan, calm);
+        S.stage = solveRoughly(*S.C) ? kRough : kNo;
+        S.days = S.C->now.flight / kDay;
+        S.note = S.stage == kNo ? "does not fit the limits" : "(not worked out further)";
+        tell(S, "about ");
+    });
+    auto shorter = [](const Solved& a, const Solved& b) { return (a.stage == kNo) != (b.stage == kNo) ? b.stage == kNo : a.days < b.days; };
+    std::stable_sort(solved.begin(), solved.end(), shorter);
+    int kept = -1;
+    Checked check;
+    for (int from = 0; from < (int)solved.size() && kept < 0; from += 2) {
+        const int to = std::min(from + 2, (int)solved.size());
+        parallelFor(to - from, [&](int i) {
+            Solved& S = solved[from + i];
+            if (S.stage != kRough) return;
+            S.stage = solveFinely(*S.C, *w.force) ? kFine : kNo;
+            S.days = S.C->now.flight / kDay;
+            S.note = S.stage == kNo ? "does not fit the limits" : "";
+            tell(S, "");
+        });
+        std::stable_sort(solved.begin() + from, solved.begin() + to, shorter);
+        for (int k = from; k < to && kept < 0; k++) {
+            Solved& S = solved[k];
+            if (S.stage != kFine) continue;
+            printf("  Straight flight and check: %s...\n", S.plan->name().c_str());
+            check = checkRoute(*S.C);
+            if (check.wrong.empty()) { kept = k; S.stage = kKept; S.note = "PASS, kept"; }
+            else { S.stage = kFailed; S.note = "FAIL: " + check.wrong[0]; }
+        }
+    }
+    say("\nThe same in full physics (29 bodies at 1.5PN, timed burns), %.0f s:\n", lap());
+    std::vector<const RouteChain*> others;
+    for (int k = 0; k < (int)solved.size(); k++) {
+        const Solved& S = solved[k];
+        const RouteChain::State& q = S.C->now;
+        say("  %-34s ", S.plan->name().c_str());
+        if (S.stage == kNo) { say("%s\n", S.note.c_str()); continue; }
+        say("leaves %s, %s%.*f days, push %.2f, on the way %.2f, brake %.2f km/s, arrives %s  %s\n", day(w, q.y[0]).c_str(), S.stage == kRough ? "about " : "", S.stage == kRough ? 0 : 2,
+            S.days, q.push * 1e3, q.middle * 1e3, q.brake * 1e3, day(w, q.y[0] + q.flight).c_str(), S.note.c_str());
+        if (k != kept) others.push_back(S.C.get());
+    }
+    if (kept < 0) { printf("No route within the limits passed its check.\n"); return false; }
+
+    const FlownRoute& r = check.one;
+    say("\n%s in %.3f days: %s (one straight flight, 29 bodies at 1.5PN, timed burns)\n", request.name.c_str(), r.flight() / kDay, solved[kept].plan->name().c_str());
+    describe(say, w, t, check);
+    say("  check: PASS (%.0f s)\n", lap());
+    if (!saveRoute(w, t, check, others, s.viewParkedDays, dir)) return false;
+    if (FILE* f = fopen((dir + "route_summary.txt").c_str(), "w")) { fputs(say.text.c_str(), f); fclose(f); }
+    return true;
+}

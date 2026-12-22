@@ -8,7 +8,25 @@ struct CliOptions;
 
 enum class RunMode { SIM, VIEW };
 enum class LunarDirection { BOTH, PROGRADE, RETROGRADE };
-enum class Target { MOON, MARS, TITAN };
+enum class Target { MOON, MARS, TITAN, TRIP };   // TRIP: any trip, by the general search (TripSettings)
+
+// Any trip: from an orbit around one body to an orbit around another. The search finds the dates, the pushes and the
+// slingshots itself (route_run.cpp). Bodies by name: the planets, the Moon, Io, Europa, Titan, Triton ... (kBodyNames).
+struct TripSettings {
+    std::string from = "Moon", to = "Jupiter";
+    double fromOrbitKm = 100, fromOrbitHighKm = 0;   // the start orbit's lowest and highest altitude. Highest 0: a round
+    double toOrbitKm = 5000, toOrbitHighKm = 0;      // orbit, or if the limits do not allow that one, stretched as needed
+    double maxPushKms = 5.5;            // push out of the start orbit
+    double maxMiddleKms = 1.5;          // all pushes on the way together (deep space and slingshots)
+    double maxBrakeKms = 5.25;          // brake into the target orbit
+    std::string departureWindow = "2027-01-01,2027-12-31";   // UTC dates
+    std::string slingshots = "auto";    // "auto", "none", or the planets that may be used: "Venus,Earth"
+    int minSlingshots = 0, maxSlingshots = 3;
+    double lowestPassKm = 300;          // lowest slingshot (Jupiter to Neptune: 3% of the radius if that is more)
+    double maxFlightYears = 0;          // 0: worked out from the distance
+    double effort = 1;                  // of the route finder: 3 tries three times as many routes
+    int solve = 6;                      // so many of its best plans are solved in full physics
+};
 
 // The values that belong to one destination. main.cpp fills one block per target; the chosen
 // target's block is copied into the flat fields of RunSettings by resolveTarget.
@@ -42,7 +60,8 @@ struct RunSettings {
     TargetSettings moon{ 100, 3.2, 5.25, 6, 7, 10 };
     TargetSettings mars{ 300, 5.5, 5.25, 200, 0, 60 };
     TitanSettings titan;
-    bool rebuildBodies = false;         // Titan: build the bodies file again even if a saved one covers the span
+    TripSettings trip;
+    bool rebuildBodies = false;         // Titan and any trip: simulate the bodies again even if a saved file covers the span
     // Flat values used by the run (from the chosen target's block; the command line may override them).
     double ephemerisDays = 7;
     double frameStepSec = 10;
@@ -56,10 +75,10 @@ struct RunSettings {
 
     // Viewer at start
     double viewSpeed = 5000;
-    double viewParkedDays = 30;           // Titan: days the saved route goes on in the Titan orbit after arrival (0 to 60; SIM)
+    double viewParkedDays = 30;           // Titan and any trip: days the saved route goes on in the target orbit (0 to 60; SIM)
     std::string viewSwarms = "dim";       // dim | hidden | full
     bool viewLightDelay = true;           // the picture as its light reaches the camera (L key)
-    std::string viewCamera = "earth";     // earth | moon | ship
+    std::string viewCamera = "earth";     // a body's name | ship
     double viewCameraDistanceMm = 900;
     std::string viewFrame = "sun";        // interplanetary trip: sun | earth | mars (V key)
     bool viewFineTune = true;             // fine-tune paths (F key)
@@ -71,6 +90,8 @@ struct RunSettings {
     MissionConfig cfg;                    // ADVANCED block (search tuning)
 };
 
+// Sets one line of the trip's settings from "name=value" (the command line). False if there is no such line.
+bool setTripLine(TripSettings& t, const std::string& line);
 // Copies the chosen target's block into the flat fields (automatic ephemeris length included).
 RunSettings resolveTarget(const RunSettings& s);
 // Problems with the settings, one line each (empty if none).

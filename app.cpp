@@ -1,6 +1,7 @@
 // The windowed viewer: plays back a saved route, and searches a new one from the frame on screen (key 1).
 #include "app.h"
 #include "body_rotation.h"
+#include "route_trip.h"
 #include "search.h"
 #include "solar_system_data.h"
 #include "text.h"
@@ -24,13 +25,13 @@
 
 namespace {
 
-constexpr int kSun = 0, kEarth = 3, kMars = 4, kSaturn = 6, kMoon = 9, kTitan = 16;
+constexpr int kSun = 0, kEarth = 3, kMars = 4, kJupiter = 5, kSaturn = 6, kMoon = 9, kTitan = 16;
 constexpr int kShip = 99;   // as a camera target
 
-// What the camera can follow.
-const struct { int key, id; const char* name; } kCameraTargets[] = {
-    { GLFW_KEY_E, kEarth, "Earth" }, { GLFW_KEY_M, kMoon, "Moon" }, { GLFW_KEY_S, kShip, "ship" }, { GLFW_KEY_A, kMars, "Mars" },
-    { GLFW_KEY_U, kSun, "Sun" }, { GLFW_KEY_G, kSaturn, "Saturn" }, { GLFW_KEY_N, kTitan, "Titan" },
+// What the camera can follow. C goes through the bodies of the route.
+const struct { int key, id; } kCameraTargets[] = {
+    { GLFW_KEY_E, kEarth }, { GLFW_KEY_M, kMoon }, { GLFW_KEY_S, kShip }, { GLFW_KEY_A, kMars }, { GLFW_KEY_U, kSun },
+    { GLFW_KEY_J, kJupiter }, { GLFW_KEY_G, kSaturn }, { GLFW_KEY_N, kTitan },
 };
 // Playback speeds of [ and ], multiples of real time.
 const double kSpeeds[] = { 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
@@ -134,11 +135,12 @@ private:
     std::vector<float4> shadowsOn(int body, const Instant& now, double reach, double least, bool fullOnly) const;
     int lastRouteVertex(double t) const;
 
-    bool interplanetary() const { return cfg.targetId != cfg.moonId; }
+    bool interplanetary() const { return route.general() || cfg.targetId != cfg.moonId; }
+    int startBody() const { return route.general() ? route.from : cfg.earthId; }
     int cameraTarget() const { return focus == kShip && !route.loaded ? kEarth : focus; }
     // The body everything is drawn around: V's choice, or on a Moon trip T / Y's.
-    int frameBody() const { return !interplanetary() ? moonTripFrame : frameMode == 2 ? kEarth : frameMode == 3 ? cfg.targetId : kSun; }
-    const char* frameName() const { return frameMode == 1 ? "Sun" : frameMode == 2 ? "Earth" : targetName(cfg); }
+    int frameBody() const { return interplanetary() ? frames[frameAt] : moonTripFrame; }
+    const char* frameName() const { return kBodyNames[frameBody()]; }
     std::string dateOf(double frame) const { return calendarAll(bodies.epochJD + (bodies.frame0OffsetSec + frame * eph.dt) / 86400.0); }
 
     const CliOptions& cli;
@@ -163,7 +165,8 @@ private:
     bool paused = false;
     bool lightDelay = false;                  // L
     int focus = kEarth;                       // camera target
-    int frameMode = 1;                        // V, interplanetary trips: 1 Sun, 2 Earth, 3 the target
+    std::vector<int> frames{ kSun };          // V, interplanetary trips: the Sun, the start and the target
+    size_t frameAt = 0;
     int moonTripFrame = kEarth;               // T / Y, Moon trip
     int swarmMode = 0;                        // H: 0 dim, 1 hidden, 2 full brightness
     bool showFine = true, showMarkers = true; // F, B
@@ -194,8 +197,8 @@ bool Viewer::load() {
     if (route.load(outDir, eph, cfg)) {
         playback = route.startFrame;
         // Searching again (key 1) keeps the saved route's orbits unless the command line sets them.
-        applyOrbitAltitudes(cfg, route.parkingAltKm, route.lunarAltKm);
-        printf("Playing back the saved route. Press 1 to search again from the frame on screen.\n");
+        if (!route.general()) applyOrbitAltitudes(cfg, route.parkingAltKm, route.lunarAltKm);
+        printf("Playing back the saved route.%s\n", route.general() ? "" : " Press 1 to search again from the frame on screen.");
     } else {
         printf("\nNo saved route: press 1 to search one from the frame on screen.\n");
     }
@@ -206,7 +209,13 @@ bool Viewer::load() {
     if (cli.speed > 0) speed = cli.speed;
     else if (route.loaded && route.flightHours > 0) speed = route.flightHours * 3600.0 / 60.0;
     if (cli.focus >= 0) { focus = cli.focus; moonTripFrame = focus == kShip ? kEarth : focus; }
-    if (cli.frameMode >= 0) frameMode = cli.frameMode;
+    const int start = startBody();
+    for (int body : { planetOf(start), start, route.general() ? planetOf(cfg.targetId) : cfg.targetId, cfg.targetId })
+        if (std::find(frames.begin(), frames.end(), body) == frames.end()) frames.push_back(body);
+    if (const int body = cli.frame == kTargetFrame ? cfg.targetId : cli.frame; body >= 0) {
+        if (std::find(frames.begin(), frames.end(), body) == frames.end()) frames.push_back(body);
+        frameAt = std::find(frames.begin(), frames.end(), body) - frames.begin();
+    }
     swarmMode = cli.swarmMode;
     lightDelay = cli.lightDelay;
     showMarkers = cli.showMarkers;
@@ -323,14 +332,23 @@ bool Viewer::pressed(int key) {
 void Viewer::handleInputs() {
     if (pressed(GLFW_KEY_ESCAPE)) glfwSetWindowShouldClose(window, true);
     for (auto& t : kCameraTargets) if (pressed(t.key)) focus = t.id;
+    if (pressed(GLFW_KEY_C) && route.loaded) {       // the start, every slingshot, the target, the ship, and again
+        std::vector<int> stops = route.stops(cfg);
+        stops.push_back(kShip);
+        const auto at = std::find(stops.begin(), stops.end(), focus);
+        focus = at == stops.end() || at + 1 == stops.end() ? stops[0] : at[1];
+    }
     if (pressed(GLFW_KEY_X)) goToEclipse();
-    if (pressed(GLFW_KEY_1) && !searchThread.joinable()) startSearch();
+    if (pressed(GLFW_KEY_1) && !searchThread.joinable()) {
+        if (!route.general()) startSearch();
+        else { notice = "1 searches Moon and Mars routes only: this trip is searched with SIM (main.cpp)"; noticeUntil = glfwGetTime() + 4; }
+    }
 
-    // The body everything is drawn around. Interplanetary trip: Sun -> Earth -> target -> Sun. Moon trip: Earth or Sun.
+    // The body everything is drawn around. Interplanetary trip: Sun -> start -> target -> Sun. Moon trip: Earth or Sun.
     if (pressed(GLFW_KEY_T)) moonTripFrame = kEarth;
     if (pressed(GLFW_KEY_Y)) moonTripFrame = kSun;
     if (pressed(GLFW_KEY_V)) {
-        if (interplanetary()) frameMode = frameMode % 3 + 1;
+        if (interplanetary()) frameAt = (frameAt + 1) % frames.size();
         else printf("V: the Moon trip uses T / Y for its trails.\n");
     }
 
@@ -465,7 +483,7 @@ void Viewer::advancePlayback(double wallSec) {
     if (playback >= playbackEnd()) playback = route.loaded ? route.startFrame : 0;
 }
 
-// In frames: the end of the bodies file, or (Titan) of the parked month saved with the route.
+// In frames: the end of the bodies file, or of the parked days saved with the route.
 double Viewer::playbackEnd() const {
     const double end = eph.numFrames;
     return route.loaded && route.playEndT > 0 ? std::min(end, route.playEndT / eph.dt) : end;
@@ -483,8 +501,7 @@ std::string Viewer::titleText() {
     }
     // Which body the camera follows and how high above it.
     const int id = cameraTarget();
-    const char* name = "body";
-    for (auto& t : kCameraTargets) if (t.id == id) name = t.name;
+    const char* name = id == kShip ? "ship" : kBodyNames[id];
     const double km = id == kShip ? camera.distance * 1000.0 : (camera.distance - camera.minDistance) * 1000.0 + 1.0;
     const char* up = id == kShip ? "away" : "up";
     const std::string cam = km < 10000 ? fmt(" | camera: %s, %.1f km %s", name, km, up) : fmt(" | camera: %s, %.0f Mm %s", name, km / 1000, up);
@@ -499,11 +516,13 @@ std::string Viewer::titleText() {
 std::string Viewer::routeTitle() const {
     const ViewerRoute& r = route;
     auto kst = [&](double frame) { const std::string d = dateOf(frame); return d.substr(0, d.find(" (")); };
-    std::string s = "ROUTE | departs " + kst(r.startFrame) + " | flight " +
+    std::string s = "ROUTE" + (r.general() ? std::string(" ") + kBodyNames[r.from] + " to " + kBodyNames[r.to] : "") + " | departs " + kst(r.startFrame) + " | flight " +
                     (interplanetary() ? fmt("%.1f d", r.flightHours / 24.0) : fmt("%.2f h", r.flightHours));
-    s += fmt(" | orbits %.0f -> %.0f km | push %.1f m/s", r.parkingAltKm >= 0 ? r.parkingAltKm : 185.0, r.lunarAltKm >= 0 ? r.lunarAltKm : 100.0,
-             r.pushMs);
-    if (r.burn3Start >= 0) s += fmt(" | middle push %.1f m/s | Earth pass %.1f km", r.middleMs, r.passAltKm);
+    auto orbit = [](double low, double high) { return high > low + 1 ? fmt("%.0f x %.0f", low, high) : fmt("%.0f", low); };
+    s += " | orbits " + orbit(r.parkingAltKm >= 0 ? r.parkingAltKm : 185, r.parkingHighKm) + " -> " + orbit(r.lunarAltKm >= 0 ? r.lunarAltKm : 100, r.targetHighKm) + " km";
+    s += fmt(" | push %.1f m/s", r.pushMs);
+    if (!r.wayBurns.empty()) s += fmt(" | %s %.1f m/s", r.wayBurns.size() > 1 ? "on the way" : "middle push", r.middleMs);
+    for (const auto& p : r.slingshots) s += fmt(" | %s pass %.1f km", kBodyNames[p.body], p.altKm);
     s += fmt(" | brake %.1f m/s", r.brakeMs);
     if (!r.gradual) s += " | INSTANT burns (route saved by an older version: press 1 to search again)";
     if (!r.verified) s += " | VERIFY FAILED";
@@ -514,16 +533,19 @@ std::string Viewer::routeTitle() const {
         if (t >= from && t < to) s += fmt(" | BURNING %s, %.0f s left", what, ceil(to - t));
     };
     if (r.gradual) { burning("push", r.burn1Start, r.burn1End); burning("brake", r.burn2Start, r.burn2End); }
-    if (r.burn3Start >= 0) burning("middle push", r.burn3Start, r.burn3End);
-    if (r.inOrbitT > 0 && t >= r.inOrbitT && r.parkedDays > 0)
-        s += fmt(" | IN TITAN ORBIT, day %.0f of %.0f", std::min(floor((t - r.inOrbitT) / 86400.0) + 1, ceil(r.parkedDays)), ceil(r.parkedDays - 1e-6));
+    for (const auto& b : r.wayBurns) burning(b.body < 0 ? "middle push" : "at the slingshot", b.start, b.end);
+    if (r.inOrbitT > 0 && t >= r.inOrbitT && r.parkedDays > 0) {
+        std::string target = kBodyNames[cfg.targetId];
+        for (char& c : target) c = (char)toupper((unsigned char)c);
+        s += fmt(" | IN %s ORBIT, day %.0f of %.0f", target.c_str(), std::min(floor((t - r.inOrbitT) / 86400.0) + 1, ceil(r.parkedDays)), ceil(r.parkedDays - 1e-6));
+    }
     return s;
 }
 
 // Which seed a Titan route came from, and how much later or earlier the other one's route arrives.
 std::string Viewer::seedText() const {
     const ViewerRoute& r = route;
-    if (!r.denseRoute) return "";
+    if (!r.denseRoute || r.general()) return "";
     std::string s = r.fromSwarm ? " | swarm search A/B/C + fine-tune" : " | designer seed + fine-tune";
     if (r.swarmInOrbitT > 0 && r.designerInOrbitT > 0) {
         const double h = (r.fromSwarm ? 1 : -1) * (r.designerInOrbitT - r.swarmInOrbitT) / 3600.0;
@@ -558,7 +580,7 @@ int Viewer::lastRouteVertex(double t) const {
     return (int)(after - P.routeVerts.begin()) - 1;
 }
 
-// The ship. A Titan route (dense route line): on the drawn line between its two vertices around this instant, in
+// The ship. A Titan route or one of the general search (dense route line): on the drawn line between its two vertices around this instant, in
 // the line's drawing frame, so the marker sits on the line however sharp the bend; elsewhere, and on other
 // routes, between the stored frames.
 double3 Viewer::shipAt(const Instant& now) const {
@@ -657,38 +679,38 @@ void Viewer::drawPicture(const Instant& now) {
     renderer.draw(s, projection, view);
 }
 
-// Rings facing the camera. Colour ids: 47 / 48 ghosts, 50 + id bodies, 61 / 62 events, 63 Titan.
+// Rings facing the camera. Colour ids: 47 / 48 ghosts, 50 + id bodies, 61 / 62 events, 63 a smaller moon the trip visits.
 void Viewer::addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 eye, double mmPerPx) const {
     if (interplanetary() && route.loaded) {
         // Something that was at p at time t, where it was relative to the frame body then.
         const int frame = frameBody();
         const double3 frameNow = bodyAt(frame, now);
         auto placed = [&](double3 p, double t) { return p - bodyAt(frame, t) + frameNow - origin; };
-        // Faint ghosts at the ends of the route: Earth at launch and the target at the brake.
+        // Faint ghosts at the ends of the route: the start at the push and the target at the brake.
         auto ghost = [&](int body, double t, float color) {
             const double3 p = placed(bodyAt(body, t), t);
             s.rings.push_back({ toFloat(p), (float)std::max(1.5 * bodies.radius[body], 9.0 * distanceTo(eye, p) * mmPerPx), color });
         };
-        ghost(cfg.earthId, route.departure(eph.dt), 47.0f);
+        ghost(startBody(), route.departure(eph.dt), 47.0f);
         ghost(cfg.targetId, route.arrival(eph.dt), 48.0f);
-        // Titan route: the ship at the middle push and at the Earth pass, a fixed 8 pixels.
+        // The ship at the pushes on the way and at the slingshots, a fixed 8 pixels.
         auto event = [&](double t, float color) {
             double3 p;
             if (t < 0 || !route.positionAt(t, p)) return;
             p = placed(p, t);
             s.rings.push_back({ toFloat(p), (float)(8.0 * distanceTo(eye, p) * mmPerPx), color });
         };
-        if (route.burn3Start >= 0) event(0.5 * (route.burn3Start + route.burn3End), 61.0f);
-        event(route.passTime, 62.0f);
+        for (const auto& b : route.wayBurns) if (b.body < 0) event(0.5 * (b.start + b.end), 61.0f);
+        for (const auto& p : route.slingshots) event(p.t, 62.0f);
     }
-    // Body markers: Titan (as the target), the Sun, the planets and the Moon, when drawn smaller than 3 pixels across.
+    // Body markers: the Sun, the planets, the Moon and the moons the trip visits, when drawn smaller than 3 pixels across.
     if (!showMarkers) return;
     auto marker = [&](int id, float color) {
         const double3 p = bodyAt(id, now) - origin;
         const double pixel = distanceTo(eye, p) * mmPerPx;
         if (pixel > 0 && bodies.radius[id] / pixel < 1.5) s.rings.push_back({ toFloat(p), (float)(5.0 * pixel), color });
     };
-    if (cfg.targetId == kTitan) marker(kTitan, 63.0f);
+    for (int id : { startBody(), cfg.targetId }) if (id > kMoon) marker(id, 63.0f);
     for (int id = kSun; id <= kMoon; id++) marker(id, 50.0f + id);
 }
 

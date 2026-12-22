@@ -1,22 +1,39 @@
 #include "viewer_route.h"
+#include "route_trip.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <map>
 
 bool ViewerRoute::readInfo(const std::string& file) {
     const std::map<std::string, double*> numbers = {
         { "flightHours", &flightHours }, { "pushMs", &pushMs }, { "brakeMs", &brakeMs },
         { "burn1Start", &burn1Start }, { "burn1End", &burn1End }, { "burn2Start", &burn2Start }, { "burn2End", &burn2End },
-        { "burn3Start", &burn3Start }, { "burn3End", &burn3End }, { "parkingAltKm", &parkingAltKm }, { "lunarAltKm", &lunarAltKm },
-        { "passTime", &passTime }, { "middleMs", &middleMs }, { "passAltKm", &passAltKm },
+        { "parkingAltKm", &parkingAltKm }, { "lunarAltKm", &lunarAltKm }, { "parkingHighKm", &parkingHighKm }, { "targetHighKm", &targetHighKm },
+        { "middleMs", &middleMs },
         { "swarmInOrbitT", &swarmInOrbitT }, { "designerInOrbitT", &designerInOrbitT },
         { "inOrbitT", &inOrbitT }, { "playEndT", &playEndT }, { "parkedDays", &parkedDays },
     };
     const std::map<std::string, int*> integers = {
         { "startFrame", &startFrame }, { "verified", &verified }, { "gradual", &gradual },
-        { "denseRoute", &denseRoute }, { "fromSwarm", &fromSwarm },
+        { "denseRoute", &denseRoute }, { "fromSwarm", &fromSwarm }, { "from", &from }, { "to", &to },
+    };
+    // The pushes and slingshots on the way: one after another in a route of the general search, one of each (with the
+    // names burn3 and pass) in a Titan route.
+    WayBurn push{ -1, -1, -1, 0 };
+    Slingshot pass{ 3, -1, 0 };
+    const std::map<std::string, std::function<void(double)>> onTheWay = {
+        { "wayBurn", [&](double v) { wayBurns.push_back({ (int)v, -1, -1, 0 }); } },
+        { "wayBurnStart", [&](double v) { if (!wayBurns.empty()) wayBurns.back().start = v; } },
+        { "wayBurnEnd", [&](double v) { if (!wayBurns.empty()) wayBurns.back().end = v; } },
+        { "wayBurnMs", [&](double v) { if (!wayBurns.empty()) wayBurns.back().ms = v; } },
+        { "slingshot", [&](double v) { slingshots.push_back({ (int)v, -1, 0 }); } },
+        { "slingshotTime", [&](double v) { if (!slingshots.empty()) slingshots.back().t = v; } },
+        { "slingshotAltKm", [&](double v) { if (!slingshots.empty()) slingshots.back().altKm = v; } },
+        { "burn3Start", [&](double v) { push.start = v; } }, { "burn3End", [&](double v) { push.end = v; } },
+        { "passTime", [&](double v) { pass.t = v; } }, { "passAltKm", [&](double v) { pass.altKm = v; } },
     };
     FILE* f = fopen(file.c_str(), "r");
     if (!f) return false;
@@ -25,8 +42,11 @@ bool ViewerRoute::readInfo(const std::string& file) {
     while (fscanf(f, "%63s %lf", key, &v) == 2) {
         if (auto n = numbers.find(key); n != numbers.end()) *n->second = v;
         else if (auto i = integers.find(key); i != integers.end()) *i->second = (int)v;
+        else if (auto w = onTheWay.find(key); w != onTheWay.end()) w->second(v);
     }
     fclose(f);
+    if (push.start >= 0) { push.ms = middleMs; wayBurns.push_back(push); }
+    if (pass.t >= 0) slingshots.push_back(pass);
     return true;
 }
 
@@ -53,6 +73,15 @@ bool ViewerRoute::load(const std::string& dir, const Ephemeris& eph, const Missi
     printf("Route loaded: start frame %d, flight %.2f h, push %.1f m/s, brake %.1f m/s%s%s\n", startFrame, flightHours, pushMs, brakeMs,
            gradual ? ", timed burns" : ", instant burns", verified ? "" : " (verify FAILED)");
     return true;
+}
+
+std::vector<int> ViewerRoute::stops(const MissionConfig& cfg) const {
+    const int start = general() ? from : cfg.earthId, target = general() ? to : cfg.targetId;
+    std::vector<int> all{ start, planetOf(start) };
+    for (const Slingshot& s : slingshots) all.push_back(s.body);
+    all.push_back(planetOf(target)); all.push_back(target);
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    return all;
 }
 
 // The route line from the stored frames, in pieces that fit a slot (each starts where the last one ended).
@@ -112,10 +141,11 @@ bool ViewerRoute::positionAt(double t, double3& p) const {
     return false;
 }
 
-// Interplanetary trip: around a planet, swarm paths fade out beyond three spheres of influence.
-static double fadeRadius(const MissionConfig& cfg, int body) {
-    if (cfg.targetId == cfg.moonId) return 0;
-    return body == cfg.earthId ? 3 * 924.0 : body == cfg.targetId ? 3 * cfg.targetSphereRadius : 0;
+// Interplanetary trip: around a planet or moon, swarm paths fade out beyond three of its spheres of influence.
+static double fadeRadius(const ViewerRoute& r, const Ephemeris& eph, const MissionConfig& cfg, int body) {
+    if ((!r.general() && cfg.targetId == cfg.moonId) || body <= kSunId) return 0;
+    const int parent = parentOf(body);
+    return 3 * norm(eph.bodyPos(body, 0) - eph.bodyPos(parent, 0)) * pow(eph.mass[body] / eph.mass[parent], 0.4);
 }
 // The shader's smoothstep from R to 1.5 R.
 static double fadeFactor(double R, double x) {
@@ -132,13 +162,13 @@ PathSet buildPaths(const ViewerRoute& r, const Ephemeris& eph, const MissionConf
     const double tMax = (eph.numFrames - 1) * eph.dt;
     auto bodyAt = [&](int j, double t) { double3 p, v; fullSample(E, j, t, p, v); return p; };
     const double3 bodyNow = bodyAt(body, now), prevNow = prevBody >= 0 ? bodyAt(prevBody, now) : bodyNow;
-    const double prevFade = fadeRadius(cfg, prevBody);
+    const double prevFade = fadeRadius(r, eph, cfg, prevBody);
 
     vertices.assign(3 * N, make_float4(0, 0, 0, 0));
     PathSet s;
     s.t.assign(N, 0.0); s.rel.assign(N, make_double3(0, 0, 0));
     s.body = body;
-    s.fadeRadius = (float)fadeRadius(cfg, body);
+    s.fadeRadius = (float)fadeRadius(r, eph, cfg, body);
     s.count = std::min((int)r.paths.size(), SWARM_SIZE);
     // A backward path of an interplanetary trip that arrives on another day than the route lies along the
     // target's path at its own date: drawn only at full brightness (H). A route that was made shorter after the
