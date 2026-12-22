@@ -15,13 +15,14 @@ __global__ void benchEngineKernel(NavTable nav, MissionConfig cfg, int n, double
     double dv1 = 3.10e-3 + 0.10e-3 * ((i * 7919) % n) / (double)n;
     double3 rad = cos(th) * U + sin(th) * V, tan_ = -sin(th) * U + cos(th) * V;
     ShipState s; s.t = t0; s.r = earthP + cfg.parkingRadius * rad; s.v = earthV + (vCirc + dv1) * tan_;
+    NearState at;
+    f.sample(s.t, at);
     int k = 0;
     while (true) {
-        double h = chooseStep(nav, s, 1, cfg.stepEta, cfg.stepMaxK, t0, tEnd);
+        double h = chooseStep(nav, at, s, 1, cfg.stepEta, cfg.stepMaxK, t0, tEnd);
         if (h == 0.0) break;
-        rk4Step(f, s, h); k++;
-        double rE, rM; earthTargetDistances(nav, s, rE, rM);
-        if (rE < cfg.earthRadius || rM < cfg.targetRadius) break;
+        rk4Step(f, s, at, h); k++;
+        if (norm(s.r - at.p[NB_EARTH]) < cfg.earthRadius || norm(s.r - at.p[nav.target]) < cfg.targetRadius) break;
     }
     steps[i] = k;
     finalPos[i] = s.r;

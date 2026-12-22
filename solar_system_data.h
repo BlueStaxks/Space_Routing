@@ -29,6 +29,3 @@ std::string calendarTDB(double jd);
 double tdbMinusUtc(double jdTdb);
 // "YYYY-MM-DD hh:mm:ss KST (hh:mm:ss UTC, hh:mm:ss TDB)" for a TDB Julian date.
 std::string calendarAll(double jdTdb);
-
-// Default data for new ephemerides.
-static const char* kDefaultBodyFile = "data/bodies_2026-01-01.txt";

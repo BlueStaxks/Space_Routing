@@ -1,7 +1,6 @@
 // Headless commands: no window, no OpenGL. Run with the project folder as the working directory.
 #include "headless.h"
 #include "solar_system_data.h"
-#include "globals.h"
 #include "ephemeris.h"
 #include "checks.h"
 #include "bench_engine.h"
@@ -24,7 +23,7 @@ static void printUsage() {
            "  (no arguments)          run the SETTINGS block at the top of main.cpp (SIM or VIEW)\n"
            "  --viewer                windowed viewer on --out-dir (default out/) and --ephemeris\n"
            "  --headless              run without a window, then one of:\n"
-           "    --check kepler|roundtrip|forcesplit|mercury|finiteburn|all\n"
+           "    --check kepler|roundtrip|forcesplit|bodysum|mercury|planes|lambert|matcher|planetilt|arrival|finiteburn|horizons|horizons-at|all\n"
            "    --bench engine        GPU throughput of the RK4 propagator\n"
            "    --bench swarm         run both swarms at --start-frame, with their checks\n"
            "    --bench match         swarms + matcher, prints the best seeds\n"
@@ -46,7 +45,8 @@ static void printUsage() {
            "  --frame-step S          stored ephemeris frame step for --generate-ephemeris (default 10 s)\n"
            "  --saturn-j2             --generate-ephemeris with Saturn's flattening (J2)\n"
            "  --titan-seed FILE       fly a tools/route_designer.py Titan seed (FILE.seed.txt) in the full force model and close it\n"
-           "  --titan-timed FILE      from a --titan-seed result: timed burns, one-flight fine-tune, 10-orbit check\n");
+           "  --titan-swarm FILE      swarm search for a Titan seed (GPU), on the dates of a designer FILE.seed.txt\n"
+           "  --titan-timed FILE      from a --titan-seed or --titan-swarm result: timed burns, one-flight fine-tune, 10-orbit check\n");
 }
 
 bool parseCli(int argc, char** argv, CliOptions& o) {
@@ -56,43 +56,49 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
             if (i + 1 >= argc) { printf("Missing value after %s\n", a.c_str()); return false; }
             dst = argv[++i]; return true;
         };
+        std::string v;
+        auto number = [&](double& dst) { if (!next(v)) return false; dst = atof(v.c_str()); return true; };
+        auto integer = [&](int& dst) { if (!next(v)) return false; dst = atoi(v.c_str()); return true; };
         if (a == "--headless") o.headless = true;
         else if (a == "--search") o.search = true;
         else if (a == "--bench") { if (!next(o.bench)) return false; }
         else if (a == "--check") { if (!next(o.check)) return false; }
-        else if (a == "--start-frame") { std::string v; if (!next(v)) return false; o.startFrame = atoi(v.c_str()); }
-        else if (a == "--auto-exit") { std::string v; if (!next(v)) return false; o.autoExit = atof(v.c_str()); }
+        else if (a == "--start-frame") { if (!integer(o.startFrame)) return false; }
+        else if (a == "--auto-exit") { if (!number(o.autoExit)) return false; }
         else if (a == "--screenshot") { if (!next(o.screenshot)) return false; }
-        else if (a == "--light-delay") { std::string v; if (!next(v)) return false; o.lightDelayOpt = v == "off" ? 0 : 1; }
-        else if (a == "--cam-yaw") { std::string v; if (!next(v)) return false; o.camYawDeg = atof(v.c_str()); }
-        else if (a == "--cam-pitch") { std::string v; if (!next(v)) return false; o.camPitchDeg = atof(v.c_str()); }
-        else if (a == "--frame") { std::string v; if (!next(v)) return false; o.frameMode = v == "sun" ? 1 : v == "earth" ? 2 : v == "mars" || v == "titan" || v == "target" ? 3 : -1;
-            if (o.frameMode < 0) { fprintf(stderr, "--frame must be sun, earth, mars, titan or target\n"); return false; } }
-        else if (a == "--focus") { std::string v; if (!next(v)) return false; o.focus = v == "moon" ? 9 : v == "earth" ? 3 : v == "ship" ? 99 : v == "mars" ? 4 : v == "saturn" ? 6 : v == "titan" ? 16 : 0; }
+        else if (a == "--light-delay") { if (!next(v)) return false; o.lightDelay = v != "off"; o.lightDelayOpt = o.lightDelay; }
+        else if (a == "--cam-yaw") { if (!number(o.camYawDeg)) return false; }
+        else if (a == "--cam-pitch") { if (!number(o.camPitchDeg)) return false; }
+        else if (a == "--frame") {
+            if (!next(v)) return false;
+            o.frameMode = v == "sun" ? 1 : v == "earth" ? 2 : v == "mars" || v == "titan" || v == "target" ? 3 : -1;
+            if (o.frameMode < 0) { fprintf(stderr, "--frame must be sun, earth, mars, titan or target\n"); return false; }
+        }
+        else if (a == "--focus") { if (!next(v)) return false; o.focus = v == "moon" ? 9 : v == "earth" ? 3 : v == "ship" ? 99 : v == "mars" ? 4 : v == "saturn" ? 6 : v == "titan" ? 16 : 0; }
         else if (a == "--run-settings") o.runSettings = true;
         else if (a == "--viewer") {}
         else if (a == "--mode") { if (!next(o.mode)) return false; }
         else if (a == "--push-kst") { if (!next(o.pushKst)) return false; }
-        else if (a == "--parking-alt-km") { std::string v; if (!next(v)) return false; o.parkingAltKm = atof(v.c_str()); }
+        else if (a == "--parking-alt-km") { if (!number(o.parkingAltKm)) return false; }
         else if (a == "--target") {
-            std::string v; if (!next(v)) return false;
+            if (!next(v)) return false;
             if (v == "moon") setTarget(o.cfg, TARGET_MOON);
             else if (v == "mars") setTarget(o.cfg, TARGET_MARS);
             else if (v == "titan") setTarget(o.cfg, TARGET_TITAN);
             else { printf("--target must be moon, mars or titan\n"); return false; }
         }
-        else if (a == "--lunar-alt-km" || a == "--target-alt-km") { std::string v; if (!next(v)) return false; o.lunarAltKm = atof(v.c_str()); }
-        else if (a == "--speed") { std::string v; if (!next(v)) return false; o.speed = atof(v.c_str()); }
-        else if (a == "--cam-distance") { std::string v; if (!next(v)) return false; o.camDistance = atof(v.c_str()); }
-        else if (a == "--playback-frame") { std::string v; if (!next(v)) return false; o.playbackFrame = atoi(v.c_str()); }
+        else if (a == "--lunar-alt-km" || a == "--target-alt-km") { if (!number(o.lunarAltKm)) return false; }
+        else if (a == "--speed") { if (!number(o.speed)) return false; }
+        else if (a == "--cam-distance") { if (!number(o.camDistance)) return false; }
+        else if (a == "--playback-frame") { if (!integer(o.playbackFrame)) return false; }
         else if (a == "--generate-ephemeris") { o.generate = true; o.headless = true; }
-        else if (a == "--start-day") { std::string v; if (!next(v)) return false; o.startDay = atof(v.c_str()); }
+        else if (a == "--start-day") { if (!number(o.startDay)) return false; }
         else if (a == "--saturn-j2") o.saturnJ2 = 1;
         else if (a == "--titan-seed") { if (!next(o.titanSeed)) return false; o.headless = true; }
         else if (a == "--titan-timed") { if (!next(o.titanTimed)) return false; o.headless = true; }
         else if (a == "--titan-swarm") { if (!next(o.titanSwarm)) return false; o.headless = true; }
-        else if (a == "--frame-step") { std::string v; if (!next(v)) return false; o.frameStep = atof(v.c_str()); }
-        else if (a == "--days") { std::string v; if (!next(v)) return false; o.days = atof(v.c_str()); }
+        else if (a == "--frame-step") { if (!number(o.frameStep)) return false; }
+        else if (a == "--days") { if (!number(o.days)) return false; }
         else if (a == "--out") { if (!next(o.genOut)) return false; }
         else if (a == "--bodies") { if (!next(o.bodies)) return false; }
         else if (a == "--horizons") { if (!next(o.horizons)) return false; }
@@ -141,6 +147,10 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
     printf("Bodies: %s, frame 0 = %s\n", bodies.source.c_str(), calendarAll(bodies.epochJD + bodies.frame0OffsetSec / 86400.0).c_str());
 
     int rc = 0;
+    if (o.search && (o.startFrame < 0 || o.startFrame >= eph.numFrames)) {
+        printf("--start-frame must be 0 to %d\n", eph.numFrames - 1);
+        return 1;
+    }
     if (o.search) {
         RouteResult r = runRouteSearch(eph, cfg, o.startFrame, o.outDir, [](const std::string& st) { printf("[search] %s\n", st.c_str()); });
         if (r.found) {
@@ -154,8 +164,7 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
                          calendarAll(jd0).c_str(), calendarAll(jd0 + g.tau1 / 86400.0).c_str(),
                          calendarAll(jd0 + (g.tBrake - T0) / 86400.0).c_str(),
                          calendarAll(jd0 + r.verifyFlightTime / 86400.0).c_str());
-            } else
-            snprintf(line, sizeof(line), "departure (push)  %s\narrival (brake)   %s\n",
+            } else snprintf(line, sizeof(line), "departure (push)  %s\narrival (brake)   %s\n",
                      calendarAll(jd0).c_str(), calendarAll(jd0 + r.verifyFlightTime / 86400.0).c_str());
             printf("%s", line);
             if (FILE* f = fopen((o.outDir + "route_summary.txt").c_str(), "a")) { fputs(line, f); fclose(f); }
@@ -165,21 +174,22 @@ int runHeadless(const CliOptions& o, const BodySet& bodies) {
     else if (!o.check.empty()) {
         std::string all, r;
         bool any = false;
-        auto run = [&](const char* name, int code) { all += r; rc |= code; any = true; (void)name; };
-        if (o.check == "kepler" || o.check == "all") run("kepler", checkKepler(eph, cfg, r));
-        if (o.check == "roundtrip" || o.check == "all") run("roundtrip", checkRoundTrip(eph, cfg, r));
-        if (o.check == "forcesplit" || o.check == "all") run("forcesplit", checkForceSplit(eph, cfg, r));
-        if (o.check == "mercury" || o.check == "all") run("mercury", checkMercury(cfg, r));
-        if (o.check == "planes" || o.check == "all") run("planes", checkPlanes(eph, cfg, r));
-        if (o.check == "lambert" || o.check == "all") run("lambert", checkLambert(r));
-        if (o.check == "horizons-at") run("horizons-at", checkHorizonsAt(eph, o.bodies, o.horizons, r));
-        if (o.check == "matcher" || o.check == "all") run("matcher", checkMatcher(eph, cfg, o.startFrame, r));
+        auto run = [&](int code) { all += r; rc |= code; any = true; };
+        if (o.check == "kepler" || o.check == "all") run(checkKepler(eph, cfg, r));
+        if (o.check == "roundtrip" || o.check == "all") run(checkRoundTrip(eph, cfg, r));
+        if (o.check == "forcesplit" || o.check == "all") run(checkForceSplit(eph, cfg, r));
+        if (o.check == "bodysum" || o.check == "all") run(checkBodySum(eph, r));
+        if (o.check == "mercury" || o.check == "all") run(checkMercury(r));
+        if (o.check == "planes" || o.check == "all") run(checkPlanes(eph, cfg, r));
+        if (o.check == "lambert" || o.check == "all") run(checkLambert(r));
+        if (o.check == "horizons-at") run(checkHorizonsAt(eph, o.bodies, o.horizons, r));
+        if (o.check == "matcher" || o.check == "all") run(checkMatcher(eph, cfg, o.startFrame, r));
         if (o.check == "planetilt" || (o.check == "all" && !targetOrbitsOrigin(eph, cfg, o.startFrame)))
-            run("planetilt", checkPlaneTilt(eph, cfg, o.startFrame, r));
+            run(checkPlaneTilt(eph, cfg, o.startFrame, r));
         if (o.check == "arrival" || (o.check == "all" && !targetOrbitsOrigin(eph, cfg, o.startFrame)))
-            run("arrival", checkTargetArrival(eph, cfg, o.startFrame, r));
-        if (o.check == "all" && std::filesystem::exists(o.horizons)) run("horizons", checkHorizons(o.bodies, o.horizons, r));
-        if (o.check == "finiteburn" || o.check == "all") run("finiteburn", checkFiniteBurn(eph, cfg, o.startFrame, r));
+            run(checkTargetArrival(eph, cfg, o.startFrame, r));
+        if (o.check == "all" && std::filesystem::exists(o.horizons)) run(checkHorizons(o.bodies, o.horizons, r));
+        if (o.check == "finiteburn" || o.check == "all") run(checkFiniteBurn(eph, cfg, o.startFrame, r));
         if (!any) { printf("Unknown check: %s\n", o.check.c_str()); return 2; }
         saveReport(o, "check_" + o.check, all);
     }

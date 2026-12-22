@@ -9,6 +9,9 @@
 #define HD
 #endif
 
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kDeg = 180.0 / kPi;   // degrees per radian
+
 HD inline double3 operator+(double3 a, double3 b) { return make_double3(a.x + b.x, a.y + b.y, a.z + b.z); }
 HD inline double3 operator-(double3 a, double3 b) { return make_double3(a.x - b.x, a.y - b.y, a.z - b.z); }
 HD inline double3 operator-(double3 a) { return make_double3(-a.x, -a.y, -a.z); }

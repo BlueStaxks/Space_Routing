@@ -113,7 +113,6 @@
     <CudaCompile Include="swarm_backward.cu" />
     <CudaCompile Include="swarm_forward.cu" />
     <CudaCompile Include="nbody.cu" />
-    <CudaCompile Include="viz_kernels.cu" />
     <CudaCompile Include="titan_swarm.cu" />
   </ItemGroup>
   <ItemGroup>
@@ -126,6 +125,15 @@
     <ClInclude Include="search.h" />
     <ClInclude Include="titan_seed.h" />
     <ClInclude Include="titan_swarm_gpu.h" />
+    <ClInclude Include="titan_flight.h" />
+    <ClInclude Include="titan_chain.h" />
+    <ClInclude Include="shortest.h" />
+    <ClInclude Include="body_sum.h" />
+    <ClInclude Include="flight.h" />
+    <ClInclude Include="text.h" />
+    <ClInclude Include="parallel.h" />
+    <ClInclude Include="gpu_batches.cuh" />
+    <ClInclude Include="solve.h" />
     <ClInclude Include="settings.h" />
     <ClInclude Include="swarm.cuh" />
     <ClInclude Include="ephemeris.h" />
@@ -134,12 +142,11 @@
     <ClInclude Include="nbody.cuh" />
     <ClInclude Include="propagator.cuh" />
     <ClInclude Include="solar_system_data.h" />
-    <ClInclude Include="viz_kernels.cuh" />
-    <ClInclude Include="data_io.h" />
     <ClInclude Include="globals.h" />
     <ClInclude Include="headless.h" />
     <ClInclude Include="renderer.h" />
-    <ClInclude Include="types.h" />
+    <ClInclude Include="route_files.h" />
+    <ClInclude Include="viewer_route.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="app.cpp" />
@@ -147,17 +154,24 @@
     <ClCompile Include="checks_swarm.cpp" />
     <ClCompile Include="checks_components.cpp" />
     <ClCompile Include="ephemeris.cpp" />
-    <ClCompile Include="data_io.cpp" />
     <ClCompile Include="headless.cpp" />
-    <ClCompile Include="globals.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="matcher.cpp" />
     <ClCompile Include="refine.cpp" />
     <ClCompile Include="renderer.cpp" />
+    <ClCompile Include="route_files.cpp" />
+    <ClCompile Include="viewer_route.cpp" />
     <ClCompile Include="search.cpp" />
     <ClCompile Include="sim.cpp" />
     <ClCompile Include="solar_system_data.cpp" />
     <ClCompile Include="titan_seed.cpp" />
+    <ClCompile Include="shortest.cpp" />
+    <ClCompile Include="titan_timed.cpp" />
+    <ClCompile Include="titan_search.cpp" />
+    <ClCompile Include="titan_flight.cpp" />
+    <ClCompile Include="body_sum.cpp" />
+    <ClCompile Include="flight.cpp" />
+    <ClCompile Include="parallel.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

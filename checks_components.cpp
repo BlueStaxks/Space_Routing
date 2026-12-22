@@ -1,19 +1,15 @@
 // Component tests for the universal route search: Lambert (textbook case), the backward swarm and
-// brake around Mars against a 2-body hyperbola, and the matcher on synthetic crossings.
+// brake around Mars against a 2-body hyperbola, the matcher on synthetic crossings, and the SIMD body sum.
+#include "body_sum.h"
 #include "checks.h"
 #include "search.h"
+#include "text.h"
 #include "lambert.h"
 #include <cstdio>
-#include <cstdarg>
 #include <cmath>
+#include <cstring>
 #include <algorithm>
-
-static std::string fmt(const char* f, ...) {
-    char buf[2048];
-    va_list ap; va_start(ap, f); vsnprintf(buf, sizeof(buf), f, ap); va_end(ap);
-    return buf;
-}
-static const double kPi = 3.14159265358979323846;
+#include <random>
 
 // Curtis, Orbital Mechanics for Engineering Students, example 5.2 (km, s).
 int checkLambert(std::string& report) {
@@ -121,5 +117,66 @@ int checkMatcher(const Ephemeris& eph, const MissionConfig& cfg0, int f0, std::s
                  "  shorter flight of two partners %s  %s\n",
                  m.seeds.size(), got[1] ? "matched" : "MISSED", got[2] ? "MATCHED (wrong)" : "rejected",
                  got[3] ? "matched" : "MISSED", got[4] ? "chosen" : "NOT chosen", pass ? "PASS" : "FAIL");
+    return pass ? 0 : 1;
+}
+
+// Random ship states near and far from every body, at stored frames, between them and at both ends of
+// the file. Every body's sampled state, the pull and the step rule's r^3/GM from body_sum.h against the
+// plain force models (all bodies + Saturn's J2; near bodies + far field), compared bit by bit.
+int checkBodySum(const Ephemeris& eph, std::string& report) {
+    const FullEphem E = eph.hostFull();
+    const NavTable N = eph.hostNav();
+    const ShipForceNear plainNear{ N };
+    const char* names[3] = { "scalar", "AVX2", "AVX-512" };
+    const int kSaturn = 6, samples = 200000;
+    const double3 pole = unit(E.spin[kSaturn]);
+    const double tEnd = (E.numFrames - 1) * E.dt;
+    report.clear();
+    bool pass = true;
+    for (int level = 0; level <= BodySum::bestLevel(); level++) for (int near = 0; near < 2; near++) {
+        const BodySum F = near ? BodySum(N, level) : BodySum(E, kSaturn, pole, level);
+        const int bodies = near ? N.nNear : E.numBodies;
+        std::mt19937_64 rng(1);
+        auto u = [&]() { return std::uniform_real_distribution<double>(0, 1)(rng); };
+        BodiesAt b;
+        long long wrong[3] = {};
+        for (int n = 0; n < samples; n++) {
+            double t = u() * tEnd;
+            if (n % 4 == 1) t = floor(t / E.dt) * E.dt;
+            if (n % 16 == 2) t = u() * 2 * E.dt;
+            if (n % 16 == 6) t = tEnd - u() * 2 * E.dt;
+            if (n % 1024 == 3) t = tEnd;
+            F.sample(t, b);
+            const int by = (int)(u() * bodies);
+            const double3 away = make_double3(u() - 0.5, u() - 0.5, u() - 0.5);
+            const double3 r = b.pos(by) + pow(10.0, u() * 6) * away;
+            const double3 v = b.vel(by) + 0.05 * make_double3(u() - 0.5, u() - 0.5, u() - 0.5);
+            double3 a = make_double3(0, 0, 0);
+            double tau2 = 1e300;
+            NearState s;
+            if (near) { s = navSample(N, t); a = plainNear.accel(s, r, v); }
+            for (int j = 0; j < bodies; j++) {
+                const double mass = near ? N.mass[j] : E.mass[j];
+                double3 p, w;
+                if (near) { p = s.p[j]; w = s.v[j]; } else fullSample(E, j, t, p, w);
+                const double3 q = b.pos(j), x = b.vel(j), d = r - p;
+                if (memcmp(&p, &q, sizeof p) || memcmp(&w, &x, sizeof w)) wrong[0]++;
+                if (!near) {
+                    a += calculateRelativisticAccel(r, v, p, w, mass, E.spin[j]);
+                    if (j == kSaturn) a += oblateJ2Accel(d, pole, G_CONST * mass, SATURN_J2, SATURN_J2_R);
+                }
+                const double r2 = dot(d, d);
+                tau2 = fmin(tau2, r2 * sqrt(r2) / (G_CONST * mass));
+            }
+            double tau2F;
+            const double3 aF = F.accel(b, r, v, &tau2F);
+            if (memcmp(&a, &aF, sizeof a)) wrong[1]++;
+            if (memcmp(&tau2, &tau2F, sizeof tau2)) wrong[2]++;
+        }
+        const bool ok = !wrong[0] && !wrong[1] && !wrong[2];
+        pass = pass && ok;
+        report += fmt("Body sum, %s, %s, %d random states: %lld body states, %lld pulls, %lld step rules differ from the plain force model  %s\n", names[level],
+                      near ? "near bodies + far field" : "all bodies", samples, wrong[0], wrong[1], wrong[2], ok ? "PASS" : "FAIL (must be 0)");
+    }
     return pass ? 0 : 1;
 }

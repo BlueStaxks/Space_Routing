@@ -1,42 +1,28 @@
 // The whole route search for one start frame: swarms -> matcher -> refine -> verify -> files.
 #include "search.h"
 #include "lambert.h"
+#include "route_files.h"
 #include "checks.h"
+#include "text.h"
 #include <cstdio>
-#include <cstdarg>
 #include <chrono>
 #include <filesystem>
 #include <algorithm>
 
-static std::string fmt(const char* f, ...) {
-    char buf[2048];
-    va_list ap; va_start(ap, f); vsnprintf(buf, sizeof(buf), f, ap); va_end(ap);
-    return buf;
+// Swarm paths for the viewer. recs: the record of each path (its zoom level).
+static void addDrawnPaths(std::vector<DrawnPath>& out, std::vector<TracedPath>&& paths, int kind, int zoomKind, const std::vector<CrossingRecord>& recs) {
+    for (size_t i = 0; i < paths.size(); i++)
+        out.push_back({ recs[i].level > 1 ? zoomKind : kind, std::move(paths[i].t), std::move(paths[i].pos) });
 }
 
-// Kinds: 0 forward swarm, 1 backward swarm, 4 fine-tune paths (2 and 3 are the route and burns, viewer side).
-// Kinds: 0 forward (level 1), 5 forward zoom levels, 1 backward (level 1), 6 backward zoom levels, 4 fine tune.
-static void writeSwarmFile(const std::string& path, const std::vector<TracedPath>& fwd, const std::vector<CrossingRecord>& fwdRec,
-                           const std::vector<TracedPath>& bwd, const std::vector<CrossingRecord>& bwdRec,
-                           const std::vector<TracedPath>& fine) {
-    FILE* f = fopen(path.c_str(), "wb");
-    if (!f) return;
-    int n = (int)(fwd.size() + bwd.size() + fine.size());
-    fwrite(&n, sizeof(int), 1, f);
-    for (int group : { 0, 1, 4 }) {
-        const std::vector<TracedPath>& paths = group == 0 ? fwd : group == 1 ? bwd : fine;
-        for (size_t i = 0; i < paths.size(); i++) {
-            const TracedPath& p = paths[i];
-            int kind = group;
-            if (group == 0 && fwdRec[i].level > 1) kind = 5;
-            if (group == 1 && bwdRec[i].level > 1) kind = 6;
-            int c = (int)p.pos.size();
-            fwrite(&kind, sizeof(int), 1, f);
-            fwrite(&c, sizeof(int), 1, f);
-            for (int i = 0; i < c; i++) { fwrite(&p.t[i], sizeof(double), 1, f); fwrite(&p.pos[i], sizeof(double3), 1, f); }
-        }
-    }
-    fclose(f);
+// The stay in the target orbit, for the report.
+static std::string stayText(const RouteResult& r) {
+    return fmt("whole stay to the end of the ephemeris (no burns): %.1f h, %.1f lunar orbits\n"
+               "  altitude        %.2f to %.2f km (first day %.2f-%.2f, last day %.2f-%.2f)\n"
+               "  eccentricity    %.2e after the brake, %.2e at the end, max %.2e\n",
+               r.stayHours, r.stayOrbits, r.stayAltMinKm, r.stayAltMaxKm,
+               r.firstDayAltMinKm, r.firstDayAltMaxKm, r.lastDayAltMinKm, r.lastDayAltMaxKm,
+               r.eccStart, r.eccEnd, r.eccMax);
 }
 
 RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::string& outDir,
@@ -55,17 +41,16 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
     SwarmResult bwd; runBackwardSwarm(eph, cfg, f0, bwd, &fwd);
     text += swarmSummary("backward", bwd);
     progress("matching");
-    MatchResult m = matchSwarms(eph, cfg, f0, fwd, bwd, cfg.matchKeepSeeds);
+    const MatchResult m = bwd.match ? *bwd.match : matchSwarms(eph, cfg, f0, fwd, bwd, cfg.matchKeepSeeds);
     text += fmt("matcher: %.2f s, %lld pairs within tolerance (%.1f Mm, %.0f m/s, %.1f h; loosened %d times), %zu seeds\n",
                 m.seconds, m.pairsWithin, m.tolUsed.pos, m.tolUsed.vel * 1e6, m.tolUsed.time / 3600, m.loosenings, m.seeds.size());
     RouteResult r;
     r.f0 = f0; r.T0 = f0 * eph.dt;
-    std::vector<FineShot> fine;          // accepted refine steps, drawn as the fine-tune swarm
-    setFineTuneRecorder(&fine);
+    RouteSolver solver(eph, cfg, f0);
     if (!m.seeds.empty()) {
         progress("refining");
         auto tr0 = elapsed();
-        r = refineSeeds(eph, cfg, f0, m.seeds);
+        r = solver.refineSeeds(m.seeds);
         text += fmt("refine: %.2f s, %d seeds tried, %d converged\n", elapsed() - tr0, r.seedsTried, r.seedsConverged) + r.log;
     }
     if (r.found && !targetOrbitsOrigin(eph, cfg, f0)) {
@@ -89,29 +74,32 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         } else text += "Lambert cross-check: did not converge\n";
     }
     std::vector<double3> frames;
-    const double deg = 57.29577951308232;
+    const double deg = kDeg;
     if (r.found) {
         // Final route: the instant solutions re-solved with timed burns, verified with the full sum,
         // shortest verified one kept.
         progress("timed burns");
         auto tg0 = elapsed();
         std::string glog;
-        std::vector<GradualRoute> gs = solveGradualRoutes(eph, cfg, r, cfg.engineAccel, glog);
-        setFineTuneRecorder(nullptr);
+        std::vector<GradualRoute> gs = solver.solveGradualRoutes(r, cfg.engineAccel, glog);
         text += fmt("timed burns (engine %.2f m/s^2): %.2f s\n", cfg.engineAccel * 1e6, elapsed() - tg0) + glog;
         progress("verifying");
+        std::vector<RouteResult> routes;
+        for (const GradualRoute& g : gs) {
+            routes.push_back(r);
+            routes.back().gradual = true; routes.back().grad = g; routes.back().log.clear();
+        }
+        std::vector<std::vector<double3>> flown;
+        solver.verifyRoutes(routes, flown);
         bool have = false;
         RouteResult bestG;
-        for (const GradualRoute& g : gs) {
-            RouteResult rc = r;
-            rc.gradual = true; rc.grad = g; rc.log.clear();
-            std::vector<double3> fr;
-            verifyRoute(eph, cfg, rc, &fr);
+        for (size_t i = 0; i < routes.size(); i++) {
+            const RouteResult& rc = routes[i];
             text += rc.log;
             text += fmt("verify timed-burn %s route (full sum): cutoff at T0 + %.3f h, 10 orbits %.2f to %.2f km %s\n",
-                        g.dir > 0 ? "prograde" : "retrograde", rc.verifyFlightTime / 3600, rc.altMinKm, rc.altMaxKm,
+                        rc.grad.dir > 0 ? "prograde" : "retrograde", rc.verifyFlightTime / 3600, rc.altMinKm, rc.altMaxKm,
                         rc.verified ? "PASS" : "FAIL");
-            if (rc.verified && (!have || g.flightTime < bestG.grad.flightTime)) { bestG = rc; frames = fr; have = true; }
+            if (rc.verified && (!have || rc.grad.flightTime < bestG.grad.flightTime)) { bestG = rc; frames = std::move(flown[i]); have = true; }
         }
         if (have) {
             bestG.log.clear();
@@ -156,16 +144,14 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     r.verifyFlightTime / 3600, r.verifyRp,
                     r.verifyCut[0] * 1e6, r.verifyCut[1] / 1000 * 1e6, r.verifyCut[2] / 1000 * 1e6, r.verifyCut[3] * 1e6,
                     cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, targetAltKm(cfg), cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
-        text += fmt("whole stay to the end of the ephemeris (no burns): %.1f h, %.1f lunar orbits\n"
-                    "  altitude        %.2f to %.2f km (first day %.2f-%.2f, last day %.2f-%.2f)\n"
-                    "  eccentricity    %.2e after the brake, %.2e at the end, max %.2e\n",
-                    r.stayHours, r.stayOrbits, r.stayAltMinKm, r.stayAltMaxKm,
-                    r.firstDayAltMinKm, r.firstDayAltMaxKm, r.lastDayAltMinKm, r.lastDayAltMaxKm,
-                    r.eccStart, r.eccEnd, r.eccMax);
+        text += stayText(r);
     } else if (r.found) {
         progress("verifying");
-        r.log.clear();
-        verifyRoute(eph, cfg, r, &frames);
+        std::vector<RouteResult> one{ r };
+        std::vector<std::vector<double3>> flown;
+        one[0].log.clear();
+        solver.verifyRoutes(one, flown);
+        r = one[0]; frames = std::move(flown[0]);
         text += r.log;
         text += fmt("\nROUTE, instant burns (start frame %d)\n"
                     "  flight time     %.3f h (%.3f days), perilune radius %.6f Mm, out of plane %.3f m\n"
@@ -174,16 +160,11 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
                     "verify (full 29-body 1.5PN sum): flight %.3f h, brake %.2f m/s, perilune %.6f Mm\n"
                     "  %d lunar orbits: altitude %.2f to %.2f km (limit %.0f +/- %.0f km)  %s\n",
                     f0, r.flightTime / 3600, r.flightTime / 86400, r.rp, r.z * 1e6,
-                    r.dv1 * 1e6, r.theta * 57.29577951308232, r.beta * 57.29577951308232,
+                    r.dv1 * 1e6, r.theta * deg, r.beta * deg,
                     r.brakeDv * 1e6, r.dir > 0 ? "prograde" : "retrograde",
                     r.verifyFlightTime / 3600, r.verifyBrakeDv * 1e6, r.verifyRp,
                     cfg.verifyLunarOrbits, r.altMinKm, r.altMaxKm, targetAltKm(cfg), cfg.verifyAltTolKm, r.verified ? "PASS" : "FAIL");
-        text += fmt("whole stay to the end of the ephemeris (no burns): %.1f h, %.1f lunar orbits\n"
-                    "  altitude        %.2f to %.2f km (first day %.2f-%.2f, last day %.2f-%.2f)\n"
-                    "  eccentricity    %.2e after the brake, %.2e at the end, max %.2e\n",
-                    r.stayHours, r.stayOrbits, r.stayAltMinKm, r.stayAltMaxKm,
-                    r.firstDayAltMinKm, r.firstDayAltMaxKm, r.lastDayAltMinKm, r.lastDayAltMaxKm,
-                    r.eccStart, r.eccEnd, r.eccMax);
+        text += stayText(r);
     } else {
         text += "\nNO ROUTE FOUND\n";
     }
@@ -209,13 +190,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
     // Files for the viewer.
     if (r.found) {
         progress("saving");
-        std::string p = outDir + "route.bin";
-        if (FILE* f = fopen(p.c_str(), "wb")) {
-            int n = (int)frames.size();
-            fwrite(&n, sizeof(int), 1, f);
-            fwrite(frames.data(), sizeof(double3), frames.size(), f);
-            fclose(f);
-        }
+        writeShipFrames(outDir + "route.bin", frames);
         // 128 forward and 128 backward paths for display: forward evenly over all sphere hits,
         // backward from the winning arrival time's family.
         // With zoom levels, half of each set shows the coarse level 1 (every path flown, the 360-degree
@@ -241,6 +216,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
         }
         // Fine-tune paths: every accepted step, at most kMaxFine (evenly thinned, each seed's last step kept).
         const size_t kMaxFine = 240;
+        const std::vector<FineShot>& fine = solver.fine;
         std::vector<FineShot> fineSel;
         if (fine.size() <= kMaxFine) fineSel = fine;
         else
@@ -253,8 +229,11 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
             for (size_t i = 0; i < kMaxFine; i++) t.push_back(fineSel[i * fineSel.size() / kMaxFine]);
             fineSel = t;
         }
-        writeSwarmFile(outDir + "route_swarm.bin", traceForward(eph, cfg, f0, fs), fs, traceBackward(eph, cfg, f0, bs), bs,
-                       traceFineTune(eph, cfg, f0, fineSel, 1200));
+        std::vector<DrawnPath> drawn;
+        addDrawnPaths(drawn, traceForward(eph, cfg, f0, fs), PATH_FORWARD, PATH_FORWARD_ZOOM, fs);
+        addDrawnPaths(drawn, traceBackward(eph, cfg, f0, bs), PATH_BACKWARD, PATH_BACKWARD_ZOOM, bs);
+        for (TracedPath& p : solver.traceFineTune(fineSel, 1200)) drawn.push_back({ PATH_FINE_TUNE, std::move(p.t), std::move(p.pos) });
+        writePaths(outDir + "route_swarm.bin", drawn);
         if (FILE* f = fopen((outDir + "route_info.txt").c_str(), "w")) {
             fprintf(f, "parkingAltKm %.3f\nlunarAltKm %.3f\n", parkingAltKm(cfg), targetAltKm(cfg));
             fprintf(f, "startFrame %d\nflightHours %.6f\npushMs %.4f\nbrakeMs %.4f\nverified %d\n",
@@ -269,8 +248,7 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
             fclose(f);
         }
     }
-    setFineTuneRecorder(nullptr);
-    text += fmt("fine-tune swarm: %zu accepted refine steps recorded\n", fine.size());
+    text += fmt("fine-tune swarm: %zu accepted refine steps recorded\n", solver.fine.size());
     text += fmt("total search time %.2f s\n", elapsed());
     if (!targetOrbitsOrigin(eph, cfg, f0)) {
         // The report's words were written for the Moon; name the target instead.
@@ -289,13 +267,14 @@ RouteResult runRouteSearch(Ephemeris& eph, const MissionConfig& cfg, int f0, con
 }
 
 int checkFiniteBurn(Ephemeris& eph, const MissionConfig& cfg, int f0, std::string& rep) {
-    const double deg = 57.29577951308232;
+    const double deg = kDeg;
     rep = fmt("check finiteburn: start frame %d, engine %.2f m/s^2\n", f0, cfg.engineAccel * 1e6);
     SwarmResult fwd; runForwardSwarm(eph, cfg, f0, fwd);
     SwarmResult bwd; runBackwardSwarm(eph, cfg, f0, bwd, &fwd);
-    MatchResult m = matchSwarms(eph, cfg, f0, fwd, bwd, cfg.matchKeepSeeds);
+    const MatchResult m = bwd.match ? *bwd.match : matchSwarms(eph, cfg, f0, fwd, bwd, cfg.matchKeepSeeds);
     if (m.seeds.empty()) { rep += "  no seeds  FAIL\n"; printf("%s", rep.c_str()); return 1; }
-    RouteResult r = refineSeeds(eph, cfg, f0, m.seeds);
+    RouteSolver solver(eph, cfg, f0);
+    RouteResult r = solver.refineSeeds(m.seeds);
     if (!r.found) { rep += "  no instant route  FAIL\n"; printf("%s", rep.c_str()); return 1; }
     // Only the best direction.
     RouteResult one = r;
@@ -310,14 +289,14 @@ int checkFiniteBurn(Ephemeris& eph, const MissionConfig& cfg, int f0, std::strin
     double prev[3] = { 0, 0, 0 };
     for (double scale : { 1000.0, 10000.0, 1.0 }) {
         std::string log;
-        std::vector<GradualRoute> gs = solveGradualRoutes(eph, cfg, one, cfg.engineAccel * scale, log);
+        std::vector<GradualRoute> gs = solver.solveGradualRoutes(one, cfg.engineAccel * scale, log);
         if (gs.empty()) { rep += fmt("  engine x%.0f: no timed-burn solution  FAIL\n%s", scale, log.c_str()); rc = 1; continue; }
         const GradualRoute& g = gs[0];
         // Angle at mid-burn time (the impulse centroid); the ship speeds up, so not half the arc.
         double vc = sqrt(G_CONST * eph.mass[cfg.earthId] / cfg.parkingRadius), tau = g.tau1;
         double frac = (vc * tau / 2 + g.acc * tau * tau / 8) / (vc * tau + g.acc * tau * tau / 2);
         double thMid = g.theta + frac * g.pushArcDeg / deg;
-        double dTh = remainder(thMid - I.theta, 2 * 3.14159265358979323846) * deg;
+        double dTh = remainder(thMid - I.theta, 2 * kPi) * deg;
         double dFl = g.flightTime - I.flightTime;
         double dBr = g.brakeDv - I.brakeDv;
         rep += fmt("  engine x%-4.0f push %.3f s, brake %.3f s; ignition %.5f deg, mid-burn %.5f deg (%+.6f deg vs instant)\n"

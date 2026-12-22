@@ -27,6 +27,20 @@ that passes the full-sum verify is kept.
 
 Design: `docs/ROUTE_SEARCH_BRIEF.md`. Results per step: `docs/PROGRESS.md`.
 
+## Where the code is
+
+| files | what |
+| --- | --- |
+| `main.cpp`, `settings.h`, `config.h` | the SETTINGS block, and the constants of the search |
+| `sim.cpp` | SIM and VIEW: data, ephemeris, search and saved folders for each target |
+| `headless.cpp`, `checks*.cpp`, `bench_engine.cu` | command line, numerical checks, benchmarks |
+| `force_model.cuh`, `nav_table.cuh`, `propagator.cuh` | the pull on the ship, where the bodies are, and the RK4 step (CPU and GPU) |
+| `body_sum.*`, `flight.*`, `parallel.*`, `solve.h` | the same on the CPU with AVX2 / AVX-512, on all cores, and the linear solver |
+| `nbody.cu`, `ephemeris.*`, `solar_system_data.*` | the 29-body physics, the ephemeris files, the start data |
+| `swarm*.cu*`, `gpu_batches.cuh`, `matcher.cpp`, `refine.cpp`, `search.cpp` | the Moon and Mars route search |
+| `titan_swarm.cu`, `titan_search.cpp`, `titan_seed.cpp`, `titan_timed.cpp`, `titan_flight.*`, `titan_chain.h`, `shortest.*` | the Titan route: swarms, matching, chain closer, shortest flight within the limits, timed burns and check |
+| `app.cpp`, `renderer.*`, `viewer_route.*`, `route_files.*` | the viewer, and the route files it reads |
+
 ## Build (Release x64)
 
 Needs Visual Studio 2026 (toolset v145), CUDA 13.2 or newer and an NVIDIA GPU
@@ -73,7 +87,7 @@ the repository (`*.bin` is ignored). Generate the default one (7 days from
 2026-01-01 00:00 TDB) with:
 
 ```powershell
-.d\Release\CudaRuntime1.exe --generate-ephemeris --start-day 0 --days 7 --out ephemeris.bin
+.\x64\Release\CudaRuntime1.exe --generate-ephemeris --start-day 0 --days 7 --out ephemeris.bin
 ```
 
 `--start-day D` fast-forwards the physics from the body data's epoch to day D
@@ -117,14 +131,18 @@ ship arriving out of that plane meets Titan's orbit only at a node and brakes ha
 
 `CudaRuntime1.exe --titan-seed FILE.seed.txt --ephemeris FILE` flies the designer's loop route
 in the full force model (all 29 bodies at 1.5PN plus Saturn's J2 on the ship, CPU) and closes it by
-multiple shooting, then fits the limits for instant pushes with room for the timed burns
-(push 5.44, brake 5.20 km/s) and moves the arrival as early as they allow.
+multiple shooting. Then it looks for the shortest flight within the limits (`shortest.h`): every date,
+direction and speed of the route may move. The limits are those of instant pushes that give the same as
+timed burns at the real limits (push 5.44, brake 5.24 km/s for 5.5 and 5.25 at 10.5 m/s^2; a weaker engine
+loses more). Small steps do not reach every flight, so it also tries arrivals one Titan orbit (15.9 days)
+earlier, as long as they fit, and starts from middle-push dates every 50 days over the whole loop.
 
 `CudaRuntime1.exe --titan-timed titan_seed.txt --ephemeris FILE --out-dir DIR` then turns the
 seed into timed burns (engine 10.5 m/s^2): the push along the Earth-relative velocity, the middle
 push in a fixed direction centred on its time, the brake against the Titan-relative velocity. It
-closes them as a chain, fine-tunes the whole route as one flight (the middle push is re-aimed from
-the state actually reached) and checks it with all 29 bodies at half the step and 10 Titan orbits.
+closes them as a chain, finds the shortest flight again with the timed burns, fine-tunes the whole
+route as one flight (the middle push is re-aimed from the state actually reached) and checks it with
+all 29 bodies at half the step and 10 Titan orbits.
 
 ### Titan from the SETTINGS block
 
@@ -137,15 +155,15 @@ with `s.parkingAltKm` and `s.engineAccelMs2` shared.
 
 - **SIM** runs: bodies file (load or build) -> route designer (dates and sequence) -> swarm search
   (swarms A, B, C, matched; each converged triple closed) and the designer's own seed -> timed burns,
-  fine-tune and the 29-body check for each -> the earliest verified arrival is kept -> viewer.
-  With the bodies file saved and `seeds = "both"` it takes about 22 minutes (designer 7, swarms 3,
-  four triples closed 4, burns and checks 2 + 2, designer seed closed 1, the rest loading).
-  `"designer"` alone takes about 10 minutes.
+  fine-tune and the 29-body check for each -> the shortest verified flight is kept -> viewer.
+  With the bodies file saved and `seeds = "both"` it takes about 4 minutes on a Ryzen 9 9950X3D and an
+  RTX 5080 (designer 0.7, swarms 1.7, the shortest flight 0.7 for each seed). `"designer"` alone takes about 1.5 minutes.
 - **VIEW** opens the saved route for these settings at once.
 
 Only a route that passes the 29-body check is saved. Its folder is
 `out\bodies\<bodies file>\titan_park.._orbit.._push.._mid.._brake.._pass.._acc.._<year>\`
-(`design.json`, `titan_seed.txt`, `titan_route.txt`, `route.bin`, `route_swarm.bin`, `route_info.txt`;
+(the whole window instead of the year if it is not a full year;
+`design.json`, `titan_seed.txt`, `titan_route.txt`, `route.bin`, `route_swarm.bin`, `route_info.txt`;
 each seed's own run in `swarm\` and `designer\`). `route_info.txt` keeps both routes' arrival times
 (`swarmInOrbitT`, `designerInOrbitT`) and which one was kept (`keptSeed` 1 swarm, 2 designer).
 
@@ -165,22 +183,25 @@ Earth pass, arrival) and the sequence; the swarm search is not aimed by it.
   to the smallest change, the spacing shrinking as it closes. Triples under 5,000 km at both joints
   (and with the middle push in its limit) are kept, distinct when their Earth passes differ by 6 h
   or 100 km.
-- Each kept triple goes through the chain closer (all 29 bodies, 1.5PN); the earliest arrival that
-  fits the limits becomes the swarm seed.
+- Each kept triple goes through the chain closer (all 29 bodies, 1.5PN) and to its shortest flight within
+  the limits; the best one is tried with earlier arrivals and other middle-push dates and becomes the
+  swarm seed.
 
-What runs where: **GPU** — the swarm flights (all levels; level 1 about 2 minutes, each zoom level
-about 4 s). They use a reduced gravity set: the Sun (1.5PN) and Mercury, Venus, Earth, Moon, Mars,
+What runs where: **GPU** — the swarm flights (all levels; level 1 about 1 minute, each zoom level
+about 3 s). They use a reduced gravity set: the Sun (1.5PN) and Mercury, Venus, Earth, Moon, Mars,
 Jupiter, Saturn (with J2), Titan, Uranus and Neptune as Newtonian point masses, from the bodies file.
 **CPU** (all threads) — the matching and zoom steps, the chain closer, the timed burns, the
 fine-tune and the 29-body check, and the swarm paths drawn in the viewer.
 
-Result (2027 window): the swarms converge in 14 levels (gaps 0.4 km and 30 km); four distinct
-triples close, the best arriving at 08:31 KST on 2034-02-14 (Earth pass 596 km). The designer's seed
-arrives 2.8 h earlier (05:43 KST, pass 349 km), so the SIM keeps it; both pass the check and both are
-printed. The viewer title says which seed was kept and how far the other one is.
+Result (2027 window): the swarms converge in 14 levels (gaps 3 km and 30 km) to four distinct triples. Both
+the designer's seed and the best triple end on the same shortest flight, 2328.4 days: it leaves on 2027-09-15
+at 02:17 KST, pushes again on 2028-02-17, passes the Earth at 300 km on 2030-07-07 and is in orbit on
+2034-01-29 at 11:31 KST, with the push, the middle push, the brake and the Earth pass all at their limits.
+Both pass the check and both are printed; the SIM keeps the shorter one. The viewer title says which seed was kept and how much later or earlier the other one arrives.
 
 In the viewer the swarm paths are dim (A and B cyan, C orange), the route brightest. Swarm C is drawn
-by default only for paths arriving within a day of the route's arrival; H at full shows all.
+by default only for the paths that arrive nearest to the route's arrival (within a day); H at full
+shows all.
 
 **Venus.** With the real brake limit no Venus route fits (Earth-Venus-Earth-Saturn, with an extra
 Earth or Venus pass, all fail), so the Titan route uses the Earth loop.
@@ -243,7 +264,7 @@ matcher tolerances, number of seeds, and integrator step factor.
    and happens once per start time.
 2. Builds the ephemeris, once per start time and length (about 5 s).
 3. Searches the route, solves the timed burns and verifies the route with the full
-   29-body sum (about 7 s).
+   29-body sum (Moon about 4 s, Mars about 7 s).
 
 Changing only the altitudes, limits or engine reruns step 3 only.
 
@@ -259,17 +280,17 @@ Results are saved in two places:
 
 Bad values are listed, one line each, before anything runs.
 
-**As shipped, the block is set to MARS and VIEW.** Ctrl+F5 opens the saved Christmas Mars
-route at once instead of searching again. That route came from the first Mars SIM on
-2026-12-15:
+**As shipped, the block is set to TITAN and VIEW.** Ctrl+F5 opens the saved Titan route at once
+instead of searching again. With `s.target = Target::MARS` it opens the saved Christmas Mars
+route. That route came from the first Mars SIM on 2026-12-15:
 
 - 202-day ephemeris at 60 s frames, built in about 2.3 min;
-- search in about 42 s;
+- search in about 42 s (about 7 s since 2026-12-22);
 - flight 146.147 days.
 
 To run a fresh Mars search, set `s.mode = RunMode::SIM`. For the Moon, set
 `s.target = Target::MOON`; with VIEW it opens the saved Moon route, with SIM it searches
-again in about 9 s.
+again in about 4 s.
 
 Command-line runs still work, and their options override the block:
 `--run-settings --mode sim|view --push-kst "..." --parking-alt-km KM --lunar-alt-km KM`.
@@ -407,8 +428,9 @@ Options: `--ephemeris FILE`, `--out-dir DIR` (where routes are read and written)
   `route_summary.txt`. Exit code 0 when a verified route is found. The summary has
   the timed-burn route (ignition and cutoff times of both burns, coast, gravity
   loss) next to the instant-burn solution it came from.
-- `--check kepler|roundtrip|forcesplit|mercury|horizons|finiteburn|all`: numerical
-  checks with pass limits; reports in `out\check_*_Release.txt`. `horizons` runs the
+- `--check kepler|roundtrip|forcesplit|bodysum|mercury|planes|lambert|matcher|planetilt|arrival|finiteburn|horizons|horizons-at|all`:
+  numerical checks with pass limits; reports in `out\check_*_Release.txt`. `bodysum` compares the
+  AVX2 and AVX-512 body sums with the plain force model, bit for bit. `horizons` runs the
   29 bodies for 7 days and compares them with JPL Horizons. `finiteburn` searches a
   route and re-solves it with an engine 1000x and 10000x stronger. At 10000x the
   timed burns must reproduce the instant route: mid-burn angle within 0.001 deg,

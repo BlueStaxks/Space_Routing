@@ -4,8 +4,8 @@
 #include <string>
 // The mission and search settings, with their default values. To change them, edit the SETTINGS and
 // ADVANCED blocks at the top of main.cpp: they set every value below that is meant to be changed.
-// What only stays here: the body indices and radii (they belong to the ephemeris), the ephemeris
-// frame step (the ephemeris files are written at 10 s), and the display trace size.
+// What only stays here: the body indices and radii (they belong to the ephemeris) and the display trace
+// size.
 // Units: Mm, s, 1e24 kg (so 1 km/s = 1e-3 Mm/s).
 
 struct MissionConfig {
@@ -18,8 +18,8 @@ struct MissionConfig {
     double maxPushDv = 3.2e-3;         // Mm/s
     double maxBrakeDv = 5.25e-3;       // Mm/s
 
-    // --- Engine for the final route (timed burns). From the original code (types.h before the
-    //     refactor: engineAccel = 0.0000105 Mm/s^2, constant acceleration, no mass loss; a 300 s
+    // --- Engine for the final route (timed burns). From the original code (types.h in the
+    //     first commit: engineAccel = 0.0000105 Mm/s^2, constant acceleration, no mass loss; a 300 s
     //     push window and a 500 s brake budget). Burn time = delta-v / engineAccel, so the limits
     //     above stay in delta-v terms: push <= 304.8 s, brake <= 500 s. ---
     double engineAccel = 1.05e-5;      // Mm/s^2 (10.5 m/s^2)
@@ -40,13 +40,9 @@ struct MissionConfig {
     int extraNear[4] = { -1, -1, -1, -1 };   // more bodies summed exactly by the swarm/refine force (Mars:
                                              // Venus, Jupiter, Saturn, Mercury); -1 = unused
 
-    // --- Time ---
-    double frameDt = 10.0;                  // seconds per stored frame of an original-format ephemeris (EPH1 files carry their own)
-    double stepBase = 10.0;                 // s: shortest ship step; steps are stepBase * 1, 2, 4 ... (independent of the stored frame step)
-
     // --- Integrator ---
     double stepEta = 0.012;                 // h <= eta * tau (tau = local dynamical time); tuned 2026-12-15
-    int stepMaxK = 32;                      // h = 1, 2, 4 ... 2*stepMaxK times stepBase (Moon: 10 s to 640 s)
+    int stepMaxK = 32;                      // h = 1, 2, 4 ... 2*stepMaxK times 10 s (Moon: 10 s to 640 s)
 
     // --- Events ---
     double targetSphereRadius = 66.0;       // match sphere around the target (Mm)
@@ -113,7 +109,7 @@ struct MissionConfig {
     int planeRule = 1;                      // parking plane: 1 universal (relative motion at T0), 0 original Moon rule
     double planeLeadSec = 259200;           // r2 for the plane normal is taken this long (3 days) after T0
 };
-// Kernels receive a MissionConfig by value; the host keeps one in NavState.
+// Kernels receive a MissionConfig by value.
 
 // Allowed orbit altitudes (km). Parking: below 150 km a real orbit decays within a day (there is no
 // atmosphere in the model); above 2000 km the 4096-angle departure grid and the plane setup were not
@@ -125,7 +121,6 @@ constexpr double kParkAltMinKm = 150.0, kParkAltMaxKm = 2000.0;
 constexpr double kLunarAltMinKm = 20.0, kLunarAltMaxKm = 500.0;
 constexpr double kMarsAltMinKm = 100.0, kMarsAltMaxKm = 5000.0;
 constexpr double kTitanAltMinKm = 100.0, kTitanAltMaxKm = 10000.0;   // Titan: the model has no atmosphere (the real haze reaches ~1200 km)
-constexpr double kMuMoon = 4.9028e-6;   // G * Moon mass (Mm^3/s^2), for the swarm setup only
 
 enum TargetBody { TARGET_MOON = 0, TARGET_MARS = 1, TARGET_TITAN = 2 };
 inline const char* targetName(const MissionConfig& c) { return c.targetId == 4 ? "Mars" : c.targetId == 16 ? "Titan" : "Moon"; }
@@ -159,7 +154,7 @@ inline void setTarget(MissionConfig& c, TargetBody t) {
     } else if (t == TARGET_TITAN) {
         // Titan: body 16, radius 2574.73 km and GM 8978.14 km^3/s^2 (NAIF pck00011, gm_de440); sphere of
         // influence around Saturn a (m/M)^(2/5) = 43 Mm. The route is found by tools/route_designer.py and
-        // --titan-seed / --titan-timed (titan_seed.cpp), not by the Moon/Mars swarm search.
+        // --titan-seed, --titan-swarm and --titan-timed (titan_*.cpp), not by the Moon/Mars swarm search.
         c.targetId = 16; c.targetRadius = 2.57473; c.targetGM = 8.97814e-6;
         c.targetOrbitRadius = c.targetRadius + 1.0;
         c.targetSphereRadius = 43.0;

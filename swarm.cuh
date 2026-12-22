@@ -85,22 +85,25 @@ HD inline int flyForward(const F& f, const MissionConfig& cfg, ShipState s, doub
                          CrossingRecord& rec, const TraceSink& trace) {
     const NavTable& nav = f.nav;
     double tLo = s.t, tHi = fmin(tLimit, nav.tEnd());
+    typename F::Bodies at;
+    f.sample(s.t, at);
     double3 rho0, rhoDot0;
-    relativeTo(nav, s, nav.target, rho0, rhoDot0);
+    relativeTo(at, s, nav.target, rho0, rhoDot0);
+    double r0 = norm(rho0);   // distance to the target at the start of the step
     rec.status = PS_RUNNING; rec.steps = 0;
-    rec.dMin = norm(rho0); rec.tMin = s.t;
+    rec.dMin = r0; rec.tMin = s.t;
     trace.put(s);
     while (true) {
-        double h = chooseStep(nav, s, 1, cfg.stepEta, cfg.stepMaxK, tLo, tHi);
+        double h = chooseStep(nav, at, s, 1, cfg.stepEta, cfg.stepMaxK, tLo, tHi);
         if (h == 0.0) { rec.status = (tHi < nav.tEnd()) ? PS_TIME_LIMIT : PS_END_OF_DATA; break; }
-        rk4Step(f, s, h);
+        rk4Step(f, s, at, h);
         rec.steps++;
         trace.put(s);
         double3 rho1, rhoDot1;
-        relativeTo(nav, s, nav.target, rho1, rhoDot1);
+        relativeTo(at, s, nav.target, rho1, rhoDot1);
         double rM = norm(rho1);
         if (rM < rec.dMin) { rec.dMin = rM; rec.tMin = s.t; }
-        if (norm(rho0) > cfg.targetSphereRadius && rM <= cfg.targetSphereRadius) {
+        if (r0 > cfg.targetSphereRadius && rM <= cfg.targetSphereRadius) {
             double u = locateRadius(rho0, rhoDot0, rho1, rhoDot1, h, cfg.targetSphereRadius);
             hermite(rho0, rhoDot0, rho1, rhoDot1, h, u, rec.rho, rec.rhoDot);
             rec.t = s.t - h + u * h;
@@ -108,13 +111,13 @@ HD inline int flyForward(const F& f, const MissionConfig& cfg, ShipState s, doub
             break;
         }
         double3 e, ev;
-        relativeTo(nav, s, NB_EARTH, e, ev);
+        relativeTo(at, s, NB_EARTH, e, ev);
         double rE = norm(e);
         if (rE < cfg.earthRadius) { rec.status = PS_EARTH_CRASH; break; }
         if (rM < cfg.targetRadius) { rec.status = PS_TARGET_CRASH; break; }
         if (rE > cfg.escapeRadius) { rec.status = PS_ESCAPE; break; }
         if (rE > cfg.fallBackRadius && dot(e, ev) < 0.0) { rec.status = PS_FELL_BACK; break; }
-        rho0 = rho1; rhoDot0 = rhoDot1;
+        rho0 = rho1; rhoDot0 = rhoDot1; r0 = rM;
     }
     rec.t = (rec.status == PS_SPHERE) ? rec.t : s.t;
     return rec.status;
@@ -127,20 +130,23 @@ HD inline int flyBackward(const F& f, const MissionConfig& cfg, ShipState s, dou
                           CrossingRecord& rec, const TraceSink& trace, ShipState* lastOutside) {
     const NavTable& nav = f.nav;
     double tLo = fmax(tFloor, 0.0), tHi = s.t;
+    typename F::Bodies at;
+    f.sample(s.t, at);
     double3 rho0, rhoDot0;
-    relativeTo(nav, s, nav.target, rho0, rhoDot0);
+    relativeTo(at, s, nav.target, rho0, rhoDot0);
+    double r0 = norm(rho0);
     rec.status = PS_RUNNING; rec.steps = 0;
     trace.put(s);
     while (true) {
-        double h = chooseStep(nav, s, -1, cfg.stepEta, cfg.stepMaxK, tLo, tHi);
+        double h = chooseStep(nav, at, s, -1, cfg.stepEta, cfg.stepMaxK, tLo, tHi);
         if (h == 0.0) { rec.status = PS_END_OF_DATA; break; }
-        rk4Step(f, s, h);
+        rk4Step(f, s, at, h);
         rec.steps++;
         trace.put(s);
         double3 rho1, rhoDot1;
-        relativeTo(nav, s, nav.target, rho1, rhoDot1);
+        relativeTo(at, s, nav.target, rho1, rhoDot1);
         double rM = norm(rho1);
-        if (norm(rho0) <= cfg.targetSphereRadius && rM > cfg.targetSphereRadius) {
+        if (r0 <= cfg.targetSphereRadius && rM > cfg.targetSphereRadius) {
             double u = locateRadius(rho0, rhoDot0, rho1, rhoDot1, h, cfg.targetSphereRadius);
             hermite(rho0, rhoDot0, rho1, rhoDot1, h, u, rec.rho, rec.rhoDot);
             rec.t = s.t - h + u * h;
@@ -149,9 +155,8 @@ HD inline int flyBackward(const F& f, const MissionConfig& cfg, ShipState s, dou
             break;
         }
         if (rM < cfg.targetRadius) { rec.status = PS_TARGET_CRASH; break; }
-        double rE, rMoon; earthTargetDistances(nav, s, rE, rMoon);
-        if (rE < cfg.earthRadius) { rec.status = PS_EARTH_CRASH; break; }
-        rho0 = rho1; rhoDot0 = rhoDot1;
+        if (norm(s.r - at.p[NB_EARTH]) < cfg.earthRadius) { rec.status = PS_EARTH_CRASH; break; }
+        rho0 = rho1; rhoDot0 = rhoDot1; r0 = rM;
     }
     if (rec.status != PS_SPHERE) rec.t = s.t;
     return rec.status;

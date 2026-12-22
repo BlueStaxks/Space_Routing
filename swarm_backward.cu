@@ -3,29 +3,31 @@
 // the GPU; zoom levels fly explicit cell lists around the cells whose crossings came nearest the
 // forward swarm's crossings (position, velocity and time on the sphere).
 #include "search.h"
+#include "gpu_batches.cuh"
+#include "parallel.h"
 #include <device_launch_parameters.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cmath>
-#include <unordered_map>
 #include <unordered_set>
 
-static const double kPi = 3.14159265358979323846;
-static const int kBatch = 65536;   // keep each launch well under the Windows GPU watchdog
+static const int kWarpsPerSm = 8;   // per launch
 
 struct BackwardGrid {
     int nT2, nTheta, nDv, nGamma;
     int f2First, f2Step;      // arrival frames
     double dvMin, dvStep, gammaMin, gammaStep;
     HD long long size() const { return (long long)nT2 * nTheta * nDv * nGamma * 2; }
+    // Path i. The brake speed decides how long a path flies, so it changes slowest: neighbours finish
+    // together. Fastest brake (shortest flight) first.
     HD void knobs(long long i, int& f2, double& th, double& dv, double& ga, int& dir) const {
-        dir = (i & 1) ? -1 : 1; i >>= 1;
-        int k = (int)(i % nDv); i /= nDv;
         int j = (int)(i % nTheta); i /= nTheta;
         int q = (int)(i % nGamma); i /= nGamma;
-        f2 = f2First + (int)i * f2Step;
-        th = 2 * 3.14159265358979323846 * j / nTheta;
+        f2 = f2First + (int)(i % nT2) * f2Step; i /= nT2;
+        dir = (i & 1) ? -1 : 1; i >>= 1;
+        int k = nDv - 1 - (int)i;
+        th = 2 * kPi * j / nTheta;
         dv = dvMin + k * dvStep;
         ga = gammaMin + q * gammaStep;
     }
@@ -55,24 +57,17 @@ HD inline ShipState backwardStart(const NavTable& nav, const MissionConfig& cfg,
 }
 
 __global__ void backwardSwarmKernel(NavTable nav, MissionConfig cfg, Basis B, BackwardGrid g, double vCirc,
-                                    double tFloor, long long offset, int n,
-                                    CrossingRecord* hits, int* hitCount, int hitCap,
-                                    unsigned long long* statusCount, unsigned long long* stepCount) {
+                                    double tFloor, long long first, int n, CrossingRecord* out) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     int f2, dir; double th, dv, ga;
-    g.knobs(offset + i, f2, th, dv, ga, dir);
+    g.knobs(first + i, f2, th, dv, ga, dir);
     ShipForceNear f{ nav };
     ShipState s = backwardStart(nav, cfg, B, vCirc, f2 * nav.dt, th, dv, ga, dir);
     CrossingRecord rec;
     flyBackward(f, cfg, s, tFloor, rec, TraceSink{}, nullptr);
     rec.k0 = f2 * nav.dt; rec.k1 = th; rec.k2 = dv; rec.k3 = ga; rec.dir = dir; rec.level = 1;
-    atomicAdd(&statusCount[rec.status], 1ULL);
-    atomicAdd(stepCount, (unsigned long long)rec.steps);
-    if (rec.status == PS_SPHERE) {
-        int k = atomicAdd(hitCount, 1);
-        if (k < hitCap) hits[k] = rec;
-    }
+    out[i] = rec;
 }
 
 // One zoom cell: knobs and sizes (0: not a dimension).
@@ -97,27 +92,37 @@ static double vCircTarget(const Ephemeris& eph, const MissionConfig& cfg) {
 
 // Nearest forward crossing to a backward one, in units of the scales (max over position, velocity, time).
 struct ForwardIndex {
-    double cell;
-    std::unordered_map<long long, std::vector<int>> grid;
-    const std::vector<CrossingRecord>* hits;
-    static long long key(int a, int b, int c) { return ((long long)(a + 100000) * 200003LL + (b + 100000)) * 200003LL + (c + 100000); }
+    double cell = 1;
+    int lo[3] = {}, n[3] = {};                       // cells in use, plus an empty border
+    std::vector<std::vector<CrossingRecord>> grid;
+    int cellOf(double x) const { return (int)floor(x / cell); }
     void build(const std::vector<CrossingRecord>& h, double c) {
-        hits = &h; cell = c; grid.clear();
-        for (int i = 0; i < (int)h.size(); i++)
-            grid[key((int)floor(h[i].rho.x / cell), (int)floor(h[i].rho.y / cell), (int)floor(h[i].rho.z / cell))].push_back(i);
-    }
-    double score(const CrossingRecord& b, double sPos, double sVel, double sTime) const {
-        int a0 = (int)floor(b.rho.x / cell), b0 = (int)floor(b.rho.y / cell), c0 = (int)floor(b.rho.z / cell);
-        double best = 1e300;
-        for (int a = -1; a <= 1; a++) for (int bb = -1; bb <= 1; bb++) for (int c = -1; c <= 1; c++) {
-            auto it = grid.find(key(a0 + a, b0 + bb, c0 + c));
-            if (it == grid.end()) continue;
-            for (int i : it->second) {
-                const CrossingRecord& f = (*hits)[i];
-                double s = fmax(norm(f.rho - b.rho) / sPos, fmax(norm(f.rhoDot - b.rhoDot) / sVel, fabs(f.t - b.t) / sTime));
-                best = fmin(best, s);
-            }
+        cell = c; grid.clear();
+        if (h.empty()) return;
+        int hi[3];
+        for (size_t i = 0; i < h.size(); i++) {
+            const int k[3] = { cellOf(h[i].rho.x), cellOf(h[i].rho.y), cellOf(h[i].rho.z) };
+            for (int a = 0; a < 3; a++) { lo[a] = i ? std::min(lo[a], k[a]) : k[a]; hi[a] = i ? std::max(hi[a], k[a]) : k[a]; }
         }
+        for (int a = 0; a < 3; a++) { lo[a]--; n[a] = hi[a] + 2 - lo[a]; }
+        grid.resize((size_t)n[0] * n[1] * n[2]);
+        for (const CrossingRecord& r : h) grid[at(cellOf(r.rho.x) - lo[0], cellOf(r.rho.y) - lo[1], cellOf(r.rho.z) - lo[2])].push_back(r);
+    }
+    size_t at(int a, int b, int c) const { return ((size_t)a * n[1] + b) * n[2] + c; }
+    // The score of b's nearest partner, or 1 if none is nearer than 1.
+    double score(const CrossingRecord& b, double sPos, double sVel, double sTime) const {
+        const int k[3] = { cellOf(b.rho.x) - lo[0], cellOf(b.rho.y) - lo[1], cellOf(b.rho.z) - lo[2] };
+        double best = 1.0;
+        for (int x = std::max(0, k[0] - 1); x <= std::min(n[0] - 1, k[0] + 1); x++)
+            for (int y = std::max(0, k[1] - 1); y <= std::min(n[1] - 1, k[1] + 1); y++)
+                for (int z = std::max(0, k[2] - 1); z <= std::min(n[2] - 1, k[2] + 1); z++)
+                    for (const CrossingRecord& f : grid[at(x, y, z)]) {
+                        const double time = fabs(f.t - b.t) / sTime;
+                        if (time >= best) continue;
+                        const double pos = norm(f.rho - b.rho) / sPos;
+                        if (pos >= best) continue;
+                        best = fmin(best, fmax(pos, fmax(norm(f.rhoDot - b.rhoDot) / sVel, time)));
+                    }
         return best;
     }
 };
@@ -138,50 +143,43 @@ void runBackwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmRes
     if (total == 0) return;
     double vCirc = vCircTarget(eph, cfg);
     double tFloor = f0 * eph.dt;
-    int hitCap = (int)std::min<long long>(total, 20000000LL);
-    CrossingRecord* d_hits; int* d_hitCount; unsigned long long *d_status, *d_steps;
-    cudaMalloc(&d_hits, (size_t)hitCap * sizeof(CrossingRecord));
-    cudaMalloc(&d_hitCount, sizeof(int)); cudaMemset(d_hitCount, 0, sizeof(int));
-    cudaMalloc(&d_status, 16 * sizeof(unsigned long long)); cudaMemset(d_status, 0, 16 * sizeof(unsigned long long));
-    cudaMalloc(&d_steps, sizeof(unsigned long long)); cudaMemset(d_steps, 0, sizeof(unsigned long long));
-    for (long long off = 0; off < total; off += kBatch) {
-        int m = (int)std::min<long long>(kBatch, total - off);
-        backwardSwarmKernel<<<(m + 127) / 128, 128>>>(nav, cfg, B, g, vCirc, tFloor, off, m,
-                                                      d_hits, d_hitCount, hitCap, d_status, d_steps);
-        cudaError_t err = cudaDeviceSynchronize();
-        if (err != cudaSuccess) { printf("backward swarm: CUDA error %s\n", cudaGetErrorString(err)); break; }
-    }
-    int nHits = 0;
-    cudaMemcpy(&nHits, d_hitCount, sizeof(int), cudaMemcpyDeviceToHost);
-    nHits = std::min(nHits, hitCap);
-    out.hits.resize(nHits);
-    cudaMemcpy(out.hits.data(), d_hits, (size_t)nHits * sizeof(CrossingRecord), cudaMemcpyDeviceToHost);
-    unsigned long long st[16], steps;
-    cudaMemcpy(st, d_status, sizeof(st), cudaMemcpyDeviceToHost);
-    cudaMemcpy(&steps, d_steps, sizeof(steps), cudaMemcpyDeviceToHost);
-    for (int k = 0; k < 16; k++) out.statusCount[k] = (long long)st[k];
-    out.steps = (long long)steps;
-    cudaFree(d_hits); cudaFree(d_hitCount); cudaFree(d_status); cudaFree(d_steps);
+    // Counts a batch and keeps the paths that reached the sphere.
+    auto take = [&](const CrossingRecord* r, int n) {
+        for (int i = 0; i < n; i++) {
+            out.statusCount[r[i].status]++;
+            out.steps += r[i].steps;
+            if (r[i].status == PS_SPHERE) out.hits.push_back(r[i]);
+        }
+    };
+    out.hits.reserve((size_t)total);
+    flyBatches("backward swarm", total, kWarpsPerSm, [&](long long first, int n, CrossingRecord* d_out) {
+        backwardSwarmKernel<<<warps(n), kWarp>>>(nav, cfg, B, g, vCirc, tFloor, first, n, d_out);
+    }, [&](long long, int n, const CrossingRecord* r) { take(r, n); });
 
     // Zoom, aimed at the forward crossings, until the matcher has its seeds within tolerance.
+    std::shared_ptr<MatchResult> match;
     auto enough = [&]() {
         if (!fwd || fwd->hits.empty()) return true;
-        MatchResult m = matchSwarms(eph, cfg, f0, *fwd, out, cfg.matchKeepSeeds, 0);
-        return (int)m.seeds.size() >= std::min(cfg.matchKeepSeeds, 8);
+        match = std::make_shared<MatchResult>(matchSwarms(eph, cfg, f0, *fwd, out, cfg.matchKeepSeeds, 0));
+        return (int)match->seeds.size() >= std::min(cfg.matchKeepSeeds, 8);
     };
     const int z = std::max(2, cfg.zoomFactor);
     double sPos = cfg.bwdZoomPos, sVel = cfg.bwdZoomVel, sTime = cfg.bwdZoomTime;
     std::unordered_set<long long> flown;
-    std::vector<BCell> hitCells;   // cell of each hit (level 1 cells rebuilt from their knobs)
-    for (auto& h : out.hits)
-        hitCells.push_back({ h.k0, h.k1, h.k2, h.k3, g.f2Step * eph.dt, 2 * kPi / g.nTheta, g.dvStep, g.gammaStep, h.dir, 1 });
+    // The cell of each hit: level 1 from its knobs, then the zoom levels'.
+    const size_t gridHits = out.hits.size();
+    std::vector<BCell> zoomed;
+    auto cellOf = [&](size_t i) {
+        if (i >= gridHits) return zoomed[i - gridHits];
+        const CrossingRecord& h = out.hits[i];
+        return BCell{ h.k0, h.k1, h.k2, h.k3, g.f2Step * eph.dt, 2 * kPi / g.nTheta, g.dvStep, g.gammaStep, h.dir, 1 };
+    };
     auto inGrid1 = [&](const BCell& c) {
         double f = (c.t2 / eph.dt - g.f2First) / g.f2Step;
         double q = g.gammaStep > 0 ? (c.ga - g.gammaMin) / g.gammaStep : 0;
         double k = (c.dv - g.dvMin) / g.dvStep;
         return c.level == 1 && f > -1e-6 && f < g.nT2 - 1 + 1e-6 && q > -1e-6 && q < g.nGamma - 1 + 1e-6 && k > -1e-6 && k < g.nDv - 1 + 1e-6;
     };
-    BCell* d_cells = nullptr; CrossingRecord* d_out = nullptr; int cap = 0;
     auto fly = [&](std::vector<BCell>& batch) {
         std::vector<BCell> todo;
         for (auto& c : batch) {
@@ -189,49 +187,43 @@ void runBackwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmRes
             if (inGrid1(c)) continue;
             if (flown.insert(bKey(c)).second) todo.push_back(c);
         }
-        int n = (int)todo.size();
+        const int n = (int)todo.size();
         if (n == 0) return 0;
-        if (n > cap) {
-            cudaFree(d_cells); cudaFree(d_out); cap = n;
-            cudaMalloc(&d_cells, cap * sizeof(BCell)); cudaMalloc(&d_out, cap * sizeof(CrossingRecord));
-        }
-        cudaMemcpy(d_cells, todo.data(), n * sizeof(BCell), cudaMemcpyHostToDevice);
-        for (int off = 0; off < n; off += kBatch) {
-            int m = std::min(kBatch, n - off);
-            backwardCellKernel<<<(m + 127) / 128, 128>>>(nav, cfg, B, vCirc, tFloor, d_cells + off, m, d_out + off);
-            cudaError_t err = cudaDeviceSynchronize();
-            if (err != cudaSuccess) { printf("backward zoom: CUDA error %s\n", cudaGetErrorString(err)); break; }
-        }
-        std::vector<CrossingRecord> recs(n);
-        cudaMemcpy(recs.data(), d_out, n * sizeof(CrossingRecord), cudaMemcpyDeviceToHost);
-        for (int i = 0; i < n; i++) {
-            out.statusCount[recs[i].status]++;
-            out.steps += recs[i].steps;
-            if (recs[i].status == PS_SPHERE) { out.hits.push_back(recs[i]); hitCells.push_back(todo[i]); }
-        }
+        DeviceCopy<BCell> cells(todo.data(), n);
+        flyBatches("backward zoom", n, kWarpsPerSm, [&](long long first, int m, CrossingRecord* d_out) {
+            backwardCellKernel<<<warps(m), kWarp>>>(nav, cfg, B, vCirc, tFloor, cells.p + first, m, d_out);
+        }, [&](long long first, int m, const CrossingRecord* r) {
+            take(r, m);
+            for (int i = 0; i < m; i++) if (r[i].status == PS_SPHERE) zoomed.push_back(todo[first + i]);
+        });
         out.launched += n;
+        match.reset();
         return n;
     };
     ForwardIndex fi;
-    if (fwd && !fwd->hits.empty()) fi.build(fwd->hits, sPos);
+    if (fwd) fi.build(fwd->hits, sPos);
+    std::vector<double> score;       // of every hit, on this level's scales (1: not near, or another level's)
     for (int level = 1; level < cfg.bwdMaxLevels && !enough(); level++) {
+        score.clear();
         auto nearCells = [&]() {
+            const size_t known = score.size();
+            score.resize(out.hits.size(), 1.0);
+            parallelBlocks(out.hits.size() - known, 4096, [&](size_t from, size_t to) {
+                for (size_t i = known + from; i < known + to; i++)
+                    if (out.hits[i].level == level) score[i] = fi.score(out.hits[i], sPos, sVel, sTime);
+            });
             std::vector<std::pair<double, int>> sc;
-            for (int i = 0; i < (int)out.hits.size(); i++)
-                if (hitCells[i].level == level) {
-                    double s = fi.score(out.hits[i], sPos, sVel, sTime);
-                    if (s < 1.0) sc.push_back({ s, i });
-                }
+            for (size_t i = 0; i < score.size(); i++) if (score[i] < 1.0) sc.push_back({ score[i], (int)i });
             std::sort(sc.begin(), sc.end());
             if ((int)sc.size() > cfg.zoomMaxCells) sc.resize(cfg.zoomMaxCells);
-            std::vector<int> idx; for (auto& p : sc) idx.push_back(p.second);
-            return idx;
+            std::vector<BCell> cells;
+            for (auto& p : sc) cells.push_back(cellOf(p.second));
+            return cells;
         };
         // Same-level neighbours never flown (grid edges in arrival time and tilt).
         for (int pass = 0; pass < 4; pass++) {
             std::vector<BCell> nb;
-            for (int i : nearCells()) {
-                const BCell& c = hitCells[i];
+            for (const BCell& c : nearCells()) {
                 for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int d = -1; d <= 1; d++) for (int e = -1; e <= 1; e++) {
                     if ((!a && !b && !d && !e) || (c.dga == 0 && e)) continue;
                     BCell k = c;
@@ -242,8 +234,7 @@ void runBackwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmRes
             if (fly(nb) == 0) break;
         }
         std::vector<BCell> kids;
-        for (int i : nearCells()) {
-            const BCell& c = hitCells[i];
+        for (const BCell& c : nearCells()) {
             int he = c.dga > 0 ? 1 : 0;
             for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int d = -1; d <= 1; d++) for (int e = -he; e <= he; e++) {
                 BCell k = c;
@@ -257,10 +248,12 @@ void runBackwardSwarm(Ephemeris& eph, const MissionConfig& cfg, int f0, SwarmRes
         sPos /= z; sVel /= z; sTime /= z;
         out.levels = level + 1;
     }
-    cudaFree(d_cells); cudaFree(d_out);
-    if (cfg.lunarDir != 0)   // only the chosen orbit direction
+    if (cfg.lunarDir != 0) {   // only the chosen orbit direction
+        match.reset();
         out.hits.erase(std::remove_if(out.hits.begin(), out.hits.end(),
                                       [&](const CrossingRecord& h) { return h.dir != cfg.lunarDir; }), out.hits.end());
+    }
+    if (match && !match->seeds.empty()) out.match = match;
     out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
@@ -277,28 +270,11 @@ __global__ void traceBackwardKernel(NavTable nav, MissionConfig cfg, Basis B, do
 }
 
 std::vector<TracedPath> traceBackward(Ephemeris& eph, const MissionConfig& cfg, int f0, const std::vector<CrossingRecord>& recs) {
-    int n = (int)recs.size(), P = cfg.tracePoints;
-    std::vector<TracedPath> paths(n);
-    if (n == 0) return paths;
-    NavTable nav = eph.deviceNav();
-    Basis B = arrivalBasis(eph, cfg, f0);
-    double vCirc = vCircTarget(eph, cfg);
-    TraceSink tr; tr.maxPts = P;
-    CrossingRecord* d_in;
-    cudaMalloc(&d_in, n * sizeof(CrossingRecord));
-    cudaMemcpy(d_in, recs.data(), n * sizeof(CrossingRecord), cudaMemcpyHostToDevice);
-    cudaMalloc(&tr.pos, (size_t)n * P * sizeof(double3)); cudaMalloc(&tr.t, (size_t)n * P * sizeof(double));
-    cudaMalloc(&tr.count, n * sizeof(int)); cudaMemset(tr.count, 0, n * sizeof(int));
-    traceBackwardKernel<<<(n + 127) / 128, 128>>>(nav, cfg, B, vCirc, f0 * eph.dt, d_in, n, tr);
+    const int n = (int)recs.size();
+    if (n == 0) return {};
+    TraceBuffers trace(n, cfg.tracePoints);
+    DeviceCopy<CrossingRecord> in(recs.data(), n);
+    traceBackwardKernel<<<warps(n), kWarp>>>(eph.deviceNav(), cfg, arrivalBasis(eph, cfg, f0), vCircTarget(eph, cfg), f0 * eph.dt, in.p, n, trace.sink);
     cudaDeviceSynchronize();
-    std::vector<double3> pos((size_t)n * P); std::vector<double> t((size_t)n * P); std::vector<int> cnt(n);
-    cudaMemcpy(pos.data(), tr.pos, pos.size() * sizeof(double3), cudaMemcpyDeviceToHost);
-    cudaMemcpy(t.data(), tr.t, t.size() * sizeof(double), cudaMemcpyDeviceToHost);
-    cudaMemcpy(cnt.data(), tr.count, n * sizeof(int), cudaMemcpyDeviceToHost);
-    cudaFree(tr.pos); cudaFree(tr.t); cudaFree(tr.count); cudaFree(d_in);
-    for (int i = 0; i < n; i++) {
-        paths[i].pos.assign(pos.begin() + (size_t)i * P, pos.begin() + (size_t)i * P + cnt[i]);
-        paths[i].t.assign(t.begin() + (size_t)i * P, t.begin() + (size_t)i * P + cnt[i]);
-    }
-    return paths;
+    return trace.paths();
 }
