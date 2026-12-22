@@ -82,7 +82,7 @@ Checked checkRoute(const RouteChain& C) {
     // The first orbit within 20 km or 2% of the one asked for, and no crash on the later ones.
     for (const FlownRoute* f : { &c.one, &c.half }) {
         const double lo = f->lo1 + t.radius(t.to), hi = f->hi1 + t.radius(t.to);
-        need(fabs(lo - t.toLow) < fmax(0.02, 0.02 * t.toLow) && fabs(hi - t.toHigh) < fmax(0.02, 0.02 * t.toHigh), "the orbit is not the one asked for");
+        need(fabs(lo - t.toLow) < fmax(0.02, 0.02 * t.toLow) && fabs(hi - t.toHigh) < fmax(0.02, 0.02 * t.toHigh), fmt("the orbit does not hold: its first round is %.0f x %.0f km", f->lo1 * 1e3, f->hi1 * 1e3));
         need(f->lo > 0, "the ship comes down on the target");
     }
     need(c.pushesDiffer < 10e-9, "half the steps give other pushes");   // 1 cm/s
@@ -122,7 +122,8 @@ void describe(Report& say, const World& w, const Trip& t, const Checked& c) {
 // ---------------------------------------------------------------------------------------------
 // The viewer's files
 // ---------------------------------------------------------------------------------------------
-// The flight and the days in the target orbit after it, and the ship's place at every frame of the bodies file.
+// The flight and the days in the target orbit after it (until the ship comes down, if it does), and the ship's place at
+// every frame of the bodies file.
 struct ShownFlight { Track steps; std::vector<double3> frames; };
 
 ShownFlight showFlight(const World& w, const Trip& t, const FlownRoute& r, double until) {
@@ -130,8 +131,11 @@ ShownFlight showFlight(const World& w, const Trip& t, const FlownRoute& r, doubl
     Track& u = o.steps;
     for (const ShipState& a : r.track) if (u.empty() || a.t > u.back().t + 1e-6) u.push_back(a);
     Flight f(*w.force, u.back(), 0.003, 10240);
-    for (double kept = u.back().t; f.stepToward(until);)
-        if (f.state().t - kept >= 60 || f.state().t >= until) { u.push_back(f.state()); kept = f.state().t; }
+    for (double kept = u.back().t; f.stepToward(until);) {
+        const bool down = norm(f.state().r - f.bodyPos(t.to)) < t.radius(t.to);
+        if (down || f.state().t - kept >= 60 || f.state().t >= until) { u.push_back(f.state()); kept = f.state().t; }
+        if (down) break;
+    }
 
     // Before ignition on the start orbit, after the shown days on the target orbit: ellipses. Between: the flight's steps.
     const double dt = w.eph.dt;
@@ -186,10 +190,14 @@ std::vector<DrawnPath> lineOf(const World& w, int kind, const Track& u, double c
 }
 
 // Saves the route for the viewer. others: the other routes that were solved.
-bool saveRoute(const World& w, const Trip& t, const Checked& c, const std::vector<const RouteChain*>& others, double parkedDays, const std::string& dir) {
+bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, const std::vector<const RouteChain*>& others, double parkedDays, const std::string& dir) {
     const FlownRoute& r = c.one;
-    const double end = (w.eph.numFrames - 1) * w.eph.dt, playEnd = fmin(end, r.cut.t + fmax(parkedDays * kDay, fmin(r.period, 10 * kDay)));
-    const ShownFlight shown = showFlight(w, t, r, playEnd);
+    const double end = (w.eph.numFrames - 1) * w.eph.dt, wanted = fmin(end, r.cut.t + fmax(parkedDays * kDay, fmin(r.period, 10 * kDay)));
+    const ShownFlight shown = showFlight(w, t, r, wanted);
+    const double playEnd = shown.steps.back().t;
+    if (playEnd < wanted - 1)
+        say("  This orbit does not last: the pull of the other bodies brings the ship down on %s after %.1f days. A higher or a rounder one lasts longer.\n", kBodyNames[t.to],
+            (playEnd - r.cut.t) / kDay);
     writeShipFrames(dir + "route.bin", shown.frames);
 
     std::vector<std::vector<DrawnPath>> dim(others.size());
@@ -362,7 +370,7 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
     say("  check: PASS (%.0f s)\n", lap());
     std::vector<const RouteChain*> others;
     for (int k = 0; k < (int)solved.size(); k++) if (k != kept && solved[k].stage != kNo) others.push_back(solved[k].C.get());
-    if (!saveRoute(w, t, check, others, s.viewParkedDays, dir)) return false;
+    if (!saveRoute(say, w, t, check, others, s.viewParkedDays, dir)) return false;
     if (FILE* f = fopen((dir + "route_summary.txt").c_str(), "w")) { fputs(say.text.c_str(), f); fclose(f); }
     return true;
 }
