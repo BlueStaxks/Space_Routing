@@ -167,7 +167,7 @@ private:
     bool paused = false;
     bool lightDelay = false;                  // L
     int focus = kEarth;                       // camera target
-    std::vector<int> frames{ kSun };          // V, interplanetary trips: the Sun, the start and the target
+    std::vector<int> frames{ kSun };          // V, interplanetary trips: the Sun (or the planet the trip stays at), the start and the target
     size_t frameAt = 0;
     int moonTripFrame = kEarth;               // T / Y, Moon trip
     int swarmMode = 0;                        // H: 0 dim, 1 hidden, 2 full brightness
@@ -217,9 +217,12 @@ bool Viewer::load() {
         if (cli.camDistance > 0) camera.distance = (float)cli.camDistance;
     }
     const int start = startBody();
+    if (route.general()) frames = { centreOf(route.from, route.to) };   // around a planet: every line as seen from it
     for (int body : { planetOf(start), start, route.general() ? planetOf(cfg.targetId) : cfg.targetId, cfg.targetId })
         if (std::find(frames.begin(), frames.end(), body) == frames.end()) frames.push_back(body);
-    if (const int body = cli.frame == kTargetFrame ? cfg.targetId : cli.frame; body >= 0) {
+    const bool aroundPlanet = route.general() && frames[0] != kSun;
+    if (aroundPlanet) frames.push_back(kSun);              // (V gets there; "sun" in the settings means the planet here)
+    if (const int body = cli.frame == kTargetFrame ? cfg.targetId : cli.frame; body >= 0 && !(aroundPlanet && body == kSun)) {
         if (std::find(frames.begin(), frames.end(), body) == frames.end()) frames.push_back(body);
         frameAt = std::find(frames.begin(), frames.end(), body) - frames.begin();
     }
@@ -337,9 +340,10 @@ bool Viewer::pressed(int key) {
 
 // A general trip as a whole: from above, the Sun in the middle.
 void Viewer::showWholeRoute() {
+    const int centre = route.general() ? centreOf(route.from, route.to) : kSun;
     double reach = 0;
-    for (int f = route.startFrame; f < (int)route.ship.size(); f++) reach = std::max(reach, norm(route.ship[f] - eph.bodyPos(kSun, f)));
-    focus = kSun;
+    for (int f = route.startFrame; f < (int)route.ship.size(); f++) reach = std::max(reach, norm(route.ship[f] - eph.bodyPos(centre, f)));
+    focus = centre;
     camera.pitch = 1.5f;
     camera.distance = (float)(1.1 * reach / tan(glm::radians(22.5)));
 }
