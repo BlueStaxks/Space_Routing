@@ -66,6 +66,8 @@ and 5.25 km/s where nothing else is said.
 | trip | slingshots found | flight |
 | --- | --- | --- |
 | Moon 100 km to Jupiter 5000 km, as shipped | none, direct | 889.0 days |
+| the same with the push up to 3.5 | Earth | 1289.6 days |
+| the same with `s.trip.minSlingshots = 1` | Earth | 1256.2 days |
 | Earth 185 km to Jupiter 5000 km, push up to 4.2 and 0.6 on the way | Mars, Earth | 2047.7 days |
 | Earth 185 km to Saturn 5000 km | Earth | 2123.9 days |
 | Earth 185 km to Titan 1000 km | Earth | 2227.8 days |
