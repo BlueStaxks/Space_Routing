@@ -58,16 +58,22 @@ them, the outer ones between the two ends, and a moon's own planet for the trip 
 if the trip starts or ends there. `s.trip.minSlingshots = 1` asks for a route with a slingshot even where a direct one is
 shorter. A push at a slingshot (at its closest point) counts as a push on the way.
 
-**What it is not (yet).** The route it keeps is the shortest one it found, not a proven best. Trips that stay at one planet
-(the Earth and its Moon, Io to Europa) are refused: use `Target::MOON` for the Moon. The model has no air, one constant
-engine acceleration (`s.engineAccelMs2`) and no loss of mass, and only Saturn's flattening.
+**Trips at one planet.** Between two moons of a planet (Callisto to Io), or from a planet to its own moon and back (Earth to
+the Moon), the ship flies around that planet instead of the Sun. Everything else is the same: slingshots are then at the
+planet's moons (`"auto"`: the big ones; a list may name any), flights take days, the longest flight is worked out from the
+moons' months, and the viewer draws every line around the planet. An orbit around the planet itself has to stay inside the
+orbit of the moon at the other end. For a flight between the Earth and the Moon at a time that you choose, `Target::MOON`
+is still there.
+
+**What it is not (yet).** The route it keeps is the shortest one it found, not a proven best. The model has no air, one
+constant engine acceleration (`s.engineAccelMs2`) and no loss of mass, and only Saturn's flattening.
 
 **Tested trips.** All with departures in 2027, and all passed the check. Push, pushes on the way and brake up to 5.5, 1.5
 and 5.25 km/s where nothing else is said.
 
 | trip | slingshots found | flight |
 | --- | --- | --- |
-| Moon 100 km to Jupiter 5000 km, as shipped | none, direct | 889.0 days |
+| Moon 100 km to Jupiter 5000 km | none, direct | 889.0 days |
 | the same with the push up to 3.5 | Earth | 1289.6 days |
 | the same with `s.trip.minSlingshots = 1` | Earth | 1256.2 days |
 | Earth 185 km to Jupiter 5000 km, push up to 4.2 and 0.6 on the way | Mars, Earth | 2047.7 days |
@@ -82,6 +88,16 @@ and 5.25 km/s where nothing else is said.
 | Io 100 km to Earth 300 km, push up to 6 | none, direct | 856.7 days |
 | Ganymede 100 km to Titan 1000 km | none, direct | 1957.0 days |
 | Titan 1000 km to the Moon 100 km | Earth, Earth | 2382.0 days |
+| Callisto 100 km to Io 500 km, brake up to 7, as shipped | none, direct | 1.77 days |
+| the same with push 1.9, 0.2 on the way, brake 3.1 and at most 2 slingshots | Ganymede, Io | 15.96 days |
+| Io 100 km to Europa 100 km, push up to 3, 0.3 on the way, brake 2 | none, direct | 0.73 days |
+| Io 100 km to Jupiter 5000 km, brake up to 7 | none, direct | 0.34 days |
+| Jupiter 5000 km to Io 200 km, push up to 8, brake 7 | none, direct | 0.32 days |
+| Titan 1000 km to Rhea 100 km, brake up to 3 | none, direct | 1.25 days |
+| Titania 100 km to Miranda 20 km, brake up to 7 | none, direct | 0.47 days |
+| Neptune 5000 km to Triton 200 km, brake up to 7 | none, direct | 0.43 days |
+| Earth 185 km to the Moon 100 km, push up to 3.2, 0.01 on the way | none, direct | 2.07 days |
+| Moon 100 km to Earth 300 km | none, direct | 0.56 days |
 
 To try trips without editing `main.cpp`, every `s.trip` line also works on the command line:
 

@@ -33,7 +33,8 @@ static RunSettings settings() {
     //   "Saturn"   26000000     its moons: "Mimas" 10, "Enceladus" 120, "Tethys" 310, "Dione" 740, "Rhea" 1560, "Titan" 18300, "Iapetus" 13700
     //   "Uranus"   28100000     its moons: "Miranda" 90, "Ariel" 710, "Umbriel" 1220, "Titania" 3320, "Oberon" 4550
     //   "Neptune"  46400000     its moon:  "Triton" 4480
-    // from and to must belong to two different planets (Io to Europa is refused; Earth to the Moon needs Target::MOON).
+    // From planet to planet the ship flies around the Sun. Between moons of one planet (Callisto to Io), or from a planet to its
+    // own moon and back, it flies around that planet.
     s.trip.from = "Callisto";
     s.trip.to = "Io";
     s.trip.fromOrbitKm = 100;                               // start orbit, lowest altitude, km
@@ -44,7 +45,7 @@ static RunSettings settings() {
     s.trip.maxMiddleKms = 1.5;                              // all pushes on the way together, km/s (deep space and slingshots; at least 0.001 is used)
     s.trip.maxBrakeKms = 7;                                 // brake into the target orbit, km/s
     s.trip.departureWindow = "2027-01-01,2027-12-31";       // departure dates searched (UTC), from 2026-01-01 on
-    s.trip.slingshots = "auto";                             // "auto", "none", or the planets that may be used: "Venus,Earth"
+    s.trip.slingshots = "auto";                             // "auto", "none", or the planets that may be used: "Venus,Earth" (at one planet: its moons)
     s.trip.minSlingshots = 0;                               // 1: only routes with a slingshot, even if a direct flight is shorter
     s.trip.maxSlingshots = 3;                               // 0 to 5; every one more takes about 3 times as long to search
     s.trip.lowestPassKm = 300;                              // lowest slingshot altitude, km (Jupiter to Neptune: 3% of the radius if that is more)
@@ -85,7 +86,7 @@ static RunSettings settings() {
     s.viewLightDelay = true;                                // the picture as its light reaches the camera: the scene at the true time minus camera distance / c (L key)
     s.viewCamera = "auto";                                  // camera at the start: "auto" (TRIP: the whole route from above; the others: Earth), "ship" or any body: "earth", "jupiter" ...
     s.viewCameraDistanceMm = 900;                           // camera distance from it, Mm (1 Mm = 1000 km; not used by a TRIP's "auto")
-    s.viewFrame = "sun";                                    // trips between planets: every line drawn around "sun", "earth" or another body (V key)
+    s.viewFrame = "sun";                                    // trips between planets: every line drawn around "sun" (a trip at one planet: around that planet), "earth" or another body (V key)
     s.viewFineTune = true;                                  // show the fine-tune paths (green: the refine's trial flights; F key)
     s.viewMarkers = true;                                   // a ring marks the Sun, a planet or the Moon when it is smaller than 3 pixels on screen (B key)
     s.viewWindow = "maximized";                             // viewer window: "maximized" (fills the screen, with title bar), "fullscreen" or "window" (F11 toggles full screen)

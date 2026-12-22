@@ -1,6 +1,7 @@
 #pragma once
 // The trip of the general search (Target::TRIP): from an orbit around any body to an orbit around any other,
-// with slingshots on the way. Units Mm, s, Mm/s.
+// with slingshots on the way. Between two planets (or their moons) it goes around the Sun, between bodies of one planet
+// around that planet. Units Mm, s, Mm/s.
 #include "settings.h"
 #include "solar_system_data.h"
 #include <cmath>
@@ -13,6 +14,8 @@ int bodyByName(const std::string& name);      // any case; -1 if there is none
 int parentOf(int body);                       // a moon's planet, a planet's Sun
 inline bool isMoon(int body) { return body > kLastPlanet; }
 inline int planetOf(int body) { return isMoon(body) ? parentOf(body) : body; }
+// What a flight between two bodies goes around: the Sun, or the planet they both belong to.
+inline int centreOf(int from, int to) { return planetOf(from) == planetOf(to) ? planetOf(from) : kSunId; }
 
 struct Trip {
     int from = 3, to = 4;                     // body ids
@@ -23,11 +26,15 @@ struct Trip {
     double leaveFrom = 0, leaveTo = 0;        // departure window, s since frame 0
     double maxFlight = 0;                     // from the push to the orbit
     double latest = 0;                        // the last arrival the bodies file allows
-    std::vector<int> passBodies;              // planets that may be used for slingshots (a moon's own planet as well)
+    int centre = kSunId;                      // what the flight goes around (centreOf)
+    std::vector<int> passBodies;              // planets that may be used for slingshots (a moon's own planet as well); around a planet: its moons
     int minPasses = 0, maxPasses = 3;         // slingshots, a moon's own planet included
     double passAltitude = 0.3;                // lowest slingshot above a rocky planet; giants: 3% of their radius if that is more
     const BodySet* bodies = nullptr;
 
+    bool aroundPlanet() const { return centre != kSunId; }
+    // The body that goes around the centre with this end of the trip: a moon's planet, or around a planet the moon itself.
+    int carrier(int body) const { return aroundPlanet() ? body : planetOf(body); }
     double gm(int body) const { return G_CONST * bodies->mass[body]; }
     double radius(int body) const { return bodies->radius[body]; }
     double lowestPass(int body) const { return radius(body) + (body >= 5 && body <= kLastPlanet ? fmax(passAltitude, 0.03 * radius(body)) : passAltitude); }

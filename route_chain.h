@@ -96,6 +96,8 @@ private:
     void setSizes();
     void recentre();                           // turns the axes so that all angles are 0
     double3 farOut(int node, const double* own) const;
+    double3 halfWay(int node, double t, double3 r, double3 v) const;
+    double grain() const { return fmin(1.0, now.flight / (100 * 86400.0)); }   // hours that count: 1, less on a flight of some days
     void aimEnd(int node, double3 far);
     void sum(State& s) const;                  // joints and limits from the arcs
     std::vector<int> heldRows() const;

@@ -313,7 +313,7 @@ std::vector<int> RouteChain::heldRows() const {
 // ---------------------------------------------------------------------------------------------
 BodySum calmForce(const World& w, const Trip& trip) {
     std::vector<int> moons;
-    for (int b = 0; b < NUM_BODIES; b++) if (isMoon(b) && b != trip.from && b != trip.to) moons.push_back(b);
+    for (int b = 0; b < NUM_BODIES; b++) if (isMoon(b) && b != trip.from && b != trip.to && std::find(trip.passBodies.begin(), trip.passBodies.end(), b) == trip.passBodies.end()) moons.push_back(b);
     return w.force->without(moons);
 }
 
@@ -351,7 +351,8 @@ RouteChain::RouteChain(const World& w, const Trip& trip, const Plan& plan, const
     // The burns take time: the same speed far out as the plan's instant push gives.
     for (int k : { 0, legs() }) {
         const PlanNode& p = plan.nodes[k];
-        aimEnd(k, farSpeed(p.low * p.place, (k == 0 ? p.after : p.before) * p.flight, trip.gm(p.body), k == 0));
+        const double3 r = p.low * p.place, v = (k == 0 ? p.after : p.before) * p.flight;
+        aimEnd(k, p.body == trip.centre ? halfWay(k, p.t, r, v) : farSpeed(r, v, trip.gm(p.body), k == 0));
     }
     now = fly(now.y);
 }
@@ -427,13 +428,24 @@ void RouteChain::fitOrbits(Log* log) {
     }
 }
 
-// The speed far from the start that its burn leads to, or far from the target before the brake.
+// Where a flight that is at (r, v) from the trip's centre at time t is (after the start, before the target) when the leg's
+// push comes, divided by the leg's time until then. An orbit around the centre is left into another one, so there is no
+// speed far out to aim by; this serves the same way.
+double3 RouteChain::halfWay(int node, double t, double3 r, double3 v) const {
+    const double push = pushTime(now.y, node == 0 ? 0 : legs() - 1);
+    double3 at, speed;
+    if (!keplerStep(r, v, push - t, trip.gm(trip.centre), at, speed)) return { 0, 0, 0 };
+    return (1 / fabs(push - now.y[this->at(node)])) * at;
+}
+
+// The speed far from the start that its burn leads to, or far from the target before the brake. At the trip's centre: halfWay.
 double3 RouteChain::farOut(int node, const double* own) const {
     Engine e;
     const double dur = burnAt(node, own, e);
     LongFlight f(*force, shipAt(node, own), tolerance);
     f.burn(e, node == 0 ? dur : -dur);
     const ShipState B = force->body(body[node], f.state().t);
+    if (body[node] == trip.centre) return halfWay(node, f.state().t, f.state().r - B.r, f.state().v - B.v);
     return farSpeed(f.state().r - B.r, f.state().v - B.v, trip.gm(body[node]), node == 0);
 }
 
@@ -739,7 +751,7 @@ bool RouteChain::close(Log* log) {
 
 bool RouteChain::solveRoughly(Log* log) {
     fitOrbits(log);
-    return close(log) && shorten(2, 12, log);
+    return close(log) && shorten(2 * grain(), 12, log);
 }
 
 bool RouteChain::solveFinely(const BodySum& all, Log* log) {
@@ -752,9 +764,9 @@ bool RouteChain::solveFinely(const BodySum& all, Log* log) {
         for (int round = 0; round < 4 && (choosePushes(0.8 * smooth, log) || round == 0); round++) {
             smooth = 10e-6;
             fitOrbits(log);
-            if (!close(log) || !shorten(2, 60, log)) continue;
+            if (!close(log) || !shorten(2 * grain(), 60, log)) continue;
             smooth = 0.5e-6;
-            shorten(1, 60, log);
+            shorten(grain(), 60, log);
         }
         const std::vector<Axes> calmAxes = axes;
         const State calmNow = now;
@@ -767,7 +779,7 @@ bool RouteChain::solveFinely(const BodySum& all, Log* log) {
         for (int round = 0; round < 3; round++) {
             fitOrbits(log);
             if (!close(log)) break;
-            fits = shorten(1, 30, log);
+            fits = shorten(grain(), 30, log);
             if (!choosePushes(0.8 * smooth, log) && fits) break;
         }
         if (fits) {
