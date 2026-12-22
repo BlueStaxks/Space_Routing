@@ -40,6 +40,7 @@ Design: `docs/ROUTE_SEARCH_BRIEF.md`. Results per step: `docs/PROGRESS.md`.
 | `swarm*.cu*`, `gpu_batches.cuh`, `matcher.cpp`, `refine.cpp`, `search.cpp` | the Moon and Mars route search |
 | `titan_swarm.cu`, `titan_search.cpp`, `titan_seed.cpp`, `titan_timed.cpp`, `titan_flight.*`, `titan_chain.h`, `shortest.*` | the Titan route: swarms, matching, chain closer, shortest flight within the limits, timed burns and check |
 | `app.cpp`, `renderer.*`, `viewer_route.*`, `route_files.*` | the viewer, and the route files it reads |
+| `surface_maps.*`, `body_rotation.*` | the bodies' surface maps, and how each body is turned at a given time |
 
 ## Build (Release x64)
 
@@ -78,6 +79,19 @@ all 29 bodies, each value labelled with its source and retrieval date:
 Horizons states 7 days later, used by `--check horizons`. Simulator axes are
 ecliptic J2000 rotated so +Y is ecliptic north: (x, z, -y).
 
+## Surface maps (only for the viewer)
+
+`textures/` holds a map for every planet and moon and Saturn's rings (70 MB). `textures/SOURCES.md` lists where each
+one comes from, its licence and whom to credit. Without the files the viewer draws the bodies in flat colours. A
+search never reads them. To make them again (about 200 MB of downloads; needs `pip install numpy pillow`):
+
+```powershell
+python tools/fetch_textures.py
+```
+
+`tools/fetch_body_rotation.py` writes `body_rotation_table.h`, the axis and rotation of every body, from
+NAIF `pck00011.tpc`.
+
 ## Ephemeris data (needed before anything runs)
 
 Every mode reads an ephemeris: body positions every 10 s
@@ -114,7 +128,8 @@ position around Saturn from 150,446 km off to 431 km off
 
 The old J2000 ephemeris (hand-typed starting data) is kept as
 `ephemeris_j2000_legacy.bin`; a file without a `.bodies.txt` beside it is read
-with those old tables. Use any ephemeris with `--ephemeris FILE`.
+with those old tables. Use any ephemeris with `--ephemeris FILE`. On the old one the surface maps
+face the wrong way, as its axes are mirrored and its moons do not start where they really were.
 
 ## Titan route tools
 
@@ -334,7 +349,15 @@ what is shown (see above).
   - the timed-burn solve.
 
   Each is flown from the push to its first perilune. At most 240 are drawn.
-- **Lighting:** planets and moons are lit from the Sun as drawn, with a faint night side; the Sun is unlit at full brightness.
+- **Lighting:** planets and moons are lit by the Sun alone, with a faint night side (6%); the Sun is unlit at full brightness.
+  With the light delay on, the light that reaches a body left the Sun r / c earlier (8 minutes for Earth, 80 for Saturn), and
+  the lit side follows that. It moves the day/night line by about 0.01 degrees at most.
+- **Surfaces:** real maps, mostly from spacecraft pictures, turned by the IAU 2015 axis and rotation of each body: at any moment
+  the right side of Earth faces the Sun, and the Moon shows its near side to Earth. Venus shows its clouds and Titan its
+  ground seen in infrared, as to the eye its haze is an even orange. The five moons of Uranus are plain on the northern
+  half, which Voyager 2 saw in the dark.
+- **Saturn's rings:** true size and plane, brightness and gaps from Voyager's measurements. The side turned to the Sun and the
+  side the light shines through look different. Saturn casts its shadow on the rings and the rings cast theirs on Saturn.
 - **Ship:** a small white diamond of fixed size on screen (6 pixels from centre to corner), never mistaken for a body.
 - **Titan route:** the route line is the flight itself (not rebuilt from frames); three magenta
   burns (push, middle push, brake). A yellow ring marks the middle push and a cyan ring the

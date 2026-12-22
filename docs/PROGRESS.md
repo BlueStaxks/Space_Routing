@@ -727,3 +727,31 @@ no longer uses CUDA. Code that could not run any more was removed (`types.h`, `d
 
 **Small differences.** `route_swarm.bin` is now the same on every run (its path order used to vary).
 `--light-delay` also works with `--viewer`. T and Y do nothing on a Mars or Titan trip.
+
+## Light travel time, surface maps and Saturn's rings (Henry, 2026-12-22)
+
+**Light.** The lit side of a body follows the light that left the Sun r / c earlier (light delay on). The
+day/night line moves by 0.006 degrees at Earth and 0.002 at Saturn. The night side stays at 6%.
+
+**Surface maps.** `tools/fetch_textures.py` downloads a map for the Sun, every planet and every moon, turns them
+all the same way round and fills what no spacecraft has seen. Mostly Solar System Scope for the Sun and the
+planets, NASA for the Moon, mostly NASA, USGS and LPI maps for the other moons (`textures/SOURCES.md`).
+- Each body is turned by its IAU 2015 pole and prime meridian, Earth by its sidereal time. Compared with JPL
+  Horizons on 2026-01-01, 2028-03-30 and 2038-06-26, the longitude under the observer agrees within 0.003 degrees
+  for all 29 bodies, so the rotation speeds are right too.
+- Craters, volcanoes and seas on 23 bodies sit at their official coordinates (Rhea: within about 2 degrees).
+- All maps may be shared with credit, so `textures/` is in the repository. Voyager 2 saw only the southern half of
+  Uranus's moons; the rest has their average colour.
+- The viewer reads the files on other threads after the window opens: all are there after 0.6 s, a picture takes
+  0.2 ms as before, 1.7 GB of GPU memory. A search never reads them: Moon, Mars and Titan take the same time and
+  give the same route files as before.
+
+**Rings.** A sheet in Saturn's equator, 74,510 to 140,390 km, with the opacity Voyager 2 measured every 5 km
+(a star seen through the rings, NASA PDS). Lit and unlit side, Saturn's shadow on the rings and the rings' shadow on Saturn.
+
+**Fixed on the way.** Bodies near the edge of the picture were cut off straight, and Earth vanished when its centre was
+beside the camera (ship camera in the parking orbit): the square a body is drawn on now faces the camera.
+
+**Open.** The spin axes of Mars (2.1 degrees), Deimos (3.6) and Phobos (0.01) in `data/bodies_2026-01-01.txt` are off:
+`pole()` in `tools/fetch_nasa_bodies.py` reads their angles in pairs, but the source has three numbers each. Only the
+tiny relativistic spin term uses them, so no route changes noticeably. A corrected file would need a new ephemeris.

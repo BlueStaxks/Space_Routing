@@ -4,19 +4,24 @@
 #include <cmath>
 #include <cstdio>
 
+constexpr int kSaturn = 6;
+
 // --------------------------------------------------------
 // BODY SHADERS (true-scale spheres, coloured by body id)
 // --------------------------------------------------------
 static const char* vertexShaderSource = R"(
     #version 330 core
     layout (location = 0) in vec4 aPos; 
+    layout (location = 1) in vec4 aToSun;
     out float vRadius; 
     out float vPlanetID;
+    out vec3 vToSun;
     
     void main() {
         gl_Position = vec4(aPos.xyz, 1.0);
         vRadius = aPos.w;
         vPlanetID = float(gl_VertexID);
+        vToSun = aToSun.xyz;
     }
 )";
 
@@ -27,11 +32,13 @@ static const char* geometryShaderSource = R"(
 
     in float vRadius[];
     in float vPlanetID[];
+    in vec3 vToSun[];
 
     out vec3 fragViewPos;     // view-space point on the quad (the ray through this pixel)
     flat out vec3 fragCenter; // view-space sphere centre
     flat out float fragR;     // true radius (Mm, same unit as the positions)
     out float fragPlanetID;
+    flat out vec3 fragToSun;  // from the sphere's centre to the Sun that lights it, along the view axes
 
     uniform mat4 view;
     uniform mat4 projection;
@@ -40,17 +47,22 @@ static const char* geometryShaderSource = R"(
         vec4 c = view * gl_in[0].gl_Position;
         float r = vRadius[0];
         // TRUE SCALE. The quad must cover the sphere's silhouette as seen from the camera: half-size
-        // r * d / sqrt(d^2 - r^2) at the centre's depth. Each pixel then ray-casts the real sphere.
+        // r * d / sqrt(d^2 - r^2) through the centre, at right angles to the line of sight to it (also when
+        // the centre is beside or behind the camera). Each pixel then ray-casts the real sphere.
         float d = length(c.xyz);
         float h = d > r * 1.0001 ? r * d / sqrt(d * d - r * r) : r * 100.0;
+        vec3 toCentre = c.xyz / d;
+        vec3 side = normalize(cross(toCentre, abs(toCentre.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+        vec3 up = cross(side, toCentre);
         vec2 corner[4] = vec2[](vec2(-1, 1), vec2(-1, -1), vec2(1, 1), vec2(1, -1));
         for (int k = 0; k < 4; k++) {
-            vec4 p = c + vec4(corner[k] * h, 0.0, 0.0);
+            vec4 p = c + vec4((corner[k].x * side + corner[k].y * up) * h, 0.0);
             gl_Position = projection * p;
             fragViewPos = p.xyz;
             fragCenter = c.xyz;
             fragR = r;
             fragPlanetID = vPlanetID[0];
+            fragToSun = mat3(view) * vToSun[0];
             EmitVertex();
         }
         EndPrimitive();
@@ -63,9 +75,26 @@ static const char* fragmentShaderSource = R"(
     flat in vec3 fragCenter;
     flat in float fragR;
     in float fragPlanetID;
+    flat in vec3 fragToSun;
     out vec4 FragColor;
     uniform mat4 projection;
-    uniform vec3 sunView;   // the Sun as drawn, in view space
+    uniform sampler2D surfaceMap;
+    uniform bool hasMap;
+    uniform mat3 bodyFromView;   // view axes to the body's own: x at longitude 0, z the north pole
+    uniform bool hasRings;       // Saturn with its rings (ringMap: surface_maps.h), which cast a shadow on it
+    uniform sampler2D ringMap;
+    uniform vec2 ringEdges;      // the strip's ends, Mm from the centre
+
+    // The map's colour at a surface normal n (body axes) that changes by dnx, dny to the next pixels. The steps
+    // on the map come from these, not from the map position, which jumps at longitude 180 and at the poles.
+    vec3 mapColor(vec3 n, vec3 dnx, vec3 dny) {
+        const float PI = 3.14159265;
+        float r2 = max(dot(n.xy, n.xy), 1e-10), r = sqrt(r2);
+        vec2 at = vec2(0.5 + atan(n.y, n.x) / (2.0 * PI), atan(r, n.z) / PI);
+        vec2 dx = vec2((n.x * dnx.y - n.y * dnx.x) / (2.0 * PI * r2), -dnx.z / (PI * r));
+        vec2 dy = vec2((n.x * dny.y - n.y * dny.x) / (2.0 * PI * r2), -dny.z / (PI * r));
+        return textureGrad(surfaceMap, at, dx, dy).rgb;
+    }
 
     void main() {
         // Ray from the eye through this pixel against the sphere (centre fragCenter, radius fragR).
@@ -73,20 +102,21 @@ static const char* fragmentShaderSource = R"(
         float b = dot(D, fragCenter);
         float c = dot(fragCenter, fragCenter) - fragR * fragR;
         float disc = b * b - c;
-        if (disc < 0.0) discard;
-        float t = b - sqrt(disc);
-        if (t <= 0.0) t = b + sqrt(disc);
+        float root = sqrt(max(disc, 0.0));
+        float t = b - root > 0.0 ? b - root : b + root;
         vec3 P = t * D;
+        vec3 normal = normalize(P - fragCenter);
+        vec3 onBody = bodyFromView * normal, dnx = dFdx(onBody), dny = dFdy(onBody);
         vec4 clip = projection * vec4(P, 1.0);
         gl_FragDepth = (clip.z / clip.w) * 0.5 + 0.5;   // true depth of the surface point
-        vec3 normal = normalize(P - fragCenter);
-        vec3 lightDir = normalize(sunView - P);   // lit from the Sun's direction
+        vec3 lightDir = normalize(fragToSun - (P - fragCenter));   // lit from the Sun's direction
 
         int id = int(fragPlanetID + 0.5);
         vec3 baseColor;
         
-        // NASA Planet Colors
-        if (id == 0) baseColor = vec3(1.0, 0.9, 0.2);      // Sun (Yellow)
+        // The surface map, or without one NASA Planet Colors
+        if (hasMap) baseColor = mapColor(onBody, dnx, dny);
+        else if (id == 0) baseColor = vec3(1.0, 0.9, 0.2);      // Sun (Yellow)
         else if (id == 1) baseColor = vec3(0.6, 0.6, 0.6); // Mercury (Gray)
         else if (id == 2) baseColor = vec3(0.9, 0.8, 0.5); // Venus (Pale Yellow)
         else if (id == 3) baseColor = vec3(0.2, 0.5, 1.0); // Earth (Blue)
@@ -100,11 +130,75 @@ static const char* fragmentShaderSource = R"(
         
         float diffuse = max(dot(normal, lightDir), 0.0);
         float ambient = 0.06;   // night side dark but visible
+        if (hasRings) {
+            vec3 toSun = bodyFromView * lightDir;
+            float along = -onBody.z * fragR / toSun.z;   // to the ring plane
+            float at = (length(onBody.xy * fragR + along * toSun.xy) - ringEdges.x) / (ringEdges.y - ringEdges.x);
+            float stopped = texture(ringMap, vec2(at, 0.5)).a;
+            if (along > 0.0 && at > 0.0 && at < 1.0) diffuse *= pow(1.0 - stopped, 1.0 / abs(toSun.z));
+        }
         
         // Make the Sun glow instead of receiving shadows
-        if (id == 0) { diffuse = 1.0; ambient = 1.0; }
+        if (id == 0) { diffuse = 1.0; ambient = hasMap ? 0.0 : 1.0; }
         
         FragColor = vec4(baseColor * (diffuse + ambient), 1.0);
+        if (disc < 0.0) discard;   // beside the sphere; last, as the map lookups compare neighbouring pixels
+    }
+)";
+
+// --------------------------------------------------------
+// SATURN'S RINGS: a flat sheet in the plane of its equator, all vectors in Saturn's own axes
+// --------------------------------------------------------
+static const char* ringVertexShaderSource = R"(
+    #version 330 core
+    uniform mat4 projection;
+    uniform mat4 view;
+    uniform vec3 center;         // relative to the camera target
+    uniform mat3 turned;         // from there to Saturn's own axes
+    uniform vec2 ringEdges;
+    out vec2 at;                 // place in the ring plane, Mm
+
+    void main() {
+        at = ringEdges.y * (2.0 * vec2(gl_VertexID % 2, gl_VertexID / 2) - 1.0);
+        gl_Position = projection * view * vec4(center + transpose(turned) * vec3(at, 0.0), 1.0);
+    }
+)";
+
+static const char* ringFragmentShaderSource = R"(
+    #version 330 core
+    in vec2 at;
+    out vec4 FragColor;
+    uniform sampler2D ringMap;
+    uniform vec2 ringEdges;
+    uniform vec3 toSun, toEye;   // from Saturn's centre
+    uniform float radius;        // Saturn's
+
+    void main() {
+        float r = length(at);
+        vec4 ring = texture(ringMap, vec2((r - ringEdges.x) / (ringEdges.y - ringEdges.x), 0.5));
+        vec3 X = vec3(at, 0.0), L = normalize(toSun - X), V = normalize(toEye - X);
+        float edge = fwidth(r);
+
+        // Saturn's shadow: the way to the Sun passes the sphere at distance `miss` from its centre. The Sun is
+        // a disc (0.5 thousandths of a radian from here), so the edge softens with the distance behind Saturn.
+        float behind = -dot(X, L), miss = length(X + behind * L), soft = 0.0005 * abs(behind) + edge;
+        float sunlit = behind > 0.0 ? smoothstep(radius - soft, radius + soft, miss) : 1.0;
+
+        // Light scattered once in a sheet of small bodies of optical depth tau (Chandrasekhar): back from the
+        // side the Sun shines on, or through to the other.
+        float mu0 = max(abs(L.z), 1e-3), mu = max(abs(V.z), 1e-3);
+        float tau = -log(max(1.0 - ring.a, 1e-3));
+        float lit;
+        if (L.z * V.z > 0.0) lit = mu0 / (mu0 + mu) * (1.0 - exp(-tau * (1.0 / mu0 + 1.0 / mu)));
+        else if (abs(mu0 - mu) < 1e-3) lit = tau / mu0 * exp(-tau / mu0);
+        else lit = mu0 / (mu0 - mu) * (exp(-tau / mu0) - exp(-tau / mu));
+        float stopped = 1.0 - exp(-tau / mu);   // of what is behind, along the line of sight
+        float bright = 3.4 * lit / (1.0 + 2.0 * lit);   // seen flat, the lit side would be too bright for the screen
+        FragColor = vec4(ring.rgb * (bright * sunlit + 0.06 * stopped), stopped);
+        // Hidden by Saturn itself: tested here, as far away the depth buffer cannot tell the two apart.
+        float ahead = -dot(X, V);
+        bool hidden = ahead > 0.0 && ahead < length(toEye - X) && length(X + ahead * V) < radius;
+        if (hidden || r < ringEdges.x || r > ringEdges.y) discard;
     }
 )";
 
@@ -248,11 +342,21 @@ void Renderer::fill(Buffer& b, const void* data, size_t bytes) {
     glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, data);
 }
 
-void Renderer::init() {
+void Renderer::init(bool wait) {
+    waitForMaps = wait;
+    maps.startReading();
     bodyShader = buildProgram({ { GL_VERTEX_SHADER, vertexShaderSource }, { GL_GEOMETRY_SHADER, geometryShaderSource },
                                 { GL_FRAGMENT_SHADER, fragmentShaderSource } });
     lineShader = buildProgram({ { GL_VERTEX_SHADER, trailVertexShaderSource }, { GL_FRAGMENT_SHADER, trailFragmentShaderSource } });
-    bodyBuf = makeBuffer(NUM_BODIES * sizeof(float4));
+    ringShader = buildProgram({ { GL_VERTEX_SHADER, ringVertexShaderSource }, { GL_FRAGMENT_SHADER, ringFragmentShaderSource } });
+    for (GLuint program : { bodyShader, ringShader }) {
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program, "ringMap"), 1);   // texture unit 1; the bodies' maps are on unit 0
+        glUniform2f(glGetUniformLocation(program, "ringEdges"), (float)kRingInner, (float)kRingOuter);
+    }
+    bodyBuf = makeBuffer(2 * NUM_BODIES * sizeof(float4));   // Scene::bodies, then Scene::toSun
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)(NUM_BODIES * sizeof(float4)));
+    glEnableVertexAttribArray(1);
     trailBuf = makeBuffer(TRAIL_LENGTH * NUM_BODIES * sizeof(float4));
     shipTrailBuf = makeBuffer(TRAIL_LENGTH * sizeof(float4));
     lineBuf = makeBuffer(0);
@@ -269,7 +373,9 @@ void Renderer::release() {
         glDeleteVertexArrays(1, &b->vao);
         glDeleteBuffers(1, &b->vbo);
     }
+    maps.release();
     glDeleteProgram(bodyShader);
+    glDeleteProgram(ringShader);
     glDeleteProgram(lineShader);
 }
 
@@ -300,7 +406,7 @@ void Renderer::setAnchor(const SplitVec& a) const {
 }
 
 void Renderer::draw(const Scene& s, const glm::mat4& projection, const glm::mat4& view) {
-    for (GLuint program : { bodyShader, lineShader }) {
+    for (GLuint program : { bodyShader, ringShader, lineShader }) {
         glUseProgram(program);
         glUniformMatrix4fv(glGetUniformLocation(program, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
         glUniformMatrix4fv(glGetUniformLocation(program, "view"), 1, GL_FALSE, glm::value_ptr(view));
@@ -319,6 +425,7 @@ void Renderer::draw(const Scene& s, const glm::mat4& projection, const glm::mat4
     drawTrails();
     drawRings(s, view);
     if (s.ship) drawShipTrail(s);
+    drawSaturnRings(s, view);   // last: they are see-through
 }
 
 void Renderer::drawPath(int path, int points) const {
@@ -346,12 +453,46 @@ void Renderer::drawSwarm(const Scene& s) {
 }
 
 void Renderer::drawBodies(const Scene& s, const glm::mat4& view) {
+    maps.upload(waitForMaps);
     glUseProgram(bodyShader);
-    const glm::vec4 sun = view * glm::vec4(s.sun, 1.0f);
-    glUniform3f(glGetUniformLocation(bodyShader, "sunView"), sun.x, sun.y, sun.z);
     fill(bodyBuf, s.bodies, sizeof s.bodies);
+    glBufferSubData(GL_ARRAY_BUFFER, sizeof s.bodies, sizeof s.toSun, s.toSun);
     glBindVertexArray(bodyBuf.vao);
-    glDrawArrays(GL_POINTS, 0, NUM_BODIES);
+    const GLint hasMap = glGetUniformLocation(bodyShader, "hasMap"), turn = glGetUniformLocation(bodyShader, "bodyFromView");
+    const GLint hasRings = glGetUniformLocation(bodyShader, "hasRings");
+    const glm::mat3 fromView = glm::transpose(glm::mat3(view));
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, maps.rings());
+    glActiveTexture(GL_TEXTURE0);
+    for (int i = 0; i < NUM_BODIES; i++) {
+        glUniform1i(hasRings, i == kSaturn && maps.rings());
+        glUniform1i(hasMap, maps.of(i) != 0);
+        glUniformMatrix3fv(turn, 1, GL_FALSE, glm::value_ptr(s.turned[i] * fromView));
+        glBindTexture(GL_TEXTURE_2D, maps.of(i));
+        glDrawArrays(GL_POINTS, i, 1);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void Renderer::drawSaturnRings(const Scene& s, const glm::mat4& view) {
+    if (!maps.rings()) return;
+    glUseProgram(ringShader);
+    auto set = [&](const char* name, glm::vec3 v) { glUniform3fv(glGetUniformLocation(ringShader, name), 1, glm::value_ptr(v)); };
+    const float4 &at = s.bodies[kSaturn], &sun = s.toSun[kSaturn];
+    const glm::vec3 center(at.x, at.y, at.z), eye = -glm::transpose(glm::mat3(view)) * glm::vec3(view[3]);
+    const glm::mat3& turned = s.turned[kSaturn];
+    set("center", center);
+    set("toSun", turned * glm::vec3(sun.x, sun.y, sun.z));
+    set("toEye", turned * (eye - center));
+    glUniform1f(glGetUniformLocation(ringShader, "radius"), at.w);
+    glUniformMatrix3fv(glGetUniformLocation(ringShader, "turned"), 1, GL_FALSE, glm::value_ptr(turned));
+    glBindVertexArray(bodyBuf.vao);   // the four corners come from the vertex number
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 }
 
 // The route and its engine burns, thick and bright. Depth-tested against the true-depth spheres, so Earth
