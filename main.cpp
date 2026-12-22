@@ -30,7 +30,7 @@ static RunSettings settings() {
     // Per target. Only the chosen target's line is used.
     //            orbit alt km | max push km/s | max brake km/s | longest flight days | ephemeris days (0 = auto) | stored frame s
     s.moon = {        100,           3.2,            5.25,              6,                    7,                     10 };
-    s.mars = {        300,           5.5,            5.25,            200,                    0,                     60 };
+    s.mars = {       3000,           5.5,            5.25,            200,                    0,                     60 };
     //  Moon orbit 20 to 500 km, Mars orbit 100 to 5000 km. Push 3.2 km/s = 305 s and brake 5.25 km/s = 500 s at 10.5 m/s^2.
     //  Auto ephemeris = longest flight + 10 target orbits + half a day. Stored frame: 10 to 600 s (integration stays at 10 s).
     // Titan (Earth loop: push, one deep-space push, Earth slingshot, brake into a circular Titan orbit). pushStartKst is not
