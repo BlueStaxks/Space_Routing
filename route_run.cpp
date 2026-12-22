@@ -44,6 +44,80 @@ std::string day(const World& w, double t) { return w.dateOf(t).substr(0, 10); }
 std::string kst(const World& w, double t) { return w.dateOf(t).substr(0, 23); }
 std::string orbitText(double lowKm, double highKm) { return highKm - lowKm < 0.5 ? fmt("%.0f km", lowKm) : fmt("%.0f x %.0f km", lowKm, highKm); }
 
+// The setting (km/s) that an instant push p at the start (k 0), on the way (1) or at the target (2) takes as a timed burn.
+double asSetting(const Trip& t, int k, double p) {
+    return 1e3 * (k == 1 ? p : k ? titan::timedPush(t.gm(t.to), t.toLow, p, t.acc) : titan::timedPush(t.gm(t.from), t.fromLow, p, t.acc));
+}
+
+// Why no route was found: the closest plan against every limit, and what each push limit alone would have to be. These are
+// two-body estimates; the last is found by searching again with that one limit open.
+void explainFailure(const World& w, const TripRequest& request, const Trip& t, const RunSettings& s, const Plan& p, bool solved) {
+    constexpr double kClose = 0.02;                        // km/s
+    printf("\nNo route: %s is not possible with these settings%s.\n", request.name.c_str(), solved ? " (plans came close, but none kept every limit in full physics, see above)" : "");
+    if (p.over >= 50 || p.nodes.size() < 2 || p.nodes.back().body != t.to) {
+        printf("  No flight joins the two bodies within the departure window and the longest flight (%.0f days).\n"
+               "  Widen s.trip.departureWindow or raise s.trip.maxFlightYears.\n", t.maxFlight / kDay);
+        return;
+    }
+    const InstantLimits lim = instantLimits(t);
+    const double need[3] = { p.push, p.middleSum, p.brake }, most[3] = { lim.push, lim.middle, lim.brake }, set[3] = { t.maxPush * 1e3, t.maxMiddle * 1e3, t.maxBrake * 1e3 };
+    const char *what[3] = { "push", "on the way", "brake" }, *setting[3] = { "maxPushKms", "maxMiddleKms", "maxBrakeKms" };
+    auto over = [&](const Plan& q, int k) { return 1e3 * ((k == 0 ? q.push : k == 1 ? q.middleSum : q.brake) - most[k]); };
+    auto altitude = [&](int body, double radius) { return (radius - t.radius(body)) * 1e3; };
+
+    printf("  The closest plan: %s, leaves %s\n", p.name().c_str(), day(w, p.nodes[0].t).c_str());
+    double missing = 0;
+    for (int k = 0; k < 3; k++) {
+        const double v = asSetting(t, k, need[k]), o = over(p, k);
+        missing += fmax(0.0, o);
+        printf("    %-11s %6.2f km/s, limit %.2f  %s\n", what[k], v, set[k], o > 0.005 ? fmt("<- %.2f too much", v - set[k]).c_str() : o > -kClose ? "all used" : "ok");
+    }
+    const double late = p.flight - t.maxFlight;
+    printf("    %-11s %6.0f days, limit %.0f  %s\n", "flight", p.flight / kDay, t.maxFlight / kDay, late > 0.5 * kDay ? fmt("<- %.0f too long", late / kDay).c_str() : late > -10 * kDay ? "all used" : "ok");
+
+    // Where the push or the brake falls short: the speeds behind it.
+    for (int k : { 0, 2 }) {
+        if (over(p, k) <= 0.005) continue;
+        const int body = k ? t.to : t.from;
+        const PlanNode& n = k ? p.nodes.back() : p.nodes.front();
+        const double low = k ? t.toLow : t.fromLow, high = k ? t.toHigh : t.fromHigh, widest = k ? request.toMost : request.fromMost;
+        const std::string orbit = orbitText(altitude(body, low), altitude(body, high));
+        if (k) printf("  Why: the ship comes past %s at %.2f km/s, %.0f km up. To stay in the %s orbit it must slow down to %.2f km/s.\n", kBodyNames[body], n.before * 1e3, altitude(body, low), orbit.c_str(), n.after * 1e3);
+        else printf("  Why: the ship must leave %s at %.2f km/s, %.0f km up. In the %s orbit it has %.2f km/s.\n", kBodyNames[body], n.after * 1e3, altitude(body, low), orbit.c_str(), n.before * 1e3);
+        if (widest > 0 && high >= widest * (1 - 1e-9)) printf("       That orbit is already stretched as far as it lasts.\n");
+        else if (!(widest > 0) && high < 1e3 * low) printf("       A higher s.trip.%sOrbitHighKm (or 0: as high as needed) makes this smaller.\n", k ? "to" : "from");
+    }
+
+    if (missing > 0.005) {
+        printf("  Searching what would be enough, one limit at a time with all other settings as they are...\n");
+        // A little more than the estimate, for full physics, rounded up to 0.1 km/s.
+        auto enough = [&](const Plan& q, int k) { return ceil(10 * (1.01 * asSetting(t, k, k == 0 ? q.push : k == 1 ? q.middleSum : q.brake) + 0.02)) / 10; };
+        int found = 0;
+        for (int k = 0; k < 3; k++) {
+            Log quiet(true);
+            const std::vector<Plan> plans = RoutePlanner(w, t, k == 0 ? Spare::PUSH : k == 1 ? Spare::MIDDLE : Spare::BRAKE).search(s.trip.solve, s.trip.effort, quiet);
+            const Plan* best = nullptr;
+            for (const Plan& q : plans) {
+                bool fits = q.over - 0.1 * fmax(0.0, over(q, k)) < 0.005;       // everything but this limit
+                if (fits && (!best || over(q, k) < over(*best, k))) best = &q;
+            }
+            if (!best) { printf("    s.trip.%-13s alone does not help (tried up to %.1f)\n", setting[k], set[k] + 1e3 * kSpareRoom); continue; }
+            printf("    s.trip.%-13s = %.1f   (now %g)  %s, %.0f days\n", setting[k], enough(*best, k), set[k], best->name().c_str(), best->flight / kDay);
+            fflush(stdout);
+            found++;
+        }
+        if (found) printf("  %s should be enough. It is an estimate: if it just fails, add 0.1.\n", found > 1 ? "Any one of these lines" : "This line");
+        else {
+            printf("  No single push limit is enough. Together these should be (estimates, for the closest plan):\n");
+            for (int k = 0; k < 3; k++) if (over(p, k) > 0.005) printf("    s.trip.%-13s = %.1f   (now %g)\n", setting[k], enough(p, k), set[k]);
+        }
+    }
+    if (late > -10 * kDay) printf("  The longest flight is used up too: s.trip.maxFlightYears = %.0f would allow slower routes.\n", ceil(t.maxFlight / (365.25 * kDay) + 1));
+    if (p.nodes[0].t < t.leaveFrom + 3 * kDay || p.nodes[0].t > t.leaveTo - 3 * kDay) printf("  It leaves at the edge of s.trip.departureWindow: a wider window may help.\n");
+    if (t.maxPasses == 0) printf("  Slingshots are switched off (s.trip.slingshots, s.trip.maxSlingshots): they may help.\n");
+    else if ((int)p.nodes.size() - 2 >= t.maxPasses && t.maxPasses < 5) printf("  It uses every slingshot allowed: s.trip.maxSlingshots = %d may help (a longer search).\n", t.maxPasses + 1);
+}
+
 // Which plans to solve: the best one of every order of slingshots, then other dates of them. None that is far over a limit.
 std::vector<int> chooseBest(const std::vector<Plan>& plans, int most) {
     constexpr double kFarOver = 0.5;                       // km/s: full physics cannot save that much
@@ -76,7 +150,9 @@ Checked checkRoute(const RouteChain& C) {
     for (size_t k = 0; k < r.pushes.size(); k++) c.pushesDiffer = fmax(c.pushesDiffer, norm(r.pushes[k] - c.half.pushes[k]));
     auto need = [&](bool ok, const std::string& what) { if (!ok) c.wrong.push_back(what); };
     need(r.ok && c.half.ok, "a burn misses its goal");
-    need(r.push <= t.maxPush && r.middle <= t.maxMiddle && r.brake <= t.maxBrake, "a push is over its limit");
+    need(r.push <= t.maxPush, fmt("the push is %.3f m/s over its limit", 1e6 * (r.push - t.maxPush)));
+    need(r.middle <= t.maxMiddle, fmt("the pushes on the way are %.3f m/s over their limit", 1e6 * (r.middle - t.maxMiddle)));
+    need(r.brake <= t.maxBrake, fmt("the brake is %.3f m/s over its limit", 1e6 * (r.brake - t.maxBrake)));
     for (const RoutePass& p : r.passes) need(p.altitude >= t.lowestPass(p.body) - t.radius(p.body), std::string("the flight passes ") + kBodyNames[p.body] + " too low");
     need(r.nearestAlt > 0, r.nearest >= 0 ? std::string("the flight hits ") + kBodyNames[r.nearest] : "");
     // The first orbit within 20 km or 2% of the one asked for, and no crash on the later ones.
@@ -239,13 +315,33 @@ bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, con
 enum Stage { kNo, kRough, kFine, kFailed, kKept };
 struct Solved { const Plan* plan = nullptr; std::unique_ptr<RouteChain> C; Stage stage = kNo; double days = 0; std::string note; };
 
+// What keeps a route from fitting in full physics, where the solver gave up.
+std::string whyNot(const RouteChain& C) {
+    const RouteChain::State& s = C.now;
+    const Trip& t = C.trip;
+    if (!(s.miss() < 0.1)) return "does not fit: its arcs do not join in full physics";
+    std::string o;
+    auto add = [&](const std::string& a) { o += (o.empty() ? "" : ", ") + a; };
+    const double push[3] = { s.push - t.maxPush, s.middle - t.maxMiddle, s.brake - t.maxBrake };
+    const char* name[3] = { "push", "on the way", "brake" };
+    for (int k = 0; k < 3; k++) if (push[k] > 1e-7) add(fmt("%s %.3f km/s over", name[k], push[k] * 1e3));
+    const double leaves = s.y[0], arrives = leaves + s.flight;
+    if (leaves < t.leaveFrom - 60 || leaves > t.leaveTo + 60) add("leaves outside the departure window");
+    if (arrives > t.latest + 60) add(fmt("arrives %.0f days too late", (arrives - t.latest) / kDay));
+    for (int k = 1; k < C.legs(); k++) {
+        const double low = t.lowestPass(C.body[k]) - s.y[C.at(k) + RouteChain::kLow];
+        if (low > 1e-4) add(fmt("passes %s %.0f km too low", kBodyNames[C.body[k]], low * 1e3));
+    }
+    return "does not fit: " + (o.empty() ? std::string("the solver found no route that keeps every limit") : o);
+}
+
 // The plans in full physics: all of them roughly, then the shortest ones finely until one passes its check. Sorts them, the
 // shortest first. Returns the one that passed, or -1.
 int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<Solved>& solved, Checked& check) {
     std::mutex talk;
     auto tell = [&](const Solved& S, const char* what) {
         std::lock_guard<std::mutex> one(talk);
-        printf("  %-34s %s\n", S.plan->name().c_str(), S.stage == kNo ? "does not fit the limits" : fmt("%s%.2f days", what, S.days).c_str());
+        printf("  %-34s %s\n", S.plan->name().c_str(), S.stage == kNo ? S.note.c_str() : fmt("%s%.2f days", what, S.days).c_str());
         fflush(stdout);
     };
     parallelFor((int)solved.size(), [&](int k) {
@@ -253,7 +349,7 @@ int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<S
         S.C = std::make_unique<RouteChain>(w, t, *S.plan, calm);
         S.stage = S.C->solveRoughly() ? kRough : kNo;
         S.days = S.C->now.flight / kDay;
-        S.note = S.stage == kNo ? "does not fit the limits" : "(not worked out further)";
+        S.note = S.stage == kNo ? whyNot(*S.C) : "(not worked out further)";
         tell(S, "about ");
     });
     auto shorter = [](const Solved& a, const Solved& b) { return (a.stage == kNo) != (b.stage == kNo) ? b.stage == kNo : a.days < b.days; };
@@ -265,7 +361,7 @@ int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<S
             if (S.stage != kRough) return;
             S.stage = S.C->solveFinely(*w.force) ? kFine : kNo;
             S.days = S.C->now.flight / kDay;
-            S.note = S.stage == kNo ? "does not fit the limits" : "";
+            S.note = S.stage == kNo ? whyNot(*S.C) : "";
             tell(S, "");
         });
         std::stable_sort(solved.begin() + from, solved.begin() + to, shorter);
@@ -353,11 +449,7 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
         }
         if (kept >= 0) break;
         if (how.empty()) {
-            const Plan& p = plans[0];
-            printf("No route %s. The closest plan (%s) leaves %s and flies %.0f days with a push of %.2f, %.2f on the way and a brake of %.2f km/s\n"
-                   "(limits: %.2f, %.2f, %.2f km/s, %.0f days). Raise what is at its limit, or widen the departure window.\n",
-                   best.empty() ? "fits the limits" : "within the limits passed its check", p.name().c_str(), day(w, p.nodes[0].t).c_str(), p.flight / kDay, p.push * 1e3,
-                   p.middleSum * 1e3, p.brake * 1e3, t.maxPush * 1e3, t.maxMiddle * 1e3, t.maxBrake * 1e3, t.maxFlight / kDay);
+            explainFailure(w, request, t, s, plans[0], !best.empty());
             return false;
         }
         say("%s", how.c_str());

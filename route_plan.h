@@ -28,9 +28,13 @@ struct Plan {
 struct InstantLimits { double push, middle, brake; };
 InstantLimits instantLimits(const Trip& trip);
 
+// Which limit a search may break, to find the least it would have to be while all the others are kept.
+enum class Spare { NONE, PUSH, MIDDLE, BRAKE };
+constexpr double kSpareRoom = 6e-3;        // how far above its limit such a push is searched (Mm/s)
+
 class RoutePlanner {
 public:
-    RoutePlanner(const titan::World& w, const Trip& trip);
+    RoutePlanner(const titan::World& w, const Trip& trip, Spare spare = Spare::NONE);
     ~RoutePlanner();
     // The best plans, the shortest flight first: at most `keep`, each with another order of slingshots.
     // effort: 1 is the normal search.

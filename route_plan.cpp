@@ -151,11 +151,16 @@ struct RoutePlanner::Impl {
     const World& w;
     const Trip& trip;
     PlanetTable planets;
-    InstantLimits lim;
+    InstantLimits lim, reach;              // reach: how large a push is tried
+    InstantLimits weight{ 1, 1, 1 };       // of what is over each limit: little for the one that may be broken
     double muSun;
     TripEnd ends[2];                       // start, target
 
-    Impl(const World& w, const Trip& t) : w(w), trip(t), planets(w), lim(instantLimits(t)), muSun(t.gm(kSunId)) {
+    Impl(const World& w, const Trip& t, Spare spare) : w(w), trip(t), planets(w), lim(instantLimits(t)), reach(lim), muSun(t.gm(kSunId)) {
+        if (spare != Spare::NONE) {
+            double InstantLimits::*one = spare == Spare::PUSH ? &InstantLimits::push : spare == Spare::MIDDLE ? &InstantLimits::middle : &InstantLimits::brake;
+            weight.*one = 0.1; reach.*one += kSpareRoom;
+        }
         for (int k = 0; k < 2; k++) {
             TripEnd& e = ends[k];
             e.body = k ? t.to : t.from; e.planet = planetOf(e.body); e.moon = isMoon(e.body);
@@ -194,11 +199,11 @@ struct RoutePlanner::Impl {
     std::vector<Range> ranges(const Order& o) const {
         std::vector<Range> r;
         r.push_back({ trip.leaveFrom, trip.leaveTo });
-        const double most = ends[0].moon ? 1.5 * ends[0].speedFor(lim.push) + 3e-3 : ends[0].speedFor(lim.push);
+        const double most = ends[0].moon ? 1.5 * ends[0].speedFor(reach.push) + 3e-3 : ends[0].speedFor(reach.push);
         r.push_back({ 0.02 * most, most });
         r.push_back({ -kPi, kPi, true });
         r.push_back({ -0.6, 0.6 });
-        if (o.viaStart) r.push_back({ 0, lim.middle });
+        if (o.viaStart) r.push_back({ 0, reach.middle });
         for (int k = 0; k < o.legs(); k++) {
             const double a = periodOf(o.planets[k]), b = periodOf(o.planets[k + 1]);
             const double half = 0.5 * pow(0.5 * (pow(a, 2.0 / 3) + pow(b, 2.0 / 3)), 1.5);   // the half ellipse between both orbits
@@ -211,7 +216,7 @@ struct RoutePlanner::Impl {
             r.push_back({ log(low), log((o.planets[k] >= 5 ? 60 : 30) * low) });
             r.push_back({ -kPi, kPi, true });
         }
-        if (o.viaEnd) r.push_back({ 0, lim.middle });
+        if (o.viaEnd) r.push_back({ 0, reach.middle });
         return r;
     }
     // The same around one set of unknowns: wide enough to bring a moon to any place on its orbit.
@@ -253,7 +258,7 @@ struct RoutePlanner::Impl {
         Value val;
         auto count = [&](int k, double3 w) {
             const EndPoint e = endPoint(k, fmin(t, trip.latest), w, k ? o.viaEnd : o.viaStart, k ? extraN : extra0, real);
-            val.over += kKms * fmax(0.0, e.push - (k ? lim.brake : lim.push)) + e.bad;
+            val.over += (k ? weight.brake : weight.push) * kKms * fmax(0.0, e.push - (k ? lim.brake : lim.push)) + e.bad;
             if (plan) addEnd(*plan, k, t, e, k ? o.viaEnd : o.viaStart);
         };
         if (plan) *plan = Plan{};
@@ -283,7 +288,7 @@ struct RoutePlanner::Impl {
             }
             v = V2 + out;
         }
-        val.over += kKms * fmax(0.0, middle - lim.middle);
+        val.over += weight.middle * kKms * fmax(0.0, middle - lim.middle);
         val.flight = t - t0;
         if (val.flight > trip.maxFlight) val.over += (val.flight - trip.maxFlight) / kYear;
         if (t > trip.latest) val.over += (t - trip.latest) / kYear;
@@ -464,7 +469,7 @@ struct RoutePlanner::Impl {
     }
 };
 
-RoutePlanner::RoutePlanner(const World& w, const Trip& trip) : impl(new Impl(w, trip)) {}
+RoutePlanner::RoutePlanner(const World& w, const Trip& trip, Spare spare) : impl(new Impl(w, trip, spare)) {}
 RoutePlanner::~RoutePlanner() {}
 
 std::vector<Plan> RoutePlanner::search(int keep, double effort, titan::Log& log) const {

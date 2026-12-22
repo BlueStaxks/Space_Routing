@@ -22,18 +22,27 @@ static RunSettings settings() {
                                               // Target::MOON, Target::MARS, Target::TITAN: the older searches for one trip each.
 
     // Any trip: from an orbit around one body to an orbit around another. The search finds the dates, the pushes and the
-    // slingshots by itself and keeps the shortest flight it can check. Names: Mercury Venus Earth Mars Jupiter Saturn Uranus
-    // Neptune, Moon, Io Europa Ganymede Callisto, Mimas Enceladus Tethys Dione Rhea Titan Iapetus, Miranda Ariel Umbriel
-    // Titania Oberon, Triton. (Two bodies of the same planet, like Earth and the Moon, need Target::MOON.)
-    s.trip.from = "Moon";
-    s.trip.to = "Jupiter";
+    // slingshots by itself and keeps the shortest flight it can check.
+    //
+    // Every body you can write in from and to (capital letters do not matter), with the highest orbit in km that holds there:
+    //   "Mercury"  85800
+    //   "Venus"    398000
+    //   "Earth"    591000       its moon:  "Moon" 22800
+    //   "Mars"     430000       (Phobos and Deimos are too small to orbit)
+    //   "Jupiter"  21100000     its moons: "Io" 2400, "Europa" 3900, "Ganymede" 10000, "Callisto" 17600
+    //   "Saturn"   26000000     its moons: "Mimas" 10, "Enceladus" 120, "Tethys" 310, "Dione" 740, "Rhea" 1560, "Titan" 18300, "Iapetus" 13700
+    //   "Uranus"   28100000     its moons: "Miranda" 90, "Ariel" 710, "Umbriel" 1220, "Titania" 3320, "Oberon" 4550
+    //   "Neptune"  46400000     its moon:  "Triton" 4480
+    // from and to must belong to two different planets (Io to Europa is refused; Earth to the Moon needs Target::MOON).
+    s.trip.from = "Callisto";
+    s.trip.to = "Io";
     s.trip.fromOrbitKm = 100;                 // start orbit, lowest altitude, km
-    s.trip.toOrbitKm = 5000;                  // target orbit, lowest altitude, km
+    s.trip.toOrbitKm = 500;                  // target orbit, lowest altitude, km
     s.trip.fromOrbitHighKm = 0;               // highest altitude, km. 0 = a round orbit, or where the push limit is too small
     s.trip.toOrbitHighKm = 0;                 //   to leave (the brake limit to reach) a round one, stretched as far as needed
     s.trip.maxPushKms = 5.5;                  // push out of the start orbit, km/s
     s.trip.maxMiddleKms = 1.5;                // all pushes on the way together, km/s (deep space and slingshots; at least 0.001 is used)
-    s.trip.maxBrakeKms = 5.25;                // brake into the target orbit, km/s
+    s.trip.maxBrakeKms = 7;                // brake into the target orbit, km/s
     s.trip.departureWindow = "2027-01-01,2027-12-31";   // departure dates searched (UTC), from 2026-01-01 on
     s.trip.slingshots = "auto";               // "auto", "none", or the planets that may be used: "Venus,Earth"
     s.trip.minSlingshots = 0;                 // 1: only routes with a slingshot, even if a direct flight is shorter
