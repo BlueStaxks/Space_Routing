@@ -438,8 +438,10 @@ struct RoutePlanner::Impl {
         const int a = ends[0].planet, b = ends[1].planet, nearer = std::min(a, b), farther = std::max(a, b);
         constexpr int kLastInner = 4;
         std::vector<int> seq;
+        auto allowed = [&](int p) { return std::find(trip.passBodies.begin(), trip.passBodies.end(), p) != trip.passBodies.end(); };
+        const int viaStart = ends[0].moon && allowed(a), viaEnd = ends[1].moon && allowed(b);
         auto close = [&] {
-            for (int s = 0; s <= (ends[0].moon ? 1 : 0); s++) for (int e = 0; e <= (ends[1].moon ? 1 : 0); e++) {
+            for (int s = 0; s <= viaStart; s++) for (int e = 0; e <= viaEnd; e++) {
                 const int passes = (int)seq.size() + s + e;
                 if (passes < trip.minPasses || passes > trip.maxPasses) continue;
                 Order o; o.planets = seq; o.viaStart = s == 1; o.viaEnd = e == 1;

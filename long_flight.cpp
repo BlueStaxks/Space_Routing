@@ -43,24 +43,52 @@ void LongFlight::step(double h, const Engine* e) {
     double3 r{ 0, 0, 0 }, v{ 0, 0, 0 };
     for (int k = 0; k < kStages; k++) if (kB[k] != 0) { r += kB[k] * dr[k]; v += kB[k] * dv[k]; }
     s.r += h * r; s.v += h * v; s.t += h;                  // (the last stage left the bodies at the new time)
-    steps++;
 }
 
-void LongFlight::burn(const Engine& e, double dur) {
+void LongFlight::arriveAt(double t) {
+    if (s.t == t) return;
+    s.t = t;
+    F.sample(t, bodies);
+}
+
+int LongFlight::burnSteps(const Engine& e, double dur) const {
+    return std::max(4, (int)ceil(fabs(dur) / ruleStep(e.acc)));
+}
+
+void LongFlight::burn(const Engine& e, double dur, int n) {
     if (dur == 0) return;
     const double end = s.t + dur;
-    const int n = std::max(4, (int)ceil(fabs(dur) / ruleStep(e.acc)));   // (4: so that the step count hardly shows)
     for (int i = 0; i < n; i++) step(dur / n, &e);
-    if (s.t != end) { s.t = end; F.sample(end, bodies); }
+    arriveAt(end);
 }
 
+void LongFlight::burn(const Engine& e, double dur) { burn(e, dur, burnSteps(e, dur)); }
+
 bool LongFlight::coast(double tEnd, int maxSteps) {
-    for (int n = 0; s.t != tEnd; n++) {
-        if (n == maxSteps) return false;
+    Steps taken;
+    return burnAndCoast(Engine{}, 0, tEnd, maxSteps, taken);
+}
+
+bool LongFlight::burnAndCoast(const Engine& e, double dur, double tEnd, int maxSteps, Steps& taken) {
+    taken.burn = burnSteps(e, dur);
+    taken.coast.clear();
+    burn(e, dur, taken.burn);
+    const double whole = tEnd - s.t;
+    while (s.t != tEnd) {
+        if ((int)taken.coast.size() == maxSteps) return false;
         const double left = tEnd - s.t, h = ruleStep(0);
         const bool last = !(fabs(left) > h);
-        step(last ? left : copysign(h, left), nullptr);
-        if (last && s.t != tEnd) { s.t = tEnd; F.sample(tEnd, bodies); }
+        const double now = last ? left : copysign(h, left);
+        taken.coast.push_back(now / whole);
+        step(now, nullptr);
+        if (last) arriveAt(tEnd);
     }
     return true;
+}
+
+void LongFlight::burnAndCoast(const Engine& e, double dur, double tEnd, const Steps& same) {
+    burn(e, dur, same.burn);
+    const double whole = tEnd - s.t;
+    for (double part : same.coast) step(part * whole, nullptr);
+    arriveAt(tEnd);
 }

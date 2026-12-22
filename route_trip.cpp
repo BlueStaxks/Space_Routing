@@ -52,8 +52,21 @@ struct HalfEllipse {
     }
 };
 
+// Can a trip use this planet for a slingshot? The planets inside the asteroid belt serve every trip that touches them, the
+// ones outside it when they lie between the two ends, and a moon's own planet serves the trip from or to the moon.
+bool onTheWay(const Trip& t, int p) {
+    constexpr int kLastInner = 4;
+    const int a = planetOf(t.from), b = planetOf(t.to), nearer = std::min(a, b), farther = std::max(a, b);
+    if ((p == a && isMoon(t.from)) || (p == b && isMoon(t.to))) return true;
+    return p <= kLastInner ? nearer <= kLastInner : p > nearer && p < farther;
+}
 
 }  // namespace
+
+double highPoint(double mu, double low, double speed) {
+    const double left = 2 * mu - speed * speed * low;
+    return left > 1e-3 * mu ? speed * speed * low * low / left : 1e300;
+}
 
 bool setTripLine(TripSettings& t, const std::string& line) {
     const size_t eq = line.find('=');
@@ -113,15 +126,16 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     if (T.maxSlingshots < 0 || T.maxSlingshots > 5) problem("trip.maxSlingshots must be 0 to 5");
     if (T.slingshots == "none") t.minPasses = t.maxPasses = 0;
     else if (T.slingshots == "auto") {
-        // Mercury bends a flight too little to be worth going there. (The planner leaves out what lies beyond the trip.)
-        for (int p = kFirstPlanet; p <= kLastPlanet; p++) if (p > 1 || planetOf(t.from) == 1 || planetOf(t.to) == 1) t.passBodies.push_back(p);
+        // Mercury bends a flight too little to be worth going there.
+        for (int p = kFirstPlanet; p <= kLastPlanet; p++) if (onTheWay(t, p) && (p > 1 || planetOf(t.from) == 1 || planetOf(t.to) == 1)) t.passBodies.push_back(p);
     } else {
         std::stringstream list(T.slingshots);
         for (std::string name; std::getline(list, name, ',');) {
             name.erase(std::remove(name.begin(), name.end(), ' '), name.end());
             const int p = bodyByName(name);
-            if (p >= kFirstPlanet && p <= kLastPlanet) t.passBodies.push_back(p);
-            else problem("trip.slingshots \"" + T.slingshots + "\" must be \"auto\", \"none\" or planets like \"Venus,Earth\" (" + name + " is none)");
+            if (p < kFirstPlanet || p > kLastPlanet) problem("trip.slingshots \"" + T.slingshots + "\" must be \"auto\", \"none\" or planets like \"Venus,Earth\" (" + name + " is none)");
+            else if (onTheWay(t, p)) t.passBodies.push_back(p);
+            else q.notes.push_back(std::string(kBodyNames[p]) + " is not used for slingshots: it does not lie on the way");
         }
     }
     if (t.minPasses < 0 || t.minPasses > t.maxPasses) problem("trip.minSlingshots must be 0 to trip.maxSlingshots");
@@ -148,7 +162,7 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     // The two orbits. The start is left at least fast enough for the nearest planet the trip can go to, with help from the
     // pushes on the way; the target is reached a little faster than by the slowest flight.
     double leave = half.away[0];
-    for (int p : t.passBodies) if (t.maxPasses > 0 && p != planetOf(t.from)) leave = fmin(leave, HalfEllipse(start, planetOf(t.from), p).away[0]);
+    if (t.maxPasses > 0) for (int p : t.passBodies) if (p != planetOf(t.from)) leave = fmin(leave, HalfEllipse(start, planetOf(t.from), p).away[0]);
     const double away[2] = { fmax(0.0, leave - t.maxMiddle), 1.15 * half.away[1] };
     for (int k = 0; k < 2; k++) {
         const int body = k ? t.to : t.from;
@@ -172,7 +186,8 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
                 w = fabs(sqrt(w * w + 2 * muP / R) - sqrt((muP + mu) / R));
             }
             const double fast = sqrt(w * w + 2 * mu / low), v = fast - 0.9 * instant;
-            high = v <= round ? low : v * v * low < 1.999 * mu ? fmin(most, v * v * low * low / (2 * mu - v * v * low)) : most;
+            high = v <= round ? low : fmin(most, highPoint(mu, low, v));
+            (k ? q.toMost : q.fromMost) = most;
             if (high > low)
                 q.notes.push_back(fmt("The orbit around %s is stretched to %.0f x %.0f km: a round one %.0f km up would take a %s of about %.1f km/s (s.trip.%sOrbitHighKm sets it)", name,
                                       lowKm, (high - radius) * 1e3, lowKm, k ? "brake" : "push", titan::timedPush(mu, low, fast - round, t.acc) * 1e3, end));

@@ -113,6 +113,8 @@ private:
     // Every picture
     void handleInputs();
     bool pressed(int key);
+    void showWholeRoute();
+    void lookAt(int target);
     void goToEclipse();
     void startSearch();
     void takeFinishedSearch();
@@ -210,12 +212,9 @@ bool Viewer::load() {
     else if (route.loaded && route.flightHours > 0) speed = route.flightHours * 3600.0 / 60.0;
     if (cli.camDistance > 0) camera.distance = (float)cli.camDistance;
     if (cli.focus >= 0) { focus = cli.focus; moonTripFrame = focus == kShip ? kEarth : focus; }
-    else if (route.general()) {                              // the whole route from above, the Sun in the middle
-        focus = kSun;
-        camera.pitch = 1.5f;
-        double far = 0;
-        for (int f = route.startFrame; f < (int)route.ship.size(); f++) far = std::max(far, norm(route.ship[f] - eph.bodyPos(kSun, f)));
-        if (!(cli.camDistance > 0)) camera.distance = (float)(1.1 * far / tan(glm::radians(22.5)));
+    else if (route.general()) {
+        showWholeRoute();
+        if (cli.camDistance > 0) camera.distance = (float)cli.camDistance;
     }
     const int start = startBody();
     for (int body : { planetOf(start), start, route.general() ? planetOf(cfg.targetId) : cfg.targetId, cfg.targetId })
@@ -336,14 +335,39 @@ bool Viewer::pressed(int key) {
     return down && !was;
 }
 
+// A general trip as a whole: from above, the Sun in the middle.
+void Viewer::showWholeRoute() {
+    double far = 0;
+    for (int f = route.startFrame; f < (int)route.ship.size(); f++) far = std::max(far, norm(route.ship[f] - eph.bodyPos(kSun, f)));
+    focus = kSun;
+    camera.pitch = 1.5f;
+    camera.distance = (float)(1.1 * far / tan(glm::radians(22.5)));
+}
+
+// Points the camera at a body or the ship. It keeps its distance if the body can be seen from there: at least some 3
+// pixels wide, and not larger than the picture. Else it goes to where the body, and the route's orbit around it, fill a
+// good part of the picture.
+void Viewer::lookAt(int target) {
+    if (target == kSun && route.general()) { showWholeRoute(); return; }
+    focus = target;
+    if (target == kShip) return;
+    const double radius = bodies.radius[target], size = radius / camera.distance;
+    if (size > 8e-4 && size < 0.5) return;
+    double high = 0;                                 // the orbit's highest point
+    if (route.general() && target == route.from) high = radius + 1e-3 * route.parkingHighKm;
+    if (route.general() && target == route.to) high = std::max(high, radius + 1e-3 * route.targetHighKm);
+    camera.distance = (float)std::max(8 * radius, 3 * high);
+    if (camera.pitch > 1.4f) camera.pitch = 0.5f;    // (it looked down on the whole route)
+}
+
 void Viewer::handleInputs() {
     if (pressed(GLFW_KEY_ESCAPE)) glfwSetWindowShouldClose(window, true);
-    for (auto& t : kCameraTargets) if (pressed(t.key)) focus = t.id;
+    for (auto& t : kCameraTargets) if (pressed(t.key)) lookAt(t.id);
     if (pressed(GLFW_KEY_C) && route.loaded) {       // the start, every slingshot, the target, the ship, and again
         std::vector<int> stops = route.stops(cfg);
         stops.push_back(kShip);
         const auto at = std::find(stops.begin(), stops.end(), focus);
-        focus = at == stops.end() || at + 1 == stops.end() ? stops[0] : at[1];
+        lookAt(at == stops.end() || at + 1 == stops.end() ? stops[0] : at[1]);
     }
     if (pressed(GLFW_KEY_X)) goToEclipse();
     if (pressed(GLFW_KEY_1) && !searchThread.joinable()) {

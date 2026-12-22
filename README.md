@@ -1,7 +1,83 @@
-# Space_Sim: Earth-orbit to Moon-orbit route search
+# Space_Sim: routes from orbit to orbit through the real solar system
 
-CUDA + OpenGL solar-system simulator (29 bodies, 1.5 post-Newtonian forces)
-with a route search: one push from a 185 km Earth parking orbit, one brake into a
+CUDA + OpenGL solar-system simulator (29 bodies, 1.5 post-Newtonian forces) with a
+route search: from an orbit around any planet or moon to an orbit around any other,
+within the limits you set for the pushes and the brake. Slingshots on the way are found
+by the search itself. You set the trip at the top of `main.cpp` and press Ctrl+F5: see
+[Any trip](#any-trip).
+
+Before that there was one search per trip: the Moon, Mars and Titan. They are still here
+(`s.target`), each with its own settings.
+
+## Any trip
+
+```cpp
+s.mode = RunMode::SIM;                    // search, check, save, show; VIEW only shows what was saved
+s.target = Target::TRIP;
+s.trip.from = "Moon";                     // any planet or moon
+s.trip.to = "Jupiter";
+s.trip.fromOrbitKm = 100;                 // lowest altitude of the start orbit, km
+s.trip.toOrbitKm = 5000;                  // lowest altitude of the target orbit, km
+s.trip.maxPushKms = 5.5;                  // push out of the start orbit, km/s
+s.trip.maxMiddleKms = 1.5;                // all pushes on the way together, km/s
+s.trip.maxBrakeKms = 5.25;                // brake into the target orbit, km/s
+s.trip.departureWindow = "2027-01-01,2027-12-31";
+```
+
+The other lines (highest altitudes, which planets may give a slingshot, how many, the lowest pass, the longest
+flight, how long to search) are explained beside them in `main.cpp`. Wrong values are listed before anything runs.
+
+**SIM** does these steps, on the CPU, and then opens the viewer:
+
+1. **Bodies.** It loads a saved bodies file that covers the departure window, the longest flight and 75 days more, or
+   simulates the 29 bodies once from the NASA data in `data/` (9 years take about a minute; no download). Files are
+   kept in `out\bodies\` and used again by every later trip.
+2. **Route finder** (`route_plan`). It tries every order of slingshots that the settings allow, with all dates, passes and
+   pushes free, on two-body arcs with instant pushes. The best orders get more tries. This only picks which routes are
+   worth solving.
+3. **Full physics** (`route_chain`). The best plans (`s.trip.solve`) are solved with all 29 bodies and timed burns, as arcs
+   from the closest point of every body that meet at one push per leg, and then shortened: every date, direction, pass and
+   push may move until the limits stop it. The shortest two are worked out to the end first.
+4. **Check** (`route_flight`). The route is flown again as one straight flight, from the start orbit through every burn and
+   slingshot into the target orbit and 10 times around it, and once more with half the steps. It counts only if every push,
+   the brake, every pass and the orbit are within what was asked for. If not, the next plan is tried.
+5. The route is saved in `out\bodies\<bodies file>\trip_<from>_<to>_...\` (`route_summary.txt` has every burn and
+   slingshot with its time). Other settings get another folder.
+
+**Orbits.** With a highest altitude of 0 the orbit is round if the limits allow it. Around a giant planet they often do not:
+a round orbit 5000 km above Jupiter takes a brake of 17.7 km/s. Then the orbit keeps its low point and is stretched as far
+as the brake (or the push) needs, and SIM says to what. If the best plan still lacks a little, it stretches the orbit
+further and searches again.
+
+**Slingshots.** `"auto"` uses the planets that lie on the way: those inside the asteroid belt for every trip that touches
+them, the outer ones between the two ends, and a moon's own planet for the trip from or to that moon. Mercury is used only
+if the trip starts or ends there. `s.trip.minSlingshots = 1` asks for a route with a slingshot even where a direct one is
+shorter. A push at a slingshot (at its closest point) counts as a push on the way.
+
+**What it is not (yet).** The route it keeps is the shortest one it found, not a proven best. Trips that stay at one planet
+(the Earth and its Moon, Io to Europa) are refused: use `Target::MOON` for the Moon. The model has no air, one constant
+engine acceleration (`s.engineAccelMs2`) and no loss of mass, and only Saturn's flattening.
+
+**Tested trips.** All with departures in 2027, and all passed the check. Push, pushes on the way and brake up to 5.5, 1.5 and 5.25 km/s
+where nothing else is said.
+
+| trip | found | flight |
+| --- | --- | --- |
+| Moon 100 km to Jupiter 5000 km, as shipped | direct, push 1.5 km/s on the way | 889.0 days |
+| Earth 185 km to Jupiter 5000 km, push up to 4.2 and 0.6 on the way | slingshots at Mars and the Earth | 2047.7 days |
+| Earth 185 km to Saturn 5000 km | slingshot at the Earth | 2123.9 days |
+| Mars 300 km to Earth 300 km | slingshot at Venus | 244.1 days |
+| Io 100 km to Earth 300 km, push up to 6 | direct | 856.7 days |
+
+To try trips without editing `main.cpp`, every `s.trip` line also works on the command line:
+
+```powershell
+.\x64\Release\CudaRuntime1.exe --run-settings --target trip --mode sim --trip from=Mars --trip to=Earth --trip fromOrbitKm=300 --trip toOrbitKm=300
+```
+
+## The Moon and Mars searches
+
+One push from a 185 km Earth parking orbit, one brake into a
 100 km lunar orbit, both in the Earth-Moon plane. A forward swarm from Earth and a
 time-reversed swarm from the Moon are matched on position and velocity, refined
 to the shortest flight within the engine limits (push up to 3.2 km/s, brake up to
@@ -38,6 +114,8 @@ Design: `docs/ROUTE_SEARCH_BRIEF.md`. Results per step: `docs/PROGRESS.md`.
 | `body_sum.*`, `flight.*`, `parallel.*`, `solve.h` | the same on the CPU with AVX2 / AVX-512, on all cores, and the linear solver |
 | `nbody.cu`, `ephemeris.*`, `solar_system_data.*` | the 29-body physics, the ephemeris files, the start data |
 | `swarm*.cu*`, `gpu_batches.cuh`, `matcher.cpp`, `refine.cpp`, `search.cpp` | the Moon and Mars route search |
+| `route_trip.*`, `route_plan.*`, `route_chain.*`, `route_flight.*`, `route_run.*` | any trip: its settings, the route finder, the full-physics solver, the straight check flight, and the run from one to the other |
+| `long_flight.*`, `dop853.h`, `bodies_cpu.*` | 8th-order flights with long steps for that solver, and the bodies files simulated on the CPU |
 | `titan_swarm.cu`, `titan_search.cpp`, `titan_seed.cpp`, `titan_timed.cpp`, `titan_flight.*`, `titan_chain.h`, `shortest.*` | the Titan route: swarms, matching, chain closer, shortest flight within the limits, timed burns and check |
 | `app.cpp`, `renderer.*`, `viewer_route.*`, `route_files.*` | the viewer, and the route files it reads |
 | `surface_maps.*`, `body_rotation.*` | the bodies' surface maps, and how each body is turned at a given time |
@@ -255,7 +333,7 @@ Ctrl+F5. No command line is needed.
 s.mode = RunMode::VIEW;                   // SIM: download, build, search, verify, save, then show.
                                           // VIEW: show the saved result for these settings (no search).
 s.pushStartKst = "2026-12-25 18:00:00";   // push ignition, Korea time (UTC+9)
-s.target = Target::MARS;                  // MOON or MARS
+s.target = Target::MARS;                  // MOON or MARS (TRIP and TITAN have their own lines)
 s.runMars = true;                         // a MARS SIM also needs this true (long ephemeris, long search)
 s.parkingAltKm = 185;                     // parking orbit altitude above Earth, km (150 to 2000)
 s.engineAccelMs2 = 10.5;                  // engine acceleration, m/s^2 (1 to 100)
@@ -265,7 +343,7 @@ s.moon = {        100,         3.2,       5.25,          6,                  7, 
 s.mars = {        300,         5.5,       5.25,        200,                  0,                     60 };
 s.viewSpeed = 0;  s.viewSwarms = "dim";  s.viewLightDelay = true;    // speed 0: whole flight in about a minute
 s.viewParkedDays = 30;                    // Titan: days flown on in the Titan orbit after arrival (0 to 60; saved by SIM)
-s.viewCamera = "earth";  s.viewCameraDistanceMm = 900;               // earth, moon, mars, sun or ship
+s.viewCamera = "auto";  s.viewCameraDistanceMm = 900;                // "auto" (any trip: the whole route from above; else the Earth), "ship" or a body's name
 s.viewFineTune = true;                    // green fine-tune paths (F key)
 s.viewMouseSensitivity = 0.0017;          // camera turn per pixel of mouse movement, radians
 ```
@@ -295,9 +373,9 @@ Results are saved in two places:
 
 Bad values are listed, one line each, before anything runs.
 
-**As shipped, the block is set to TITAN and VIEW.** Ctrl+F5 opens the saved Titan route at once
-instead of searching again. With `s.target = Target::MARS` it opens the saved Christmas Mars
-route. That route came from the first Mars SIM on 2026-12-15:
+**As shipped, the block is set to TRIP and SIM:** Ctrl+F5 searches the trip from the Moon to Jupiter. With VIEW it opens
+the saved one at once. `s.target = Target::TITAN` with VIEW opens the saved Titan route, and `Target::MARS` the saved
+Christmas Mars route. That one came from the first Mars SIM on 2026-12-15:
 
 - 202-day ephemeris at 60 s frames, built in about 2.3 min;
 - search in about 42 s (about 7 s since 2026-12-22);
@@ -386,7 +464,8 @@ default is 5000x, so the about 52 h flight takes about 38 s.
 | --- | --- |
 | mouse | look around (the window captures the cursor) |
 | scroll | zoom, 10% of the height above the surface per notch: from 1 km above Earth or the Moon (500 m from the ship) out to 10 million Mm |
-| E / M / A / U / S | camera follows Earth / Moon / Mars / Sun / ship (the title shows which, and how far) |
+| E / M / A / J / G / N / U / S | camera follows Earth / Moon / Mars / Jupiter / Saturn / Titan / Sun / ship (the title shows which, and how far). It keeps its distance, but comes close if the body could not be seen from there. On any trip U shows the whole route from above again |
+| C | camera to the next body of the route: the start, every slingshot, the target, the ship |
 | T / Y | Moon trip: trails relative to Earth / Sun |
 | V | Mars trip: drawing frame Sun (default) / Earth / Mars (see below) |
 | [ / ] | slower / faster: 1, 2, 5, 10, 20, 50 ... 100,000,000 x real time |

@@ -13,7 +13,7 @@ using Vec = std::vector<double>;
 namespace {
 
 constexpr double kDay = 86400;
-constexpr double kDiff = 0.05;                 // steps of the differences, in usual changes
+constexpr double kDiff = 0.01;                 // steps of the differences, in usual changes
 constexpr double kClosed = 0.05, kNearly = 5;  // km: closed; and close enough where no step brings it down (the check flight takes it from there)
 constexpr double kFunnel = 30;                 // the shortest flight is looked for no further than this over the limits (m/s, km, h)
 constexpr double kFirstPart = 0.02;            // a deep-space push keeps this part of the leg away from its ends
@@ -104,6 +104,87 @@ Vec worthOf(int n, int NH, const Vec& g, const Vec& G, const Vec& held) {
     return m;
 }
 
+// The step of a trust region: least g'w + 1/2 w'Hw with G w <= b (m rows) and |w| <= rad, where H may bend down. False if
+// no such w keeps the limits. mult: the limits' multipliers.
+bool boundedStep(int n, const Vec& H, const Vec& g, int m, const Vec& G, const Vec& b, double rad, Vec& w, Vec& mult) {
+    auto times = [n](const Vec& A, const Vec& x) { Vec y(n, 0.0); for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) y[i] += A[(size_t)i * n + j] * x[j]; return y; };
+    auto inner = [n](const double* x, const double* y) { double s = 0; for (int j = 0; j < n; j++) s += x[j] * y[j]; return s; };
+    auto length = [&](const Vec& x) { return sqrt(inner(x.data(), x.data())); };
+    auto model = [&](const Vec& x) { return inner(g.data(), x.data()) + 0.5 * inner(x.data(), times(H, x).data()); };
+    // The least rho >= 0 with which H + rho bends up everywhere and the step stays inside rad.
+    auto solve = [&](const Vec& H, const Vec& g, Vec& w, Vec& mult) {
+        double lo = 0, hi = 0;                             // too long at lo, fits at hi
+        for (int k = 0; k < 60; k++) {
+            const double rho = k == 0 ? 0 : hi == 0 ? fmax(1e-6, 10 * lo) : sqrt(fmax(lo, 1e-7) * hi);
+            Vec M = H, w1, m1; for (int a = 0; a < n; a++) M[(size_t)a * n + a] += rho;
+            const double len = convexQP(n, M, g, m, G, b, w1, m1) ? length(w1) : 1e300;
+            if (len <= rad) { w = w1; mult = m1; hi = rho; if (k == 0 || len > 0.8 * rad) break; }
+            else { lo = fmax(rho, 1e-7); if (rho > 1e9) break; }
+            if (hi > 0 && hi - lo < 0.01 * hi) break;
+        }
+        return hi;
+    };
+    double rho = solve(H, g, w, mult);
+    if (w.empty()) return false;
+    if (rho == 0 || length(w) > 0.7 * rad) return true;
+
+    // rho is there because H bends down somewhere, not because of the radius. Across the limits that hold the step that does
+    // not matter: H may be stiffened there, as the step ends on them.
+    std::vector<Vec> on; Vec place;                        // those limits' directions, orthonormal, and where the step meets them
+    for (int i = 0; i < m; i++) if (mult[i] > 0) {
+        Vec a(&G[(size_t)i * n], &G[(size_t)i * n] + n);
+        const double full = length(a);
+        for (int pass = 0; pass < 2; pass++) for (const Vec& o : on) { const double s = inner(o.data(), a.data()); for (int j = 0; j < n; j++) a[j] -= s * o[j]; }
+        const double left = length(a);
+        if (!(left > 1e-8 * full)) continue;
+        for (double& x : a) x /= left;
+        place.push_back(inner(a.data(), w.data())); on.push_back(a);
+    }
+    if (!on.empty()) {
+        double most = 0; for (double a : H) most = fmax(most, fabs(a));
+        const double stiff = 100 * n * most;
+        Vec H2 = H, g2 = g, w2, m2;
+        for (size_t k = 0; k < on.size(); k++) for (int i = 0; i < n; i++) {
+            g2[i] -= stiff * place[k] * on[k][i];
+            for (int j = 0; j < n; j++) H2[(size_t)i * n + j] += stiff * on[k][i] * on[k][j];
+        }
+        const double rho2 = solve(H2, g2, w2, m2);
+        if (!w2.empty() && model(w2) < model(w)) { w = w2; mult = m2; rho = rho2; }
+        if (rho == 0 || length(w) > 0.7 * rad) return true;
+    }
+
+    // Else H bends down along the limits, and g does not show it: from the step on along that direction to the radius.
+    auto along = [&](Vec& x) { for (int pass = 0; pass < 2; pass++) for (const Vec& o : on) { const double s = inner(o.data(), x.data()); for (int j = 0; j < n; j++) x[j] -= s * o[j]; } };
+    Vec P(H);                                              // H along the limits, + rho
+    for (int i = 0; i < n; i++) { Vec row(&P[(size_t)i * n], &P[(size_t)i * n] + n); along(row); std::copy(row.begin(), row.end(), &P[(size_t)i * n]); }
+    for (int j = 0; j < n; j++) { Vec col(n); for (int i = 0; i < n; i++) col[i] = P[(size_t)i * n + j]; along(col); for (int i = 0; i < n; i++) P[(size_t)i * n + j] = col[i]; }
+    for (int i = 0; i < n; i++) P[(size_t)i * n + i] += rho;
+    Vec z(n);
+    for (int j = 0; j < n; j++) z[j] = (j % 2 ? -1.0 : 1.0) / (1 + j);
+    for (int it = 0; it < 12; it++) {
+        along(z);
+        const double len = length(z);
+        if (!(len > 0)) return true;
+        for (double& x : z) x /= len;
+        Vec x;
+        if (it < 11 && !solveLinear(P, z, n, x)) return true;
+        if (it < 11) z = x;
+    }
+    if (inner(z.data(), times(H, z).data()) > 0) return true;
+    const double wz = inner(w.data(), z.data()), root = sqrt(fmax(0.0, wz * wz + rad * rad - inner(w.data(), w.data())));
+    const Vec from = w;
+    for (double t : { root - wz, -root - wz }) {
+        for (int i = 0; i < m; i++) if (!(mult[i] > 0)) {  // as far as the other limits let it
+            const double s = inner(&G[(size_t)i * n], z.data()), left = fmax(0.0, b[i] - inner(&G[(size_t)i * n], from.data()));
+            if (s * t > left) t = left / s;
+        }
+        Vec x = from;
+        for (int j = 0; j < n; j++) x[j] += t * z[j];
+        if (model(x) < model(w)) w = x;
+    }
+    return true;
+}
+
 // The speed far from a body that a flight at (r, v) from it goes to (after) or came from. Zero if it is bound.
 double3 farSpeed(double3 r, double3 v, double mu, bool after) {
     const double w2 = dot(v, v) - 2 * mu / norm(r);
@@ -112,6 +193,31 @@ double3 farSpeed(double3 r, double3 v, double mu, bool after) {
     const double e = norm(ev);
     const double3 p = (1 / e) * ev, q = cross(unit(h), p);
     return sqrt(w2) * ((after ? -1 / e : 1 / e) * p + sqrt(fmax(0.0, 1 - 1 / (e * e))) * q);
+}
+
+// A flattened body's potential in the direction p from it is -GM/r (1 + k/r^2). This is k (0: a round body).
+double flattening(const BodySum& F, int body, double3 p) {
+    if (body != F.j2Body) return 0;
+    const double s = dot(p, F.j2Pole);
+    return 0.5 * SATURN_J2 * SATURN_J2_R * SATURN_J2_R * (1 - 3 * s * s);
+}
+// The speed at the low point of an orbit: energy and turning speed are the same at both ends, or it stays at one distance.
+double lowSpeed(double mu, double k, double low, double high) {
+    if (high - low < 1e-6 * low) return sqrt(mu / low * (1 + 3 * k / (low * low)));
+    auto well = [&](double r) { return mu / r * (1 + k / (r * r)); };
+    return sqrt(2 * (well(low) - well(high)) / (1 - low * low / (high * high)));
+}
+// Coasts around a body alone for some minutes.
+void alongOrbit(const BodySum& F, int body, double mu, double dt, double3& r, double3& v) {
+    if (body != F.j2Body) { double3 r1, v1; if (keplerStep(r, v, dt, mu, r1, v1)) { r = r1; v = v1; } return; }
+    auto pull = [&](double3 x) { const double d = norm(x); return (-mu / (d * d * d)) * x + oblateJ2Accel(x, F.j2Pole, mu, SATURN_J2, SATURN_J2_R); };
+    constexpr int steps = 16;
+    const double h = dt / steps;
+    for (int i = 0; i < steps; i++) {
+        const double3 v1 = v, a1 = pull(r), v2 = v + 0.5 * h * a1, a2 = pull(r + 0.5 * h * v1), v3 = v + 0.5 * h * a2, a3 = pull(r + 0.5 * h * v2),
+                      v4 = v + h * a3, a4 = pull(r + h * v3);
+        r += h / 6 * (v1 + 2 * v2 + 2 * v3 + v4); v += h / 6 * (a1 + 2 * a2 + 2 * a3 + a4);
+    }
 }
 
 }  // namespace
@@ -132,10 +238,10 @@ ShipState RouteChain::shipAt(int node, const double* u) const {
     ShipState s;
     s.t = u[kTime];
     if (isEnd(node)) {                          // half a burn before (after) the low point of the orbit
-        const bool start = node == 0;
-        const double low = start ? trip.fromLow : trip.toLow, speed = start ? trip.startSpeed() : trip.targetSpeed();
-        double3 r, v;
-        keplerStep(low * p, speed * q, (start ? -0.5 : 0.5) * u[kPush] / trip.acc, trip.gm(body[node]), r, v);
+        const bool target = node > 0;
+        const double mu = trip.gm(body[node]), low = target ? trip.toLow : trip.fromLow, high = target ? trip.toHigh : trip.fromHigh;
+        double3 r = (low + fit[target].low) * p, v = (lowSpeed(mu, flattening(*force, body[node], p), low, high) + fit[target].speed) * q;
+        alongOrbit(*force, body[node], mu, (target ? 0.5 : -0.5) * u[kPush] / trip.acc, r, v);
         s.r = B.r + r; s.v = B.v + v;
     } else {
         s.r = B.r + u[kLow] * p; s.v = B.v + u[kSpeed] * q;
@@ -149,12 +255,12 @@ double RouteChain::burnAt(int node, const double* u, Engine& e) const {
     return fabs(dv) / trip.acc;
 }
 
-ShipState RouteChain::arc(int node, const double* u, bool forward, double tEnd) const {
+ShipState RouteChain::arc(int node, const double* u, bool forward, double tEnd, LongFlight::Steps& steps) const {
     Engine e;
-    const double dur = burnAt(node, u, e) * (isEnd(node) ? 1 : 0.5);
+    const double dur = burnAt(node, u, e) * (isEnd(node) ? 1 : 0.5) * (forward ? 1 : -1);
     LongFlight f(*force, shipAt(node, u), tolerance);
-    f.burn(e, forward ? dur : -dur);
-    const bool there = f.coast(tEnd, kMaxArcSteps);
+    if (!steps.coast.empty()) { f.burnAndCoast(e, dur, tEnd, steps); return f.state(); }
+    const bool there = f.burnAndCoast(e, dur, tEnd, kMaxArcSteps, steps);
     ShipState s = f.state();
     if (!there) { s.t = tEnd; s.r.x = NAN; }
     return s;
@@ -163,10 +269,10 @@ ShipState RouteChain::arc(int node, const double* u, bool forward, double tEnd) 
 RouteChain::State RouteChain::fly(const Vec& y) const {
     State s;
     s.y = y;
-    s.ahead.resize(legs()); s.back.resize(legs());
+    s.ahead.resize(legs()); s.back.resize(legs()); s.steps.resize(2 * legs());
     parallelFor(2 * legs(), [&](int k) {
         const int leg = k / 2, node = leg + k % 2;
-        (k % 2 ? s.back : s.ahead)[leg] = arc(node, &y[at(node)], k % 2 == 0, pushTime(y, leg));
+        (k % 2 ? s.back : s.ahead)[leg] = arc(node, &y[at(node)], k % 2 == 0, pushTime(y, leg), s.steps[k]);
     });
     sum(s);
     return s;
@@ -211,7 +317,8 @@ BodySum calmForce(const World& w, const Trip& trip) {
     return w.force->without(moons);
 }
 
-RouteChain::RouteChain(const World& w, const Trip& trip, const Plan& plan, const BodySum& force) : w(w), trip(trip), force(&force) {
+RouteChain::RouteChain(const World& w, const Trip& trip, const Plan& plan, const BodySum& force)
+    : w(w), trip(trip), force(&force) {
     int n = 0;
     const int N = (int)plan.nodes.size();
     for (int k = 0; k < N; k++) {
@@ -255,17 +362,87 @@ void RouteChain::setForce(const BodySum& f) {
     now = fly(now.y);
 }
 
+// The start orbit's last (the target orbit's first) high point and the low point before (after) it, flown. False if there
+// are none.
+bool RouteChain::flownOrbit(int node, double& low, double& high) const {
+    const int b = body[node];
+    const double mu = trip.gm(b), a = node > 0 ? 0.5 * (trip.toLow + trip.toHigh) : 0.5 * (trip.fromLow + trip.fromHigh);
+    const double half = (node > 0 ? kPi : -kPi) * sqrt(a * a * a / mu);
+    LongFlight f(*force, shipAt(node, &now.y[at(node)]), 1e-9);
+    for (double* r : { &high, &low }) {
+        // Half an orbit on, then to where the distance does not change any more.
+        if (!f.coast(f.state().t + half, kMaxArcSteps)) return false;
+        double off = 1e300;
+        for (int i = 0; i < 20 && fabs(off) > 1e-3; i++) {
+            const ShipState s = f.state(), B = force->body(b, s.t);
+            const double3 d = s.r - B.r, v = s.v - B.v;
+            *r = norm(d);
+            const double most = 0.2 * fabs(half);
+            off = fmax(-most, fmin(most, -dot(d, v) / (dot(v, v) - mu / *r)));
+            if (!std::isfinite(off) || !f.coast(s.t + off, kMaxArcSteps)) return false;
+        }
+        if (fabs(off) > 1e-3) return false;
+    }
+    return true;
+}
+
+void RouteChain::fitOrbits(Log* log) {
+    for (int k = 0; k < 2; k++) {
+        if (trip.isRound(k > 0)) continue;                 // (no low and high point to hold it by)
+        const int node = k ? legs() : 0;
+        const double low = k ? trip.toLow : trip.fromLow, high = k ? trip.toHigh : trip.fromHigh, speed = k ? trip.targetSpeed() : trip.startSpeed();
+        // Newton on the low point and the speed there, until the flown orbit has both points.
+        auto miss = [&](const OrbitFit& e, double* r) {
+            const OrbitFit was = fit[k];
+            fit[k] = e;
+            double lo, hi;
+            const bool ok = flownOrbit(node, lo, hi);
+            fit[k] = was;
+            if (!ok) return 1e300;
+            r[0] = lo / low - 1; r[1] = hi / high - 1;
+            return hypot(r[0], r[1]);
+        };
+        OrbitFit o = fit[k];
+        double r[2], m = miss(o, r);
+        for (int it = 0; it < 12 && m > 1e-8 && m < 1; it++) {
+            const double h[2] = { 1e-5 * low, 1e-6 * speed };
+            double x[2], z[2];
+            if (miss({ o.low + h[0], o.speed }, x) > 1 || miss({ o.low, o.speed + h[1] }, z) > 1) break;
+            const double a = (x[0] - r[0]) / h[0], c = (x[1] - r[1]) / h[0], e = (z[0] - r[0]) / h[1], g = (z[1] - r[1]) / h[1], det = a * g - e * c;
+            const double dLow = -(g * r[0] - e * r[1]) / det, dSpeed = -(a * r[1] - c * r[0]) / det;
+            bool better = false;
+            for (double part = 1; part > 0.02 && !better; part *= 0.5) {
+                const OrbitFit t{ o.low + part * dLow, o.speed + part * dSpeed };
+                double q[2];
+                const double n = miss(t, q);
+                if (n < m) { better = true; o = t; m = n; r[0] = q[0]; r[1] = q[1]; }
+            }
+            if (!better) break;
+        }
+        // The way to the orbit stays as it is: the burn makes up for the change.
+        const double3 far = farOut(node, &now.y[at(node)]);
+        fit[k] = m < 1e-4 ? o : OrbitFit{};                // (no such orbit holds here: the check tells)
+        if (dot(far, far) > 0) aimEnd(node, far);
+        if (log) (*log)("    %s orbit: low point %+.3f km, speed %+.3f m/s, missed by %.2g\n", k ? "target" : "start", 1e3 * fit[k].low, 1e6 * fit[k].speed, m);
+    }
+}
+
+// The speed far from the start that its burn leads to, or far from the target before the brake.
+double3 RouteChain::farOut(int node, const double* own) const {
+    Engine e;
+    const double dur = burnAt(node, own, e);
+    LongFlight f(*force, shipAt(node, own), tolerance);
+    f.burn(e, node == 0 ? dur : -dur);
+    const ShipState B = force->body(body[node], f.state().t);
+    return farSpeed(f.state().r - B.r, f.state().v - B.v, trip.gm(body[node]), node == 0);
+}
+
 // Turns and resizes the burn at the start or the target until the flight goes to (comes from) the speed `far`.
 void RouteChain::aimEnd(int node, double3 far) {
     const int unknown[3] = { kLon, kLat, kPush };
     double* u = &now.y[at(node)];
     auto miss = [&](const double* own, double* r) {
-        Engine e;
-        const double dur = burnAt(node, own, e);
-        LongFlight f(*force, shipAt(node, own), tolerance);
-        f.burn(e, node == 0 ? dur : -dur);
-        const ShipState B = force->body(body[node], f.state().t);
-        const double3 d = farSpeed(f.state().r - B.r, f.state().v - B.v, trip.gm(body[node]), node == 0) - far;
+        const double3 d = farOut(node, own) - far;
         r[0] = d.x; r[1] = d.y; r[2] = d.z;
         return norm(d);
     };
@@ -353,7 +530,7 @@ RouteChain::Shape RouteChain::shapeOf(const State& s, bool second) const {
     const std::vector<int> held = heldRows();
     Shape d;
     d.arcs.resize(2 * n);
-    struct Job { int arc, i, j; double sign; };   // j < 0: one unknown moves
+    struct Job { int arc, i, j; double sign; };   // the unknown i moves, and with it j if that is not -1
     struct End { double3 r, v, a; };
     std::vector<Job> jobs;
     std::vector<int> first(2 * n);
@@ -362,7 +539,7 @@ RouteChain::Shape RouteChain::shapeOf(const State& s, bool second) const {
         d.arcs[a].m = m;
         first[a] = (int)jobs.size();
         for (int i = 0; i < m; i++) { jobs.push_back({ a, i, -1, 1.0 }); jobs.push_back({ a, i, -1, -1.0 }); }
-        if (second) for (int i = 0; i < m; i++) for (int j = 0; j < i; j++) jobs.push_back({ a, i, j, 1.0 });
+        if (second) for (int i = 0; i < m; i++) for (int j = 0; j < i; j++) { jobs.push_back({ a, i, j, 1.0 }); jobs.push_back({ a, i, j, -1.0 }); }
     }
     std::vector<BodiesAt> bodies(n);
     for (int k = 0; k < n; k++) force->sample(pushTime(y, k), bodies[k]);
@@ -373,8 +550,9 @@ RouteChain::Shape RouteChain::shapeOf(const State& s, bool second) const {
         double u[8];
         std::copy(&y[at(node)], &y[at(node)] + own(node), u);
         u[b.i] += b.sign * kDiff * sizes[at(node) + b.i];
-        if (b.j >= 0) u[b.j] += kDiff * sizes[at(node) + b.j];
-        const ShipState e = arc(node, u, b.arc % 2 == 0, pushTime(y, leg));
+        if (b.j >= 0) u[b.j] += b.sign * kDiff * sizes[at(node) + b.j];
+        LongFlight::Steps same = s.steps[b.arc];
+        const ShipState e = arc(node, u, b.arc % 2 == 0, pushTime(y, leg), same);
         ends[q] = { e.r, e.v, second ? force->accel(bodies[leg], e.r, e.v) : double3{ 0, 0, 0 } };
     });
     for (int a = 0; a < 2 * n; a++) {
@@ -390,15 +568,18 @@ RouteChain::Shape RouteChain::shapeOf(const State& s, bool second) const {
             A.r1[i] = h * (p.r - q.r); A.v1[i] = h * (p.v - q.v); A.a1[i] = h * (p.a - q.a);
         }
         if (!second) continue;
+        // How much the ends of a move and its opposite are on one side; for two unknowns, less what each does alone.
         const double h2 = 1 / (kDiff * kDiff);
         A.r2.resize(m * m); A.v2.resize(m * m);
+        auto bentR = [&](int q) { return (E[q].r - e.r) + (E[q + 1].r - e.r); };
+        auto bentV = [&](int q) { return (E[q].v - e.v) + (E[q + 1].v - e.v); };
         int q = 2 * m;
         for (int i = 0; i < m; i++) {
-            A.r2[i * m + i] = h2 * ((E[2 * i].r - e.r) + (E[2 * i + 1].r - e.r));
-            A.v2[i * m + i] = h2 * ((E[2 * i].v - e.v) + (E[2 * i + 1].v - e.v));
-            for (int j = 0; j < i; j++, q++) {
-                A.r2[i * m + j] = A.r2[j * m + i] = h2 * ((E[q].r - E[2 * i].r) - (E[2 * j].r - e.r));
-                A.v2[i * m + j] = A.v2[j * m + i] = h2 * ((E[q].v - E[2 * i].v) - (E[2 * j].v - e.v));
+            A.r2[i * m + i] = h2 * bentR(2 * i);
+            A.v2[i * m + i] = h2 * bentV(2 * i);
+            for (int j = 0; j < i; j++, q += 2) {
+                A.r2[i * m + j] = A.r2[j * m + i] = (0.5 * h2) * (bentR(q) - bentR(2 * i) - bentR(2 * j));
+                A.v2[i * m + j] = A.v2[j * m + i] = (0.5 * h2) * (bentV(q) - bentV(2 * i) - bentV(2 * j));
             }
         }
         const double dt = 1e-4 * fabs(y[at(leg + 1)] - y[at(leg)]);
@@ -556,7 +737,10 @@ bool RouteChain::close(Log* log) {
     return ok;
 }
 
-bool RouteChain::solveRoughly(Log* log) { return close(log) && shorten(2, 12, log); }
+bool RouteChain::solveRoughly(Log* log) {
+    fitOrbits(log);
+    return close(log) && shorten(2, 12, log);
+}
 
 bool RouteChain::solveFinely(const BodySum& all, Log* log) {
     const BodySum* calm = force;
@@ -567,6 +751,7 @@ bool RouteChain::solveFinely(const BodySum& all, Log* log) {
         margin = fmax(last, fmin(room, 0.05e6 * trip.maxMiddle));
         for (int round = 0; round < 4 && (choosePushes(0.8 * smooth, log) || round == 0); round++) {
             smooth = 10e-6;
+            fitOrbits(log);
             if (!close(log) || !shorten(2, 60, log)) continue;
             smooth = 0.5e-6;
             shorten(1, 60, log);
@@ -579,13 +764,22 @@ bool RouteChain::solveFinely(const BodySum& all, Log* log) {
         smooth = 0.5e-6;
         setForce(all);
         bool fits = false;
-        for (int round = 0; round < 3 && close(log); round++) {
+        for (int round = 0; round < 3; round++) {
+            fitOrbits(log);
+            if (!close(log)) break;
             fits = shorten(1, 30, log);
             if (!choosePushes(0.8 * smooth, log) && fits) break;
         }
         if (fits) {
             for (int k = 1; k < legs(); k++) if (noPush[legs() + k - 1]) now.y[at(k) + kExtra] = 0;
+            // The last bit: finer arcs and the orbits once more, on the limits that hold the route.
+            std::vector<int> held;
+            for (int i = 0; i < (int)now.limits.size(); i++) if (now.limits[i] > -0.05) held.push_back(i);
             tolerance = 1e-9;
+            fitOrbits(log);
+            recentre();
+            State s = fly(now.y);
+            if (closeFrom(s, nullptr, held, 30, log)) now = std::move(s);
             return close(log) && now.over() < kKept;
         }
         axes = calmAxes; now = calmNow; noPush = calmPushes;
@@ -652,11 +846,10 @@ bool RouteChain::shorten(double enough, int maxSteps, Log* log) {
 }
 
 // Newton steps on "goal + multipliers x (joints, limits)", as in shortest.h: each step is
-//     least  T' u + 1/2 u' (H + rho) u    over the directions u that keep the joints closed
-//     with   every limit, taken as linear, kept
-// rho keeps the step inside a trust radius. The joints are then closed again, and the step is kept if the goal plus a
-// penalty on what is over a limit went down. The goal: the flight time (h), or with leastPush the pushes on the way
-// (m/s), until they are within their limit.
+//     least  T' u + 1/2 u' H u    over the directions u that keep the joints closed
+//     with   every limit, taken as linear, kept, inside a trust radius
+// The joints are then closed again, and the step is kept if the goal plus a penalty on what is over a limit went down.
+// The goal: the flight time (h), or with leastPush the pushes on the way (m/s), until they are within their limit.
 bool RouteChain::improve(bool leastPush, double enough, int maxSteps, Log* log) {
     recentre();
     now = fly(now.y);
@@ -666,14 +859,14 @@ bool RouteChain::improve(bool leastPush, double enough, int maxSteps, Log* log) 
     auto over = [&](const State& s) { return s.over() - (leastPush ? fmax(0.0, s.limits[kMiddle]) : 0); };   // of the limits that are not the goal
     Vec penalty(NH, 0.0), mu(NH, 0.0);
     double radius = 1, before = 1e300, overThen = 1e300, goalThen = 1e300;
-    int slow = 0;
+    int slow = 0, crept = 0;
     // Whether to go on after a stall: with fresh penalties, unless it stalls again without having got anywhere.
     auto freshStart = [&] {
         const double out = over(now), h = goal(now);
         const bool kept = out < kKept, gotOn = kept ? overThen >= kKept || goalThen - h > 2 * enough : out < 0.8 * overThen;
         overThen = out; goalThen = h;
         std::fill(penalty.begin(), penalty.end(), 0.0); std::fill(mu.begin(), mu.end(), 0.0);
-        radius = 1; slow = 0; before = 1e300;
+        radius = 1; slow = crept = 0; before = 1e300;
         return gotOn;
     };
     for (int it = 0; it < maxSteps && !(leastPush && now.over() < 0.5 * kKept); it++) {
@@ -687,44 +880,33 @@ bool RouteChain::improve(bool leastPush, double enough, int maxSteps, Log* log) 
         const double* Z = &dir.Q[(size_t)NJ * NY];         // NT free directions
         const Vec& h = p.limits;
         const Vec un = dir.closing(p.joints);
-        // The joints' multipliers that go with the limits' (mu, last step).
-        Vec g0 = c;
-        for (int i = 0; i < NH; i++) if (mu[i] != 0) for (int j = 0; j < NY; j++) g0[j] += mu[i] * J[(size_t)(NJ + i) * NY + j];
-        const Vec lam = dir.balance(g0);
-        const Vec full = curvature(p, d, lam, mu[kMiddle] + (leastPush ? 1 : 0));
         Vec H((size_t)NT * NT, 0.0), g(NT, 0.0), G((size_t)NH * NT, 0.0), b(NH);
-        for (int a = 0; a < NT; a++) {
-            Vec Hz(NY, 0.0);
-            for (int i = 0; i < NY; i++) for (int j = 0; j < NY; j++) Hz[i] += full[(size_t)i * NY + j] * Z[a * NY + j];
-            for (int e = 0; e < NT; e++) for (int i = 0; i < NY; i++) H[a * NT + e] += Hz[i] * Z[e * NY + i];
-            for (int j = 0; j < NY; j++) g[a] += Z[a * NY + j] * c[j];
-        }
-        for (int a = 0; a < NT; a++) for (int e = 0; e < a; e++) H[a * NT + e] = H[e * NT + a] = 0.5 * (H[a * NT + e] + H[e * NT + a]);
+        for (int a = 0; a < NT; a++) for (int j = 0; j < NY; j++) g[a] += Z[a * NY + j] * c[j];
         for (int i = 0; i < NH; i++) {
             if (leastPush && i == kMiddle) { b[i] = 1e9; continue; }   // (its row in G stays 0)
             b[i] = -h[i];
             for (int j = 0; j < NY; j++) b[i] -= J[(size_t)(NJ + i) * NY + j] * un[j];
             for (int a = 0; a < NT; a++) for (int j = 0; j < NY; j++) G[(size_t)i * NT + a] += J[(size_t)(NJ + i) * NY + j] * Z[a * NY + j];
         }
-        // The least rho whose step stays inside rad.
-        auto stepTo = [&](const Vec& bp, double rad, Vec& w, Vec& m) {
-            double lo = 0, hi = 0;                         // too long at lo, fits at hi
-            for (int k = 0; k < 60; k++) {
-                const double rho = k == 0 ? 0 : hi == 0 ? fmax(1e-6, 10 * lo) : sqrt(fmax(lo, 1e-7) * hi);
-                Vec M = H, w1, m1; for (int a = 0; a < NT; a++) M[a * NT + a] += rho;
-                double n = 1e300;
-                if (convexQP(NT, M, g, NH, G, bp, w1, m1)) { n = 0; for (double a : w1) n += a * a; n = sqrt(n); }
-                if (n <= rad) { w = w1; m = m1; hi = rho; if (k == 0 || n > 0.8 * rad) break; }
-                else { lo = fmax(rho, 1e-7); if (rho > 1e9) break; }
-                if (hi > 0 && hi - lo < 0.01 * hi) break;
-            }
-            return !w.empty();
-        };
+        // The multipliers here of the limits that hold the route, and the joints' that go with them. (Those of the last step
+        // are not good enough: the joints' follow them a hundredfold.)
+        for (int i = 0; i < NH; i++) if (h[i] > -0.05 && !(leastPush && i == kMiddle)) mu[i] = fmax(mu[i], 1e-9);
+        mu = worthOf(NT, NH, g, G, mu);
+        Vec g0 = c;
+        for (int i = 0; i < NH; i++) if (mu[i] != 0) for (int j = 0; j < NY; j++) g0[j] += mu[i] * J[(size_t)(NJ + i) * NY + j];
+        const Vec lam = dir.balance(g0);
+        const Vec full = curvature(p, d, lam, mu[kMiddle] + (leastPush ? 1 : 0));
+        for (int a = 0; a < NT; a++) {
+            Vec Hz(NY, 0.0);
+            for (int i = 0; i < NY; i++) for (int j = 0; j < NY; j++) Hz[i] += full[(size_t)i * NY + j] * Z[a * NY + j];
+            for (int e = 0; e < NT; e++) for (int i = 0; i < NY; i++) H[a * NT + e] += Hz[i] * Z[e * NY + i];
+        }
+        for (int a = 0; a < NT; a++) for (int e = 0; e < a; e++) H[a * NT + e] = H[e * NT + a] = 0.5 * (H[a * NT + e] + H[e * NT + a]);
         // A limit that is far exceeded cannot be met inside the trust radius: then a part of the way.
         auto step = [&](const Vec& b0, double rad, Vec& w, Vec& m) {
             for (double part : { 1.0, 0.5, 0.25, 0.12, 0.06, 0.03, 0.01, 0.003, 0.001, 0.0 }) {
                 Vec bp = b0; for (int i = 0; i < NH; i++) if (h[i] > 0) bp[i] += (1 - part) * h[i];
-                if (stepTo(bp, rad, w, m)) return true;
+                if (boundedStep(NT, H, g, NH, G, bp, rad, w, m)) return true;
             }
             return false;
         };
@@ -780,8 +962,10 @@ bool RouteChain::improve(bool leastPush, double enough, int maxSteps, Log* log) 
             for (int i = 0; i < NH; i++) if (mu[i] > 0) (*log)(" %d", i);
             (*log)("\n");
         }
-        slow = t.gain * t.reach < enough && over(now) < kKept ? slow + 1 : 0;
-        bool stalled = slow >= 2;
+        const bool kept = over(now) < kKept;
+        slow = kept && t.gain * t.reach < enough ? slow + 1 : 0;
+        crept = kept && t.gain < 0.2 * enough ? crept + 1 : 0;
+        bool stalled = slow >= 2 || crept >= 5;            // (crept: there may be more to gain, but only bit by bit)
         if (it % 5 == 4) {
             const double out = over(now);
             stalled = stalled || (out > 1 && before > 1 && out > 0.95 * before);
