@@ -337,11 +337,11 @@ bool Viewer::pressed(int key) {
 
 // A general trip as a whole: from above, the Sun in the middle.
 void Viewer::showWholeRoute() {
-    double far = 0;
-    for (int f = route.startFrame; f < (int)route.ship.size(); f++) far = std::max(far, norm(route.ship[f] - eph.bodyPos(kSun, f)));
+    double reach = 0;
+    for (int f = route.startFrame; f < (int)route.ship.size(); f++) reach = std::max(reach, norm(route.ship[f] - eph.bodyPos(kSun, f)));
     focus = kSun;
     camera.pitch = 1.5f;
-    camera.distance = (float)(1.1 * far / tan(glm::radians(22.5)));
+    camera.distance = (float)(1.1 * reach / tan(glm::radians(22.5)));
 }
 
 // Points the camera at a body or the ship. It keeps its distance if the body can be seen from there: at least some 3

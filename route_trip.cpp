@@ -41,6 +41,22 @@ double orbitSize(const BodySet& b, int body) {
 // As far from a body as an orbit around it holds: a part of its Hill sphere.
 double holds(const BodySet& b, int body) { return 0.4 * orbitSize(b, body) * cbrt(b.mass[body] / (3 * b.mass[parentOf(body)])); }
 
+// The highest point, up to `most`, of an orbit with this low point that lasts. The parent (the Sun, or a moon's planet)
+// pulls the low point of a stretched orbit up and down while the body goes around it, by up to
+//     7.5 (body's turning speed / ship's) e^2 sqrt(a low / (1 + e))
+// (its pull averaged over a round of the ship). Here that is at most half of the way to the ground.
+double lasts(const BodySet& b, int body, double low, double most) {
+    const double D = orbitSize(b, body), mu = G_CONST * b.mass[body], turn = sqrt(G_CONST * (b.mass[body] + b.mass[parentOf(body)]) / (D * D * D));
+    auto drop = [&](double high) {
+        const double a = 0.5 * (low + high), e = (high - low) / (high + low);
+        return 7.5 * turn / sqrt(mu / (a * a * a)) * e * e * sqrt(a * low / (1 + e));
+    };
+    double lo = low, hi = most;
+    if (drop(most) <= 0.5 * (low - b.radius[body])) return most;
+    for (int i = 0; i < 50; i++) (drop(0.5 * (lo + hi)) <= 0.5 * (low - b.radius[body]) ? lo : hi) = 0.5 * (lo + hi);
+    return lo;
+}
+
 // The slowest flight between the orbits of two planets, half an ellipse from one circle to the other: its time, and the
 // ship's speed from the planet at both ends.
 struct HalfEllipse {
@@ -186,8 +202,9 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
                 w = fabs(sqrt(w * w + 2 * muP / R) - sqrt((muP + mu) / R));
             }
             const double fast = sqrt(w * w + 2 * mu / low), v = fast - 0.9 * instant;
-            high = v <= round ? low : fmin(most, highPoint(mu, low, v));
-            (k ? q.toMost : q.fromMost) = most;
+            const double widest = k ? lasts(start, body, low, most) : most;   // (the start orbit is left on its next round)
+            high = v <= round ? low : fmin(widest, highPoint(mu, low, v));
+            (k ? q.toMost : q.fromMost) = widest;
             if (high > low)
                 q.notes.push_back(fmt("The orbit around %s is stretched to %.0f x %.0f km: a round one %.0f km up would take a %s of about %.1f km/s (s.trip.%sOrbitHighKm sets it)", name,
                                       lowKm, (high - radius) * 1e3, lowKm, k ? "brake" : "push", titan::timedPush(mu, low, fast - round, t.acc) * 1e3, end));

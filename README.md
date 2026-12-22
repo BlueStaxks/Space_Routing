@@ -47,7 +47,9 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 **Orbits.** With a highest altitude of 0 the orbit is round if the limits allow it. Around a giant planet they often do not:
 a round orbit 5000 km above Jupiter takes a brake of 17.7 km/s. Then the orbit keeps its low point and is stretched as far
 as the brake (or the push) needs, and SIM says to what. If the best plan still lacks a little, it stretches the orbit
-further and searches again.
+further and searches again. But the target orbit has to last: the pull of the Sun, or of a moon's planet, moves the low
+point of a stretched orbit up and down, and that may be at most half of the way to the ground (around the Moon, 100 km
+up, that allows 100 x 4612 km). A highest altitude that you set yourself is taken as it is.
 
 **Slingshots.** `"auto"` uses the planets that lie on the way: those inside the asteroid belt for every trip that touches
 them, the outer ones between the two ends, and a moon's own planet for the trip from or to that moon. Mercury is used only
@@ -58,16 +60,24 @@ shorter. A push at a slingshot (at its closest point) counts as a push on the wa
 (the Earth and its Moon, Io to Europa) are refused: use `Target::MOON` for the Moon. The model has no air, one constant
 engine acceleration (`s.engineAccelMs2`) and no loss of mass, and only Saturn's flattening.
 
-**Tested trips.** All with departures in 2027, and all passed the check. Push, pushes on the way and brake up to 5.5, 1.5 and 5.25 km/s
-where nothing else is said.
+**Tested trips.** All with departures in 2027, and all passed the check. Push, pushes on the way and brake up to 5.5, 1.5
+and 5.25 km/s where nothing else is said.
 
-| trip | found | flight |
+| trip | slingshots found | flight |
 | --- | --- | --- |
-| Moon 100 km to Jupiter 5000 km, as shipped | direct, push 1.5 km/s on the way | 889.0 days |
-| Earth 185 km to Jupiter 5000 km, push up to 4.2 and 0.6 on the way | slingshots at Mars and the Earth | 2047.7 days |
-| Earth 185 km to Saturn 5000 km | slingshot at the Earth | 2123.9 days |
-| Mars 300 km to Earth 300 km | slingshot at Venus | 244.1 days |
-| Io 100 km to Earth 300 km, push up to 6 | direct | 856.7 days |
+| Moon 100 km to Jupiter 5000 km, as shipped | none, direct | 889.0 days |
+| Earth 185 km to Jupiter 5000 km, push up to 4.2 and 0.6 on the way | Mars, Earth | 2047.7 days |
+| Earth 185 km to Saturn 5000 km | Earth | 2123.9 days |
+| Earth 185 km to Titan 1000 km | Earth | 2227.8 days |
+| Earth 185 km to Neptune 5000 km | Mars, Earth, Jupiter | 6973.0 days |
+| Earth 185 km to Mercury 300 km | Venus | 172.7 days |
+| Earth 185 km to Venus 300 km | none, direct | 149.4 days |
+| Earth 185 km to Mars 300 km | none, direct | 137.3 days |
+| Mars 300 km to Earth 300 km | Venus | 244.1 days |
+| Saturn 5000 km to Earth 300 km | none, direct | 1388.7 days |
+| Io 100 km to Earth 300 km, push up to 6 | none, direct | 856.7 days |
+| Ganymede 100 km to Titan 1000 km | none, direct | 1957.0 days |
+| Titan 1000 km to the Moon 100 km | Earth, Earth | 2382.0 days |
 
 To try trips without editing `main.cpp`, every `s.trip` line also works on the command line:
 
