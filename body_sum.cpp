@@ -216,21 +216,9 @@ BodySum::BodySum(const double* mass, const double3* spin, int bodies, int level)
     setUp(mass, spin, level);
 }
 
-BodySum BodySum::merged(const double* mass, const int* into) const {
+BodySum BodySum::without(const std::vector<int>& bodies) const {
     BodySum b = *this;
-    b.full = FullEphem{};
-    b.table.reset(new Eight[(size_t)numFrames * 3 * (slots / 8)]);
-    double total[kBodySlots];
-    std::copy(mass, mass + numBodies, total);
-    for (int j = 0; j < numBodies; j++) if (into[j] >= 0) { total[into[j]] += mass[j]; total[j] = 0; }
-    fillTable(b, [&](int j, size_t i) {
-        const double* f = frame((int)i);
-        auto at = [&](int k) { return make_double3(f[k], f[slots + k], f[2 * slots + k]); };
-        double3 p = at(j);
-        for (int k = 0; k < numBodies; k++) if (into[k] == j) p += (mass[k] / total[j]) * (at(k) - at(j));
-        return p;
-    });
-    for (int j = 0; j < numBodies; j++) b.setMass(j, total[j] > 0 ? G_CONST * total[j] : kNoMass);
+    for (int j : bodies) b.setMass(j, kNoMass);
     return b;
 }
 

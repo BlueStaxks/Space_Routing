@@ -16,8 +16,6 @@
 #include "titan_flight.h"
 #include <vector>
 
-struct ChainStep { double eta = 0.012, hMax = 40960, burn = 10; };   // step rule, longest coasting step (s), burn step (s)
-
 class RouteChain {
 public:
     // A body's unknowns, in this order. Start and target have the first five; kLow stands where their push is.
@@ -28,7 +26,7 @@ public:
     struct State {
         std::vector<double> y;
         std::vector<ShipState> ahead, back;    // per leg: the forward and the backward arc at the deep-space push
-        std::vector<double> joints;            // 3 per leg, km
+        std::vector<double> joints;            // 3 per leg, km; then the pushes that are held at 0, 0.1 m/s
         std::vector<double> limits;            // what must not be above 0 (m/s, km, h)
         double push = 0, middle = 0, brake = 0;   // Mm/s; middle: all pushes on the way together
         double flight = 0;                     // from ignition to cutoff, s
@@ -40,10 +38,14 @@ public:
     // Flies on under other forces (the joints open a little).
     void setForce(const BodySum& f);
 
+    // A plan in full physics, roughly: closed, brought within the limits and shortened by some steps, enough to see which
+    // routes are the short ones. True if it fits the limits.
+    bool solveRoughly(titan::Log* log = nullptr);
+    // Then under all forces, as short as the limits allow, to the last m/s.
+    bool solveFinely(const BodySum& all, titan::Log* log = nullptr);
+
     // Closes the joints (to 10 m). False if they do not close.
     bool close(titan::Log* log = nullptr);
-    // The same with the limits kept too: for a route that was the shortest under forces close to these.
-    bool settle(titan::Log* log = nullptr);
     // Goes to the shortest flight nearby that keeps the limits; ends when two steps in a row gain less than
     // `enough` hours. False if the limits cannot be kept.
     bool shorten(double enough, int maxSteps, titan::Log* log = nullptr);
@@ -68,7 +70,8 @@ public:
     const BodySum* force;
     std::vector<int> body;
     std::vector<Axes> axes;
-    ChainStep step;
+    std::vector<char> noPush;                  // per leg, then per slingshot: its push on the way is held at 0
+    double tolerance = 1e-7;                   // of the arcs (LongFlight)
     double smooth = 50e-6;                     // pushes on the way are rounded off below about this size (Mm/s)
     double margin = 0.2;                       // stay this much inside the limits (m/s, km)
     State now;
@@ -84,14 +87,17 @@ private:
     void recentre();                           // turns the axes so that all angles are 0
     void aimEnd(int node, double3 far);
     void sum(State& s) const;                  // joints and limits from the arcs
+    std::vector<int> heldRows() const;
+    bool choosePushes(double small, titan::Log* log);
+    std::vector<double> goalSlope(const Shape& d, int NJ, bool leastPush) const;
     Shape shapeOf(const State& s, bool second) const;
     std::vector<double> curvature(const State& s, const Shape& d, const std::vector<double>& lam, double onMiddle) const;
+    bool improve(bool leastPush, double enough, int maxSteps, titan::Log* log);
     bool closeFrom(State& s, const Shape* near, const std::vector<int>& held, int maxIt, titan::Log* log) const;
 };
 
-// The bodies of w with the moons that the trip does not visit put into their planets. A big moon that happens to be near
-// the ship's way moves the other end of a leg by millions of km, differently every hour, and makes its planet wobble; so
-// a route is first closed and shortened without them.
+// The pull of w's bodies without the moons that the trip does not visit. A big moon that happens to be near the ship's way
+// moves the other end of a leg by a million km, differently every hour; so a route is first solved without them.
 BodySum calmForce(const titan::World& w, const Trip& trip);
 
 // min g'w + 1/2 w'Mw with G w <= b (m rows), after Goldfarb and Idnani. False if M is not positive definite or no w

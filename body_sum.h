@@ -14,6 +14,7 @@
 #include "propagator.cuh"
 #include <initializer_list>
 #include <memory>
+#include <vector>
 
 constexpr int kBodySlots = 32;   // 29 bodies, padded to whole SIMD registers
 
@@ -39,9 +40,8 @@ public:
     // The pulls alone, without a table: the caller fills BodiesAt itself (bodies_cpu.cpp), sample() is not used.
     BodySum(const double* mass, const double3* spin, int numBodies, int level = bestLevel());
 
-    // The same bodies with some moons put into their planets: into[j] >= 0 gives moon j's mass to that body, which moves
-    // to the centre of mass of both (-1: left as it is). It has a table of its own. mass: as given at the start.
-    BodySum merged(const double* mass, const int* into) const;
+    // The same with some bodies left out of the pull (they stay in the table, which both share).
+    BodySum without(const std::vector<int>& bodies) const;
 
     void sample(double t, BodiesAt& b) const { sampleFn(*this, t, b); if (nav.frames) sampleFar(t, b); b.t = t; }
     // Pull on a ship at (r, v). tau2 (optional): the smallest r^3 / GM over the bodies that set the step.
@@ -57,12 +57,8 @@ public:
     }
     // Only these bodies set the step (default: all of them).
     void setStepBodies(std::initializer_list<int> ids);
-    // One body alone.
-    ShipState body(int j, double t) const {
-        ShipState s; s.t = t;
-        if (full.pos) { fullSample(full, j, t, s.r, s.v); return s; }
-        BodiesAt b; sample(t, b); s.r = b.pos(j); s.v = b.vel(j); return s;
-    }
+    // One body alone (made from a FullEphem only).
+    ShipState body(int j, double t) const { ShipState s; s.t = t; fullSample(full, j, t, s.r, s.v); return s; }
     FullEphem full;
 
     // The tables the kernels read (body_sum.cpp).
