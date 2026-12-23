@@ -9,21 +9,13 @@
 
 bool ViewerRoute::readInfo(const std::string& file) {
     const std::map<std::string, double*> numbers = {
-        { "flightHours", &flightHours }, { "pushMs", &pushMs }, { "brakeMs", &brakeMs },
+        { "flightHours", &flightHours }, { "pushMs", &pushMs }, { "middleMs", &middleMs }, { "brakeMs", &brakeMs },
         { "burn1Start", &burn1Start }, { "burn1End", &burn1End }, { "burn2Start", &burn2Start }, { "burn2End", &burn2End },
-        { "parkingAltKm", &parkingAltKm }, { "lunarAltKm", &lunarAltKm }, { "parkingHighKm", &parkingHighKm }, { "targetHighKm", &targetHighKm },
-        { "middleMs", &middleMs },
-        { "swarmInOrbitT", &swarmInOrbitT }, { "designerInOrbitT", &designerInOrbitT },
+        { "parkingAltKm", &startLowKm }, { "parkingHighKm", &startHighKm }, { "lunarAltKm", &targetLowKm }, { "targetHighKm", &targetHighKm },
         { "inOrbitT", &inOrbitT }, { "playEndT", &playEndT }, { "parkedDays", &parkedDays },
     };
-    const std::map<std::string, int*> integers = {
-        { "startFrame", &startFrame }, { "verified", &verified }, { "gradual", &gradual },
-        { "denseRoute", &denseRoute }, { "fromSwarm", &fromSwarm }, { "from", &from }, { "to", &to },
-    };
-    // The pushes and slingshots on the way: one after another in a route of the general search, one of each (with the
-    // names burn3 and pass) in a Titan route.
-    WayBurn push{ -1, -1, -1, 0 };
-    Slingshot pass{ 3, -1, 0 };
+    const std::map<std::string, int*> integers = { { "from", &from }, { "to", &to }, { "startFrame", &startFrame }, { "verified", &verified } };
+    // The pushes and slingshots on the way, one after another.
     const std::map<std::string, std::function<void(double)>> onTheWay = {
         { "wayBurn", [&](double v) { wayBurns.push_back({ (int)v, -1, -1, 0 }); } },
         { "wayBurnStart", [&](double v) { if (!wayBurns.empty()) wayBurns.back().start = v; } },
@@ -32,8 +24,6 @@ bool ViewerRoute::readInfo(const std::string& file) {
         { "slingshot", [&](double v) { slingshots.push_back({ (int)v, -1, 0 }); } },
         { "slingshotTime", [&](double v) { if (!slingshots.empty()) slingshots.back().t = v; } },
         { "slingshotAltKm", [&](double v) { if (!slingshots.empty()) slingshots.back().altKm = v; } },
-        { "burn3Start", [&](double v) { push.start = v; } }, { "burn3End", [&](double v) { push.end = v; } },
-        { "passTime", [&](double v) { pass.t = v; } }, { "passAltKm", [&](double v) { pass.altKm = v; } },
     };
     FILE* f = fopen(file.c_str(), "r");
     if (!f) return false;
@@ -45,88 +35,35 @@ bool ViewerRoute::readInfo(const std::string& file) {
         else if (auto w = onTheWay.find(key); w != onTheWay.end()) w->second(v);
     }
     fclose(f);
-    if (push.start >= 0) { push.ms = middleMs; wayBurns.push_back(push); }
-    if (pass.t >= 0) slingshots.push_back(pass);
     return true;
 }
 
-bool ViewerRoute::load(const std::string& dir, const Ephemeris& eph, const MissionConfig& cfg) {
+bool ViewerRoute::load(const std::string& dir, const Ephemeris& eph) {
     const std::string file = dir + "route.bin";
     if (!std::filesystem::exists(file) || !readInfo(dir + "route_info.txt")) return false;
+    auto isBody = [](int b) { return b >= 0 && b < NUM_BODIES; };
+    if (!isBody(from) || !isBody(to)) { printf("%s is from one of the old searches for the Moon, Mars or Titan: it cannot be shown any more\n", file.c_str()); return false; }
     if (!readShipFrames(file, ship)) { printf("%s cannot be read: ignoring it\n", file.c_str()); return false; }
     if ((int)ship.size() != eph.numFrames) {
         printf("%s has %zu frames, the ephemeris has %d: ignoring it\n", file.c_str(), ship.size(), eph.numFrames);
         return false;
     }
     paths = readPaths(dir + "route_swarm.bin");
-    // A Titan route brings its line and its three burns in route_swarm.bin, from the flight's own steps.
-    if (!denseRoute) {
-        addRouteLine(eph, cfg);
-        if (gradual) addBurns(eph.dt);
-    }
-    // The route and the burns always fit: if the saved swarm paths leave no room for them in the SWARM_SIZE
-    // slots, drop fine-tune paths first, then search paths.
-    for (int drop : { PATH_FINE_TUNE, PATH_BACKWARD_ZOOM, PATH_FORWARD_ZOOM, PATH_BACKWARD, PATH_FORWARD })
-        for (int i = (int)paths.size() - 1; i >= 0 && (int)paths.size() > SWARM_SIZE; i--)
-            if (paths[i].kind == drop) paths.erase(paths.begin() + i);
+    // The route and its burns always fit: if there are too many paths, some of the other routes are left out.
+    for (int i = (int)paths.size() - 1; i >= 0 && (int)paths.size() > kPathSlots; i--)
+        if (paths[i].kind == PATH_OTHER) paths.erase(paths.begin() + i);
     loaded = true;
-    printf("Route loaded: start frame %d, flight %.2f h, push %.1f m/s, brake %.1f m/s%s%s\n", startFrame, flightHours, pushMs, brakeMs,
-           gradual ? ", timed burns" : ", instant burns", verified ? "" : " (verify FAILED)");
+    printf("Route loaded: %s to %s, flight %.2f h, push %.1f m/s, brake %.1f m/s%s\n", kBodyNames[from], kBodyNames[to], flightHours, pushMs, brakeMs,
+           verified ? "" : " (check FAILED)");
     return true;
 }
 
-std::vector<int> ViewerRoute::stops(const MissionConfig& cfg) const {
-    const int start = general() ? from : cfg.earthId, target = general() ? to : cfg.targetId;
-    std::vector<int> all{ start, planetOf(start) };
+std::vector<int> ViewerRoute::stops() const {
+    std::vector<int> all{ from, planetOf(from) };
     for (const Slingshot& s : slingshots) all.push_back(s.body);
-    all.push_back(planetOf(target)); all.push_back(target);
+    all.push_back(planetOf(to)); all.push_back(to);
     all.erase(std::unique(all.begin(), all.end()), all.end());
     return all;
-}
-
-// The route line from the stored frames, in pieces that fit a slot (each starts where the last one ended).
-void ViewerRoute::addRouteLine(const Ephemeris& eph, const MissionConfig& cfg) {
-    const int frames = eph.numFrames;
-    DrawnPath line;
-    line.kind = PATH_ROUTE;
-    auto add = [&](int i, int pieceSize) {
-        line.t.push_back(i * eph.dt); line.pos.push_back(ship[i]);
-        if ((int)line.t.size() == pieceSize) {
-            paths.push_back(line);
-            line.t = { line.t.back() }; line.pos = { line.pos.back() };
-        }
-    };
-    if (cfg.targetId == cfg.moonId) {
-        // Every 5th frame (50 s of 7-day data), or coarser so that a longer ephemeris fits 14 pieces.
-        const int stride = std::max(5, (frames - startFrame) / (14 * (SWARM_POINTS - 1)) + 1);
-        for (int i = startFrame; i < frames; i += stride) add(i, SWARM_POINTS);
-    } else {
-        // Interplanetary: every frame within 50 Mm of Earth or the target (the parking orbit, the push, the
-        // brake and the orbit ring), every 5 frames within 1000 Mm, hourly in the cruise; up to a day after the
-        // brake (the ring then repeats).
-        const double tEnd = (gradual ? burn2End : arrival(eph.dt)) + 86400.0;
-        const int last = std::min(frames - 1, (int)(tEnd / eph.dt));
-        for (int i = startFrame; i <= last;) {
-            add(i, SWARM_POINTS - 8);
-            if (i == last) break;
-            const double d = std::min(norm(ship[i] - eph.bodyPos(cfg.earthId, i)), norm(ship[i] - eph.bodyPos(cfg.targetId, i)));
-            const int step = d < 50 ? 1 : d < 1000 ? 5 : (int)std::max(1.0, 3600.0 / eph.dt);
-            i = std::min(i + step, last);
-        }
-    }
-    if (line.t.size() > 1) paths.push_back(line);
-}
-
-// The two burns, every frame, in their own colour.
-void ViewerRoute::addBurns(double dt) {
-    for (auto [from, to] : { std::pair(burn1Start, burn1End), std::pair(burn2Start, burn2End) }) {
-        DrawnPath burn;
-        burn.kind = PATH_BURN;
-        for (int i = std::max(0, (int)floor(from / dt)); i <= (int)ceil(to / dt) && i < (int)ship.size(); i++) {
-            burn.t.push_back(i * dt); burn.pos.push_back(ship[i]);
-        }
-        paths.push_back(std::move(burn));
-    }
 }
 
 bool ViewerRoute::positionAt(double t, double3& p) const {
@@ -141,9 +78,9 @@ bool ViewerRoute::positionAt(double t, double3& p) const {
     return false;
 }
 
-// Interplanetary trip: around a planet or moon, swarm paths fade out beyond three of its spheres of influence.
-static double fadeRadius(const ViewerRoute& r, const Ephemeris& eph, const MissionConfig& cfg, int body) {
-    if ((!r.general() && cfg.targetId == cfg.moonId) || body <= kSunId) return 0;
+// Drawn around a planet or moon, the other routes fade out beyond three of its spheres of influence.
+static double fadeRadius(const Ephemeris& eph, int body) {
+    if (body <= kSunId) return 0;
     const int parent = parentOf(body);
     return 3 * norm(eph.bodyPos(body, 0) - eph.bodyPos(parent, 0)) * pow(eph.mass[body] / eph.mass[parent], 0.4);
 }
@@ -154,39 +91,26 @@ static double fadeFactor(double R, double x) {
     return 1 - u * u * (3 - 2 * u);
 }
 
-PathSet buildPaths(const ViewerRoute& r, const Ephemeris& eph, const MissionConfig& cfg, int body, int prevBody, double now,
-                   std::vector<float4>& vertices) {
-    static const float colorOf[] = { 41, 42, 43, 40, 44, 45, 46 };   // by PathKind (ids: the line shader in renderer.cpp)
-    const size_t N = (size_t)SWARM_SIZE * SWARM_POINTS;
-    const FullEphem E = eph.hostFull();
+PathSet buildPaths(const ViewerRoute& r, const Ephemeris& eph, int body, int prevBody, double now, std::vector<float4>& vertices) {
+    const size_t N = (size_t)kPathSlots * kPathPoints;
+    const FullEphem E = eph.view();
     const double tMax = (eph.numFrames - 1) * eph.dt;
     auto bodyAt = [&](int j, double t) { double3 p, v; fullSample(E, j, t, p, v); return p; };
     const double3 bodyNow = bodyAt(body, now), prevNow = prevBody >= 0 ? bodyAt(prevBody, now) : bodyNow;
-    const double prevFade = fadeRadius(r, eph, cfg, prevBody);
+    const double prevFade = fadeRadius(eph, prevBody);
 
     vertices.assign(3 * N, make_float4(0, 0, 0, 0));
     PathSet s;
     s.t.assign(N, 0.0); s.rel.assign(N, make_double3(0, 0, 0));
     s.body = body;
-    s.fadeRadius = (float)fadeRadius(r, eph, cfg, body);
-    s.count = std::min((int)r.paths.size(), SWARM_SIZE);
-    // A backward path of an interplanetary trip that arrives on another day than the route lies along the
-    // target's path at its own date: drawn only at full brightness (H). A route that was made shorter after the
-    // search can arrive before all of them: then the day nearest to it counts.
-    const double day = 86400.0, tRoute = r.arrival(eph.dt);
-    auto daysOff = [&](const DrawnPath& p) {
-        if (cfg.targetId == cfg.moonId || p.t.empty() || (p.kind != PATH_BACKWARD && p.kind != PATH_BACKWARD_ZOOM)) return -1.0;
-        return fabs(std::max(p.t.front(), p.t.back()) - tRoute) / day;
-    };
-    double nearest = 1e300;
-    for (int i = 0; i < s.count; i++) if (const double d = daysOff(r.paths[i]); d >= 0) nearest = std::min(nearest, d);
-    const double shown = nearest <= 1 ? 1 : nearest + 1;
+    s.fadeRadius = (float)fadeRadius(eph, body);
+    s.count = std::min((int)r.paths.size(), kPathSlots);
     for (int i = 0; i < s.count; i++) {
         const DrawnPath& path = r.paths[i];
-        const float color = path.kind >= 0 && path.kind <= PATH_BACKWARD_ZOOM ? colorOf[path.kind] : 40;
-        const int stride = std::max(1, ((int)path.pos.size() + SWARM_POINTS - 1) / SWARM_POINTS);
+        const float color = path.kind == PATH_ROUTE ? 43.0f : path.kind == PATH_BURN ? 40.0f : 41.0f;   // ids: the line shader in renderer.cpp
+        const int stride = std::max(1, ((int)path.pos.size() + kPathPoints - 1) / kPathPoints);
         size_t at = PathSet::slot(i);
-        for (size_t j = 0; j < path.pos.size() && s.points[i] < SWARM_POINTS; j += stride, at++, s.points[i]++) {
+        for (size_t j = 0; j < path.pos.size() && s.points[i] < kPathPoints; j += stride, at++, s.points[i]++) {
             const double t = std::min(std::max(path.t[j], 0.0), tMax);
             const double3 rel = path.pos[j] - bodyAt(body, t);
             const SplitVec f(rel);
@@ -200,12 +124,9 @@ PathSet buildPaths(const ViewerRoute& r, const Ephemeris& eph, const MissionConf
             }
             if (path.kind == PATH_ROUTE && (s.routeVerts.empty() || t > s.t[s.routeVerts.back()])) s.routeVerts.push_back((int)at);
         }
-        s.otherArrival[i] = daysOff(path) > shown;
-
         if (path.kind == PATH_ROUTE || path.kind == PATH_BURN) { if (s.routeFirst < 0) s.routeFirst = i; }
         if (path.kind == PATH_ROUTE) s.routeLineEnd = i + 1;
         if (path.kind == PATH_BURN && s.burnFirst < 0) s.burnFirst = i;
-        if (path.kind == PATH_FINE_TUNE) { if (s.fineFirst < 0) s.fineFirst = i; s.fineEnd = i + 1; }
     }
     return s;
 }

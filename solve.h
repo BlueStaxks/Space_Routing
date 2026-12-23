@@ -1,5 +1,5 @@
 #pragma once
-// Small dense solves shared by the refine and the Titan solvers (n up to about 20).
+// Small dense solves for the full-physics solvers (n up to some tens).
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -45,15 +45,6 @@ bool leastChange(const double* J, int nr, int nx, const double* r, Weigh weigh, 
         for (int i = 0; i < nr; i++) g[j] += J[i * nx + j] * z[i];
     }
     return true;
-}
-
-// Fewer unknowns than conditions: Gauss-Newton least squares, (J^T J) dx = -J^T r with the diagonal
-// raised by the factor 1 + ridge.
-inline bool leastSquares(const double* J, int nr, int nx, const double* r, double ridge, std::vector<double>& dx) {
-    std::vector<double> A(nx * nx, 0), b(nx, 0);
-    for (int j = 0; j < nx; j++) for (int k = 0; k < nx; k++) for (int i = 0; i < nr; i++) A[j * nx + k] += J[i * nx + j] * J[i * nx + k];
-    for (int j = 0; j < nx; j++) { A[j * nx + j] *= 1 + ridge; for (int i = 0; i < nr; i++) b[j] -= J[i * nx + j] * r[i]; }
-    return solveLinear(A, b, nx, dx);
 }
 
 inline double rms(const double* r, int n) { double s = 0; for (int i = 0; i < n; i++) s += r[i] * r[i]; return sqrt(s / n); }

@@ -6,8 +6,8 @@
 #include <algorithm>
 #include <cmath>
 
-using titan::Log;
-using titan::World;
+using route::Log;
+using route::World;
 using Vec = std::vector<double>;
 
 namespace {
@@ -336,7 +336,7 @@ RouteChain::RouteChain(const World& w, const Trip& trip, const Plan& plan, const
         double* u = &y[at(k)];
         u[kTime] = p.t;
         if (isEnd(k)) {
-            u[kPush] = titan::timedPush(trip.gm(p.body), p.low, fabs(p.after - p.before), trip.acc);
+            u[kPush] = route::timedPush(trip.gm(p.body), p.low, fabs(p.after - p.before), trip.acc);
             u[kTime] += (k == 0 ? -0.5 : 0.5) * u[kPush] / trip.acc;
         } else {
             u[kLow] = p.low; u[kSpeed] = 0.5 * (p.before + p.after); u[kExtra] = p.after - p.before;

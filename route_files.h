@@ -1,20 +1,17 @@
 #pragma once
-// The files a route is saved in, written by the searches and read by the viewer:
+// The files a route is saved in, written by the search and read by the viewer:
 //   route.bin        int frames, then the ship's position (double3, Mm) at every ephemeris frame
-//   route_swarm.bin  the drawn paths: int count, then per path int kind, int points, and per point its time
-//                    (double, s since frame 0) and position (double3); titan_swarm_paths.bin is the same
+//   route_swarm.bin  (the name is from the first search) the drawn paths: int count, then per path int kind, int points, and per point its time
+//                    (double, s since frame 0) and position (double3)
 #include <vector_types.h>
 #include <string>
 #include <vector>
 
-// What a drawn path is. The viewer adds the route line and the burns itself where a file has none.
-enum PathKind {
-    PATH_FORWARD = 0, PATH_BACKWARD = 1, PATH_ROUTE = 2, PATH_BURN = 3, PATH_FINE_TUNE = 4,
-    PATH_FORWARD_ZOOM = 5, PATH_BACKWARD_ZOOM = 6,
-};
+// What a drawn path is: another route that was worked out, the route, an engine burn. (The numbers in the files.)
+enum PathKind { PATH_OTHER = 0, PATH_ROUTE = 2, PATH_BURN = 3 };
 
 struct DrawnPath {
-    int kind = PATH_FORWARD;
+    int kind = PATH_OTHER;
     std::vector<double> t;
     std::vector<double3> pos;
 };

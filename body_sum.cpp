@@ -140,7 +140,7 @@ template <class W> double3 accelAll(const BodySum& B, const BodiesAt& b, double3
         (M * x + K * (A * x + Q * u) + W::keepIf(L1 * (y * w - z * v), spin) + W::keepIf(LT * (v * sz - w * sy), spin)).store(ax + j);
         (M * y + K * (A * y + Q * v) + W::keepIf(L1 * (z * u - x * w), spin) + W::keepIf(LT * (w * sx - u * sz), spin)).store(ay + j);
         (M * z + K * (A * z + Q * w) + W::keepIf(L1 * (x * v - y * u), spin) + W::keepIf(LT * (u * sy - v * sx), spin)).store(az + j);
-        if (tau2) least = W::least(least, rr * W::root(rr) / W::load(B.c.stepGm + j));
+        if (tau2) least = W::least(least, rr * W::root(rr) / gm);
     }
     if (tau2) {
         alignas(64) double m[W::N];
@@ -170,7 +170,7 @@ int BodySum::bestLevel() {
 static const double kFarAway = 1e30, kNoMass = 1e-30;
 
 void BodySum::setMass(int j, double gm) {
-    c.gm[j] = c.stepGm[j] = gm; c.negGm[j] = -gm; c.fourGm[j] = 4.0 * gm;
+    c.gm[j] = gm; c.negGm[j] = -gm; c.fourGm[j] = 4.0 * gm;
 }
 
 // Everything but the table: the sizes are known, mass and spin have numBodies entries.
@@ -207,12 +207,7 @@ BodySum::BodySum(const FullEphem& E, int j2, double3 pole, int level)
     fillTable(*this, [&](int j, size_t i) { return E.pos[(size_t)j * E.numFrames + i]; });
 }
 
-BodySum::BodySum(const NavTable& T, int level) : numBodies(T.nNear), numFrames(T.numFrames), dt(T.dt), nav(T) {
-    setUp(T.mass, T.spin, level);
-    fillTable(*this, [&](int j, size_t i) { return T.frames[i].p[j]; });
-}
-
-BodySum::BodySum(const double* mass, const double3* spin, int bodies, int level) : full{}, numBodies(bodies), nav{} {
+BodySum::BodySum(const double* mass, const double3* spin, int bodies, int level) : full{}, numBodies(bodies) {
     setUp(mass, spin, level);
 }
 
@@ -220,26 +215,4 @@ BodySum BodySum::without(const std::vector<int>& bodies) const {
     BodySum b = *this;
     for (int j : bodies) b.setMass(j, kNoMass);
     return b;
-}
-
-void BodySum::setStepBodies(std::initializer_list<int> ids) {
-    for (int j = 0; j < numBodies; j++) c.stepGm[j] = kNoMass;
-    for (int j : ids) c.stepGm[j] = c.gm[j];
-}
-
-// The far-field part of navSample.
-void BodySum::sampleFar(double t, BodiesAt& b) const {
-    int i; double f;
-    frameOf(t, dt, numFrames, i, f);
-    const NavFrame& p = nav.frames[i];
-    if (f == 0.0) {
-        b.farAt = p.bP; b.farPull = p.aFar;
-        for (int k = 0; k < 6; k++) b.farGrad[k] = p.g[k];
-        return;
-    }
-    const NavFrame& q = nav.frames[i + 1];
-    double3 unused;
-    hermite(p.bP, p.bV, q.bP, q.bV, dt, f, b.farAt, unused);
-    b.farPull = (1.0 - f) * p.aFar + f * q.aFar;
-    for (int k = 0; k < 6; k++) b.farGrad[k] = (1.0 - f) * p.g[k] + f * q.g[k];
 }

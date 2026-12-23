@@ -1,6 +1,6 @@
 #pragma once
 // Two-body arcs around one centre for the route planner (route_plan.cpp), fast enough for hundreds of thousands a
-// second. (lambert.h is the slow, independent one the checks use.)
+// second.
 #include "vec3.cuh"
 #include <cmath>
 

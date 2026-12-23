@@ -4,10 +4,6 @@ static double3 withThrust(double3 a, const Engine* e, const BodiesAt& b, double3
     if (!e) return a;
     double3 d = e->dir;
     if (e->body >= 0) d = unit(v - b.vel(e->body));
-    if (e->tilt != 0.0) {
-        const double3 across = e->normal - dot(e->normal, d) * d;
-        d = cos(e->tilt) * d + sin(e->tilt) * unit(across);
-    }
     return a + (e->sgn * e->acc) * d;
 }
 
@@ -33,8 +29,7 @@ void ShipFlight::step(double h, const Engine* e) {
     F->sample(s.t + (h + low.t), end);                     // the time the clock will have
     const double3 r4 = s.r + h * v3, v4 = s.v + h * a3, a4 = withThrust(F->accel(end, r4, v4), e, end, v4);
     const double3 dr = (h / 6.0) * (s.v + 2.0 * v2 + 2.0 * v3 + v4), dv = (h / 6.0) * (a1 + 2.0 * a2 + 2.0 * a3 + a4);
-    if (carry) { addCarried(s.r, low.r, dr); addCarried(s.v, low.v, dv); addCarried(s.t, low.t, h); }
-    else { s.r = s.r + dr; s.v = s.v + dv; s.t = s.t + h; }
+    addCarried(s.r, low.r, dr); addCarried(s.v, low.v, dv); addCarried(s.t, low.t, h);
     cur = 1 - cur;
     havePull = false;
     steps++;
