@@ -21,6 +21,10 @@ struct Plan {
     std::vector<double3> middle;
     double push = 0, middleSum = 0, brake = 0, flight = 0;   // instant pushes, Mm/s; s
     double over = 0;                       // what is over the limits, km/s (0: the plan fits; days too long and the like count as km/s)
+    // Where the flight cannot go that way, at the start and at the target (a moon that is left or reached by its own planet).
+    // 0: it can. Below 1: how far beside the moon it goes, rad. From 1 on: it does not come to the moon at all.
+    double beside[2] = { 0, 0 };
+    double tooLow = 0;                     // around a planet: by how much of its lowest pass the flight comes too close to it
     std::string name() const;              // "Moon, Earth, Jupiter"
 };
 

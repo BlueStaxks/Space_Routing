@@ -198,7 +198,7 @@ void turnRound(Plan& p) {
     std::reverse(p.nodes.begin(), p.nodes.end()); std::reverse(p.middleT.begin(), p.middleT.end()); std::reverse(p.middle.begin(), p.middle.end());
     for (PlanNode& n : p.nodes) { n.t = -n.t; n.flight = -n.flight; std::swap(n.before, n.after); }
     for (double& t : p.middleT) t = -t;
-    std::swap(p.push, p.brake);
+    std::swap(p.push, p.brake); std::swap(p.beside[0], p.beside[1]);
 }
 
 struct RoutePlanner::Impl {
@@ -366,6 +366,7 @@ struct RoutePlanner::Impl {
             const EndPoint e = endPoint(k, fmin(t, trip.latest), w, k ? o.viaEnd : o.viaStart, k ? extraN : extra0, real);
             total += burns[k].timed(e.push);
             val.over += e.bad;
+            if (plan) plan->beside[k] = e.bad;
             if (plan) addEnd(*plan, k, t, e, k ? o.viaEnd : o.viaStart);
         };
         if (plan) *plan = Plan{};
@@ -388,27 +389,34 @@ struct RoutePlanner::Impl {
             v = V + w0;
         }
         const double t0 = t;
+        auto noFlight = [&](double over) {                 // the plan ends here
+            val.over += over; val.flight = 1e12;
+            if (plan) plan->over = val.over;
+            return val;
+        };
         for (int k = 0; k < legs; k++) {
             const double T = leg[2 * k], part = leg[2 * k + 1];
             double3 r1, v1, r2, V2, u1, u2;
-            if (t + T > trip.latest + 400 * kDay) { val.over += 100 + (t + T - trip.latest) / kYear; val.flight = 1e12; return val; }
+            if (t + T > trip.latest + 400 * kDay) return noFlight(100 + (t + T - trip.latest) / kYear);
             planets.at(o.planets[k + 1], fmin(t + T, trip.latest), r2, V2);
             if (!keplerStep(r, v, part * T, muSun, r1, v1) || !LambertArc::solve(r1, r2, (1 - part) * T, muSun, pole, u1, u2)) {
-                val.over += 100; val.flight = 1e12; return val;
+                return noFlight(100);
             }
             const double3 dv = u1 - v1, in = u2 - V2;
             middle += norm(dv);
-            if (trip.aroundPlanet()) val.over += (k == 0 && fromCentre ? 0 : tooLow(r, v, r1, v1, part * T)) + tooLow(r1, u1, r2, u2, (1 - part) * T);
+            const double low = !trip.aroundPlanet() ? 0 : (k == 0 && fromCentre ? 0 : tooLow(r, v, r1, v1, part * T)) + tooLow(r1, u1, r2, u2, (1 - part) * T);
+            val.over += low;
+            if (plan) plan->tooLow += low;
             if (plan) { plan->middleT.push_back(t + part * T); plan->middle.push_back(dv); }
             t += T; r = r2;
             if (k == legs - 1) { count(1, -in); break; }
-            const double low = exp(pass[2 * k]), beta = pass[2 * k + 1], mu = trip.gm(o.planets[k + 1]);
-            const double w2 = dot(in, in), turn = 2 * asin(1 / (1 + low * w2 / mu));
+            const double close = exp(pass[2 * k]), beta = pass[2 * k + 1], mu = trip.gm(o.planets[k + 1]);
+            const double w2 = dot(in, in), turn = 2 * asin(1 / (1 + close * w2 / mu));
             const double3 i = (1 / sqrt(w2)) * in, j = unit(cross(i, V2)), c = cross(i, j);
             const double3 out = sqrt(w2) * (cos(turn) * i + sin(turn) * (cos(beta) * j + sin(beta) * c));
             if (plan) {
-                const double speed = sqrt(w2 + 2 * mu / low);
-                plan->nodes.push_back({ o.planets[k + 1], t, low, unit(in - out), unit(in + out), speed, speed });
+                const double speed = sqrt(w2 + 2 * mu / close);
+                plan->nodes.push_back({ o.planets[k + 1], t, close, unit(in - out), unit(in + out), speed, speed });
             }
             v = V2 + out;
         }

@@ -90,12 +90,26 @@ void explainFailure(const World& w, const TripRequest& request, const Trip& t, c
         else if (!(widest > 0) && high < 1e3 * low) printf("       A higher s.trip.%sOrbitHighKm (or 0: as high as needed) makes this smaller.\n", k ? "to" : "from");
     }
 
+    // What is wrong with the way itself: more fuel, time or slingshots allow another one.
+    bool wrongWay = false;
+    for (int k = 0; k < 2; k++) {
+        if (p.beside[k] <= 0.005) continue;
+        const int moon = k ? t.to : t.from, planet = parentOf(moon), last = (int)p.nodes.size() - 1;
+        const bool turns = last > 1 && p.nodes[k ? last - 1 : 1].body == planet;   // it swings by the moon's own planet
+        const char *M = kBodyNames[moon], *P = kBodyNames[planet];
+        wrongWay = true;
+        if (!turns) printf("  Why: %s %s this way, the ship would come too close to %s.\n", k ? "to reach" : "to leave", M, P);
+        else if (p.beside[k] >= 1) printf("  Why: from its closest point at %s this flight does not go out as far as %s.\n", P, M);
+        else printf("  Why: the turn at %s does not line up with the orbit of %s: the flight goes about %.0f degrees beside it.\n", P, M, (p.beside[k] + 0.05) * 180 / 3.14159265358979);
+    }
+    if (p.tooLow > 0.005) { wrongWay = true; printf("  Why: on the way the ship would come too close to %s.\n", kBodyNames[t.centre]); }
+
     if (orbitFails) {
         printf("  Why: %s pulls the ship out of an orbit %.0f km above %s, see above. ", kBodyNames[parentOf(t.to)], altitude(t.to, t.toLow), kBodyNames[t.to]);
         printf(t.isRound(true) ? "A lower s.trip.toOrbitKm holds better.\n" : "A rounder orbit holds better (s.trip.toOrbitHighKm; it takes a stronger brake).\n");
     }
-    if (missing > 0.005) {
-        printf("  Searching how much would be enough, with all other settings as they are...\n");
+    if (missing > 0.005 || wrongWay) {
+        printf("  Searching how much fuel would be enough, with all other settings as they are...\n");
         fflush(stdout);
         // Everything but the fuel has to fit. Then a little more than the estimate, for full physics, rounded up to 0.1 km/s.
         Log quiet(true);
