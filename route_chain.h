@@ -31,6 +31,7 @@ public:
         std::vector<double> joints;            // 3 per leg, km; then the pushes that are held at 0, 0.1 m/s
         std::vector<double> limits;            // what must not be above 0 (m/s, km, h)
         double push = 0, middle = 0, brake = 0;   // Mm/s; middle: all pushes on the way together
+        double total() const { return push + middle + brake; }
         double flight = 0;                     // from ignition to cutoff, s
         double miss() const;                   // rms of the joints, km
         double over() const;                   // the sum of what is over a limit
@@ -102,10 +103,10 @@ private:
     void sum(State& s) const;                  // joints and limits from the arcs
     std::vector<int> heldRows() const;
     bool choosePushes(double small, route::Log* log);
-    std::vector<double> goalSlope(const Shape& d, int NJ, bool leastPush) const;
+    std::vector<double> goalSlope(const Shape& d, int NJ, bool leastFuel) const;
     Shape shapeOf(const State& s, bool second) const;
     std::vector<double> curvature(const State& s, const Shape& d, const std::vector<double>& lam, double onMiddle) const;
-    bool improve(bool leastPush, double enough, int maxSteps, route::Log* log);
+    bool improve(bool leastFuel, double enough, int maxSteps, route::Log* log);
     bool closeFrom(State& s, const Shape* near, const std::vector<int>& held, int maxIt, route::Log* log) const;
 };
 

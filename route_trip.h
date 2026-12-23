@@ -5,6 +5,7 @@
 #include "settings.h"
 #include "solar_system_data.h"
 #include <cmath>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -21,7 +22,7 @@ struct Trip {
     int from = 3, to = 4;                     // body ids
     double fromLow = 0, fromHigh = 0;         // the start orbit's low and high point (radius)
     double toLow = 0, toHigh = 0;             // the target orbit's
-    double maxPush = 0, maxMiddle = 0, maxBrake = 0;   // as timed burns; maxMiddle: all pushes on the way together
+    double maxTotal = 0;                      // push, all pushes on the way and brake together, as timed burns
     double acc = 1.05e-5;                     // engine
     double leaveFrom = 0, leaveTo = 0;        // departure window, s since frame 0
     double maxFlight = 0;                     // from the push to the orbit
@@ -53,11 +54,13 @@ struct TripRequest {
     std::string name;                         // "Moon to Jupiter"
     std::string settings;                     // everything that shapes the route, one value a line
     std::string folder;                       // the route's folder name, another one for other settings
-    double fromMost = 0, toMost = 0;          // an orbit whose high point the settings leave open may go up to here (radius; else 0)
+    double most[2] = { 0, 0 };                // start, target: an orbit whose high point the settings leave open may go up to here (radius; else 0)
     std::vector<std::string> notes;           // what was worked out, for the reader
     std::vector<std::string> problems;        // why it cannot be flown
 };
 constexpr double kDaysAfterArrival = 75;      // the bodies file goes on after the last arrival: orbits, days parked
 TripRequest readTrip(const RunSettings& s, const BodySet& start);
-// The high point of an orbit with this low point and this speed there (1e300: it does not come back).
-double highPoint(double mu, double low, double speed);
+// Stretches the trip's orbits as far as one of the `ways` to fly it needs to stay within `limit` (each gives what the trip
+// with those orbits takes): the target orbit if that is enough, else the start orbit, else both alike. most: how far each may
+// go (start, target; radius; 0: it stays). False if no way fits: then both go as far as they may.
+bool stretchOrbits(Trip& t, const double (&most)[2], const std::vector<std::function<double(const Trip&)>>& ways, double limit);

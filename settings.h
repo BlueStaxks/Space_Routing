@@ -11,10 +11,8 @@ enum class RunMode { SIM, VIEW };
 struct TripSettings {
     std::string from = "Moon", to = "Jupiter";
     double fromOrbitKm = 100, fromOrbitHighKm = 0;   // the start orbit's lowest and highest altitude. Highest 0: a round
-    double toOrbitKm = 5000, toOrbitHighKm = 0;      // orbit, or if the limits do not allow that one, stretched as needed
-    double maxPushKms = 5.5;            // push out of the start orbit
-    double maxMiddleKms = 1.5;          // all pushes on the way together (deep space and slingshots)
-    double maxBrakeKms = 5.25;          // brake into the target orbit
+    double toOrbitKm = 5000, toOrbitHighKm = 0;      // orbit, or if the fuel is not enough for that one, stretched as needed
+    double maxTotalKms = 12.25;         // the fuel: push out of the start orbit, all pushes on the way and the brake together
     std::string departureWindow = "2027-01-01,2027-12-31";   // UTC dates
     std::string slingshots = "auto";    // "auto", "none", or the planets that may be used: "Venus,Earth"
     int minSlingshots = 0, maxSlingshots = 3;

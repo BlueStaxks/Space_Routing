@@ -20,21 +20,20 @@ struct Plan {
     std::vector<double> middleT;           // per leg: the deep-space push
     std::vector<double3> middle;
     double push = 0, middleSum = 0, brake = 0, flight = 0;   // instant pushes, Mm/s; s
-    double over = 0;                       // what is over the limits, km/s (0: the plan fits)
+    double over = 0;                       // what is over the limits, km/s (0: the plan fits; days too long and the like count as km/s)
     std::string name() const;              // "Moon, Earth, Jupiter"
 };
 
-// Instant pushes that timed burns at the trip's limits amount to (Mm/s).
-struct InstantLimits { double push, middle, brake; };
-InstantLimits instantLimits(const Trip& trip);
+// What a plan's push, pushes on the way and brake take together as timed burns (Mm/s).
+double totalOf(const Trip& trip, const Plan& plan);
 
-// Which limit a search may break, to find the least it would have to be while all the others are kept.
-enum class Spare { NONE, PUSH, MIDDLE, BRAKE };
-constexpr double kSpareRoom = 6e-3;        // how far above its limit such a push is searched (Mm/s)
+constexpr double kOpenRoom = 10e-3;         // Mm/s
 
 class RoutePlanner {
 public:
-    RoutePlanner(const route::World& w, const Trip& trip, Spare spare = Spare::NONE);
+    // leastFuel: searches for the least that Trip::maxTotal would have to be (up to kOpenRoom above it), with every other
+    // limit kept.
+    RoutePlanner(const route::World& w, const Trip& trip, bool leastFuel = false);
     ~RoutePlanner();
     // The best plans, the shortest flight first: at most `keep`, each with another order of slingshots.
     // effort: 1 is the normal search.

@@ -16,6 +16,7 @@ struct FlownRoute {
     std::vector<RouteBurn> burns;          // in the order of the flight
     std::vector<RoutePass> passes;
     double push = 0, middle = 0, brake = 0;   // Mm/s
+    double total() const { return push + middle + brake; }
     ShipState start{}, cut{};              // at ignition, and in the target orbit when the brake ends
     int nearest = -1; double nearestAlt = 0;  // the lowest flight over any body (the trip's own ones and slingshots left out)
     // In the target orbit: heights over the first orbit and over all that were flown.

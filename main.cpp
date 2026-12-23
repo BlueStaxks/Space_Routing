@@ -36,11 +36,10 @@ static RunSettings settings() {
     s.trip.to = "Io";
     s.trip.fromOrbitKm = 100;                               // start orbit, lowest altitude, km
     s.trip.toOrbitKm = 500;                                 // target orbit, lowest altitude, km
-    s.trip.fromOrbitHighKm = 0;                             // highest altitude, km. 0 = a round orbit, or where the push limit is too small
-    s.trip.toOrbitHighKm = 0;                               //   to leave (the brake limit to reach) a round one, stretched as far as needed
-    s.trip.maxPushKms = 5.5;                                // push out of the start orbit, km/s
-    s.trip.maxMiddleKms = 1.5;                              // all pushes on the way together, km/s (deep space and slingshots; at least 0.001 is used)
-    s.trip.maxBrakeKms = 7;                                 // brake into the target orbit, km/s
+    s.trip.fromOrbitHighKm = 0;                             // highest altitude, km. 0 = a round orbit, or if the fuel is not enough for that,
+    s.trip.toOrbitHighKm = 0;                               //   stretched as far as needed: the target orbit first, then the start orbit
+    s.trip.maxTotalKms = 14;                                // the fuel, as km/s: push out of the start orbit + all pushes on the way + brake into the
+                                                            //   target orbit. The search decides how to share it for the shortest flight
     s.trip.departureWindow = "2027-01-01,2027-12-31";       // departure dates searched (UTC), from 2026-01-01 on
     s.trip.slingshots = "auto";                             // "auto", "none", or the planets that may be used: "Venus,Earth" (at one planet: its moons)
     s.trip.minSlingshots = 0;                               // 1: only routes with a slingshot, even if a direct flight is shorter
