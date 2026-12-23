@@ -2,8 +2,8 @@
 
 CUDA + OpenGL solar-system simulator (29 bodies, 1.5 post-Newtonian forces) with a
 route search: from an orbit around any planet or moon to an orbit around any other,
-within the limits you set for the pushes and the brake. Slingshots on the way are found
-by the search itself. You set the trip at the top of `main.cpp` and press Ctrl+F5: see
+within the fuel you set (push, pushes on the way and brake together, in km/s). Slingshots
+on the way are found by the search itself. You set the trip at the top of `main.cpp` and press Ctrl+F5: see
 [Any trip](#any-trip).
 
 ## Any trip
@@ -14,9 +14,7 @@ s.trip.from = "Moon";                     // any planet or moon
 s.trip.to = "Jupiter";
 s.trip.fromOrbitKm = 100;                 // lowest altitude of the start orbit, km
 s.trip.toOrbitKm = 5000;                  // lowest altitude of the target orbit, km
-s.trip.maxPushKms = 5.5;                  // push out of the start orbit, km/s
-s.trip.maxMiddleKms = 1.5;                // all pushes on the way together, km/s
-s.trip.maxBrakeKms = 5.25;                // brake into the target orbit, km/s
+s.trip.maxTotalKms = 12.25;               // the fuel, as km/s: push + all pushes on the way + brake
 s.trip.departureWindow = "2027-01-01,2027-12-31";
 ```
 
@@ -29,25 +27,30 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
    simulates the 29 bodies once from the NASA data in `data/` (9 years take about a minute; no download). Files are
    kept in `out\bodies\` and used again by every later trip.
 2. **Route finder** (`route_plan`). It tries every order of slingshots that the settings allow, with all dates, passes and
-   pushes free, on two-body arcs with instant pushes. The best orders get more tries. This only picks which routes are
-   worth solving.
+   pushes free, on two-body arcs with instant pushes. The best orders get more tries, and once there is a route, half of
+   the tries look only for shorter ones. This only picks which routes are worth solving.
 3. **Full physics** (`route_chain`). The best plans (`s.trip.solve`) are solved with all 29 bodies and timed burns, as arcs
    from the closest point of every body that meet at one push per leg, and then shortened: every date, direction, pass and
    push may move until the limits stop it. The shortest two are worked out to the end first.
 4. **Check** (`route_flight`). The route is flown again as one straight flight, from the start orbit through every burn and
-   slingshot into the target orbit and 10 times around it, and once more with half the steps. It counts only if every push,
-   the brake, every pass and the orbit are within what was asked for. If not, the next plan is tried.
-   If no route is left, SIM says so and why: the closest plan against every limit, and what the push, the pushes on the way
-   or the brake alone would have to be (searched again for each, about 10 s). It never changes your settings.
+   slingshot into the target orbit and 10 times around it, and once more with half the steps. It counts only if the
+   fuel, every pass and the orbit are within what was asked for. If not, the next plan is tried.
+   If no route is left, SIM says so and why: what the closest plan takes at every burn, and how much fuel would be enough
+   (searched again, about 10 s). It never changes your settings.
 5. The route is saved in `out\bodies\<bodies file>\trip_<from>_<to>_...\` (`route_summary.txt` has every burn and
    slingshot with its time). Other settings get another folder.
 
-**Orbits.** With a highest altitude of 0 the orbit is round if the limits allow it. Around a giant planet they often do not:
-a round orbit 5000 km above Jupiter takes a brake of 17.7 km/s. Then the orbit keeps its low point and is stretched as far
-as the brake (or the push) needs, and SIM says to what. If the best plan still lacks a little, it stretches the orbit
-further and searches again. But the target orbit has to last: the pull of the Sun, or of a moon's planet, moves the low
-point of a stretched orbit up and down, and that may be at most half of the way to the ground (around the Moon, 100 km
-up, that allows 100 x 4612 km). A highest altitude that you set yourself is taken as it is.
+**Fuel.** `s.trip.maxTotalKms` is one limit for everything the engine does: the push out of the start orbit, all pushes on
+the way and the brake, added up in km/s. The search shares it out for the shortest flight: much at a slingshot, or nothing on
+the way and all of it at the two ends. The ship's mass stays the same, so 1 km/s costs the same at every burn.
+
+**Orbits.** With a highest altitude of 0 the orbit is round if the fuel is enough for that. Around a giant planet it often
+is not: a round orbit 5000 km above Jupiter takes a brake of 17.7 km/s. Then the orbit keeps its low point and is stretched
+as far as needed, the target orbit first, then the start orbit, and SIM says to what. If the best plan still lacks a little,
+it stretches them further and searches again. A rounder orbit takes fuel that the flight could use: a highest altitude that
+you set yourself can make the flight shorter. But the target orbit has to last: the pull of the Sun, or of a moon's planet,
+moves the low point of a stretched orbit up and down, and that may be at most half of the way to the ground (around the
+Moon, 100 km up, that allows 100 x 4612 km). A highest altitude that you set yourself is taken as it is.
 
 **Slingshots.** `"auto"` uses the planets that lie on the way: those inside the asteroid belt for every trip that touches
 them, the outer ones between the two ends, and a moon's own planet for the trip from or to that moon. Mercury is used only
@@ -63,36 +66,37 @@ orbit of the moon at the other end.
 **What it is not (yet).** The route it keeps is the shortest one it found, not a proven best. The model has no air, one
 constant engine acceleration (`s.engineAccelMs2`) and no loss of mass, and only Saturn's flattening.
 
-**Tested trips.** All with departures in 2027, and all passed the check. Push, pushes on the way and brake up to 5.5, 1.5
-and 5.25 km/s where nothing else is said.
+**Tested trips.** All with departures in 2027, and all passed the check. `maxTotalKms` is the fuel that was allowed; every
+route used all of it.
 
-| trip | slingshots found | flight |
-| --- | --- | --- |
-| Moon 100 km to Jupiter 5000 km | none, direct | 889.0 days |
-| the same with the push up to 3.5 | Earth | 1289.6 days |
-| the same with `s.trip.minSlingshots = 1` | Earth | 1256.2 days |
-| Earth 185 km to Jupiter 5000 km, push up to 4.2 and 0.6 on the way | Mars, Earth | 2047.7 days |
-| Earth 185 km to Saturn 5000 km | Earth | 2123.9 days |
-| Earth 185 km to Titan 1000 km | Earth | 2227.8 days |
-| Earth 185 km to Neptune 5000 km | Mars, Earth, Jupiter | 6973.0 days |
-| Earth 185 km to Mercury 300 km | Venus | 172.7 days |
-| Earth 185 km to Venus 300 km | none, direct | 149.4 days |
-| Earth 185 km to Mars 300 km | none, direct | 137.3 days |
-| Mars 300 km to Earth 300 km | Venus | 244.1 days |
-| Saturn 5000 km to Earth 300 km | none, direct | 1388.7 days |
-| Io 100 km to Earth 300 km, push up to 6 | none, direct | 856.7 days |
-| Ganymede 100 km to Titan 1000 km | none, direct | 1957.0 days |
-| Titan 1000 km to the Moon 100 km | Earth, Earth | 2382.0 days |
-| Callisto 100 km to Io 500 km, brake up to 7, as shipped | none, direct | 1.77 days |
-| the same with push 1.9, 0.2 on the way, brake 3.1 and at most 2 slingshots | Ganymede, Io | 15.96 days |
-| Io 100 km to Europa 100 km, push up to 3, 0.3 on the way, brake 2 | none, direct | 0.73 days |
-| Io 100 km to Jupiter 5000 km, brake up to 7 | none, direct | 0.34 days |
-| Jupiter 5000 km to Io 200 km, push up to 8, brake 7 | none, direct | 0.32 days |
-| Titan 1000 km to Rhea 100 km, brake up to 3 | none, direct | 1.25 days |
-| Titania 100 km to Miranda 20 km, brake up to 7 | none, direct | 0.47 days |
-| Neptune 5000 km to Triton 200 km, brake up to 7 | none, direct | 0.43 days |
-| Earth 185 km to the Moon 100 km, push up to 3.2, 0.01 on the way | none, direct | 2.07 days |
-| Moon 100 km to Earth 300 km | none, direct | 0.56 days |
+| trip | `maxTotalKms` | slingshots found | orbit stretched to, km | flight |
+| --- | --- | --- | --- | --- |
+| Callisto 100 km to Io 500 km, as shipped | 14 | none, direct | round | 1.66 days |
+| the same, at most 2 slingshots | 5.2 | Ganymede, Europa | Io 500 x 784 | 14.18 days |
+| the same, no slingshots | 5.4 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 3.46 days |
+| Moon 100 km to Jupiter 5000 km | 12.25 | Earth | Jupiter 5000 x 417742 | 453.9 days |
+| the same | 9 | Earth | Jupiter 5000 x 1877728 | 465.5 days |
+| the same | 3 | Earth, Mars, Earth | Moon 100 x 22877; Jupiter 5000 x 2103603 | 1956.3 days |
+| Moon 100 km to Io 100 km | 14 | Earth | round | 540.4 days |
+| Earth 185 km to the Moon 100 km | 4.33 | none, direct | round | 2.05 days |
+| Moon 100 km to Earth 300 km | 12.25 | none, direct | round | 0.52 days |
+| Earth 185 km to Mercury 300 km | 12.25 | Venus | Mercury 300 x 1177 | 174.6 days |
+| Earth 185 km to Venus 300 km | 12.25 | none, direct | round | 142.4 days |
+| Earth 185 km to Mars 300 km | 12.25 | none, direct | round | 130.2 days |
+| Mars 300 km to Earth 300 km | 12.25 | none, direct | round | 217.5 days |
+| Earth 185 km to Jupiter 5000 km | 10.05 | none, direct | Jupiter 5000 x 831808 | 636.5 days |
+| Earth 185 km to Saturn 5000 km | 12.25 | none, direct | Saturn 5000 x 257676 | 1234.9 days |
+| Earth 185 km to Titan 1000 km | 12.25 | none, direct | round | 1433.4 days |
+| Saturn 5000 km to Earth 300 km | 12.25 | none, direct | Saturn 5000 x 444247 | 1047.2 days |
+| Io 100 km to Earth 300 km | 12.75 | none, direct | Earth 300 x 26648 | 613.5 days |
+| Ganymede 100 km to Titan 1000 km | 12.25 | none, direct | round | 1893.2 days |
+| Titan 1000 km to the Moon 100 km | 12.25 | Earth | round | 1548.2 days |
+| Io 100 km to Europa 100 km | 5.3 | none, direct | round | 0.70 days |
+| Io 100 km to Jupiter 5000 km | 14 | none, direct | Jupiter 5000 x 69370 | 0.33 days |
+| Jupiter 5000 km to Io 200 km | 16.5 | none, direct | Jupiter 5000 x 51175 | 0.30 days |
+| Titan 1000 km to Rhea 100 km | 10 | none, direct | round | 1.24 days |
+| Titania 100 km to Miranda 20 km | 14 | none, direct | round | 0.46 days |
+| Neptune 5000 km to Triton 200 km | 14 | none, direct | round | 0.43 days |
 
 To try trips without editing `main.cpp`, every `s.trip` line also works on the command line:
 

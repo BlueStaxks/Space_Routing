@@ -84,9 +84,28 @@ bool onTheWay(const Trip& t, int p) {
 
 }  // namespace
 
-double highPoint(double mu, double low, double speed) {
-    const double left = 2 * mu - speed * speed * low;
-    return left > 1e-3 * mu ? speed * speed * low * low / left : 1e300;
+bool stretchOrbits(Trip& t, const double (&most)[2], const std::vector<std::function<double(const Trip&)>>& ways, double limit) {
+    const Trip was = t;
+    const double low[2] = { t.fromLow, t.toLow }, high[2] = { t.fromHigh, t.toHigh };
+    enum { kNone = 0, kStart = 1, kTarget = 2, kBoth = 3 };
+    // The high points up to so many times the low ones.
+    auto stretched = [&](int which, double factor) {
+        Trip s = was;
+        if (which & kStart) s.fromHigh = fmax(high[0], fmin(most[0], factor * low[0]));
+        if (which & kTarget) s.toHigh = fmax(high[1], fmin(most[1], factor * low[1]));
+        return s;
+    };
+    const double widest = fmax(1.0, fmax(most[0] / low[0], most[1] / low[1]));
+    const int orders[2][2] = { { kNone, kTarget }, { kStart, kBoth } };
+    for (const auto& order : orders) for (const auto& need : ways) for (int which : order) {
+        if (need(stretched(which, widest)) > limit) continue;
+        double lo = 1, hi = widest;                        // too much at lo, enough at hi
+        for (int i = 0; which != kNone && i < 40; i++) { const double f = sqrt(lo * hi); (need(stretched(which, f)) > limit ? lo : hi) = f; }
+        t = stretched(which, hi);
+        return true;
+    }
+    t = stretched(kBoth, widest);
+    return false;
 }
 
 bool setTripLine(TripSettings& t, const std::string& line) {
@@ -97,7 +116,7 @@ bool setTripLine(TripSettings& t, const std::string& line) {
         { "from", &t.from }, { "to", &t.to }, { "departureWindow", &t.departureWindow }, { "slingshots", &t.slingshots },
         { "fromOrbitKm", nullptr, &t.fromOrbitKm }, { "fromOrbitHighKm", nullptr, &t.fromOrbitHighKm },
         { "toOrbitKm", nullptr, &t.toOrbitKm }, { "toOrbitHighKm", nullptr, &t.toOrbitHighKm },
-        { "maxPushKms", nullptr, &t.maxPushKms }, { "maxMiddleKms", nullptr, &t.maxMiddleKms }, { "maxBrakeKms", nullptr, &t.maxBrakeKms },
+        { "maxTotalKms", nullptr, &t.maxTotalKms },
         { "lowestPassKm", nullptr, &t.lowestPassKm }, { "maxFlightYears", nullptr, &t.maxFlightYears }, { "effort", nullptr, &t.effort },
         { "minSlingshots", nullptr, nullptr, &t.minSlingshots }, { "maxSlingshots", nullptr, nullptr, &t.maxSlingshots }, { "solve", nullptr, nullptr, &t.solve },
     };
@@ -127,17 +146,14 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     t.centre = centreOf(t.from, t.to);
 
     // Limits
-    if (!(T.maxPushKms > 0 && T.maxPushKms <= 100)) problem("trip.maxPushKms must be above 0 and at most 100 km/s");
-    if (!(T.maxMiddleKms >= 0 && T.maxMiddleKms <= 100)) problem("trip.maxMiddleKms must be 0 to 100 km/s");
-    if (!(T.maxBrakeKms > 0 && T.maxBrakeKms <= 100)) problem("trip.maxBrakeKms must be above 0 and at most 100 km/s");
+    if (!(T.maxTotalKms > 0 && T.maxTotalKms <= 200)) problem("trip.maxTotalKms must be above 0 and at most 200 km/s");
     if (!(s.engineAccelMs2 >= 1 && s.engineAccelMs2 <= 100)) problem("engineAccelMs2 must be 1 to 100 m/s^2");
     if (!(T.lowestPassKm >= 10)) problem("trip.lowestPassKm must be at least 10 km");
     if (!(T.maxFlightYears >= 0 && T.maxFlightYears <= 60)) problem("trip.maxFlightYears must be 0 (automatic) to 60");
     if (!(T.effort >= 0.1 && T.effort <= 100)) problem("trip.effort must be 0.1 to 100");
     if (T.solve < 1 || T.solve > 50) problem("trip.solve must be 1 to 50");
     if (!(s.viewParkedDays >= 0 && s.viewParkedDays <= 60)) problem("viewParkedDays must be 0 to 60");
-    t.maxPush = T.maxPushKms * 1e-3; t.maxBrake = T.maxBrakeKms * 1e-3;
-    t.maxMiddle = fmax(T.maxMiddleKms, 1e-3) * 1e-3;    // 1 m/s: nobody can aim over years without a correction
+    t.maxTotal = T.maxTotalKms * 1e-3;
     t.acc = s.engineAccelMs2 * 1e-6;
     t.passAltitude = T.lowestPassKm * 1e-3;
 
@@ -194,61 +210,86 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     if (!(T.maxFlightYears > 0)) q.notes.push_back(years < 1 ? fmt("Longest flight: %.0f days (s.trip.maxFlightYears = %.2f)", years * 365.25, years) : fmt("Longest flight: %.1f years (s.trip.maxFlightYears sets it)", years));
     q.bodiesFrom = julianDate(y0, 1, 1); q.bodiesTo = q.windowTo + years * 365.25 + kDaysAfterArrival;
 
-    // The two orbits. The start is left at least fast enough for the nearest planet the trip can go to, with help from the
-    // pushes on the way; the target is reached a little faster than by the slowest flight.
-    double leave = half.away[0];
-    if (t.maxPasses > 0) for (int p : t.passBodies) if (p != ends[0]) leave = fmin(leave, HalfEllipse(start, t.centre, ends[0], p, lowest).away[0]);
-    const double away[2] = { t.from == t.centre ? leave : fmax(0.0, leave - t.maxMiddle), (t.to == t.centre ? 1.0 : 1.15) * half.away[1] };
-    auto leastAt = [&](int k) {                            // the speed at the low point of an orbit around the centre
-        double v = half.away[k];
-        if (t.maxPasses > 0) for (int p : t.passBodies) v = fmin(v, HalfEllipse(start, t.centre, t.centre, p, lowest).away[0]);
-        return v;
-    };
+    // The two orbits, as far as the settings say.
+    auto lowKm = [&](int k) { return k ? T.toOrbitKm : T.fromOrbitKm; };
+    auto highKm = [&](int k) { return k ? T.toOrbitHighKm : T.fromOrbitHighKm; };
+    const int ownBody[2] = { t.from, t.to };
     for (int k = 0; k < 2; k++) {
-        const int body = k ? t.to : t.from;
-        const double lowKm = k ? T.toOrbitKm : T.fromOrbitKm, highKm = k ? T.toOrbitHighKm : T.fromOrbitHighKm;
+        const int body = ownBody[k];
         const char *end = k ? "to" : "from", *name = kBodyNames[body];
-        const double radius = t.radius(body), mu = t.gm(body), low = radius + lowKm * 1e-3, most = holds(start, body);
-        if (!(lowKm >= 10)) { problem(fmt("trip.%sOrbitKm must be at least 10 km", end)); continue; }
-        if (fmax(low, radius + highKm * 1e-3) >= most) {
-            problem(most < radius + 0.01 ? fmt("trip.%s: %s is too small to hold a ship in an orbit", end, name)
-                                         : fmt("trip.%sOrbit: %s holds a ship only up to about %.0f km above it", end, name, (most - radius) * 1e3));
+        const double radius = t.radius(body), low = radius + lowKm(k) * 1e-3, holding = holds(start, body);
+        if (!(lowKm(k) >= 10)) { problem(fmt("trip.%sOrbitKm must be at least 10 km", end)); continue; }
+        if (fmax(low, radius + highKm(k) * 1e-3) >= holding) {
+            problem(holding < radius + 0.01 ? fmt("trip.%s: %s is too small to hold a ship in an orbit", end, name)
+                                            : fmt("trip.%sOrbit: %s holds a ship only up to about %.0f km above it", end, name, (holding - radius) * 1e3));
             continue;
         }
-        const bool atCentre = body == t.centre;
-        const double other = atCentre ? orbitSize(start, k ? t.from : t.to) : 0;   // the moon at the other end
-        if (atCentre && low > 0.8 * other) {
-            problem(fmt("trip.%sOrbitKm %.0f: the orbit around %s must stay well inside the one of %s (at most %.0f km)", end, lowKm, name, kBodyNames[k ? t.from : t.to], (0.8 * other - radius) * 1e3));
+        const double other = body == t.centre ? orbitSize(start, ownBody[1 - k]) : 0;   // the moon at the other end
+        if (other > 0 && low > 0.8 * other) {
+            problem(fmt("trip.%sOrbitKm %.0f: the orbit around %s must stay well inside the one of %s (at most %.0f km)", end, lowKm(k), name, kBodyNames[ownBody[1 - k]], (0.8 * other - radius) * 1e3));
             continue;
         }
-        if (highKm > 0 && highKm < lowKm) { problem(fmt("trip.%sOrbitHighKm must be 0 or at least trip.%sOrbitKm", end, end)); continue; }
-        const double limit = k ? t.maxBrake : t.maxPush, instant = route::instantPush(mu, low, limit, t.acc), round = sqrt(mu / low);
-        double high = radius + highKm * 1e-3;
-        if (!(highKm > 0)) {
-            // Round if 90% of the limit is enough for that; else stretched by as much as it takes.
-            double w = away[k];                            // the flight's speed from the planet, then from its moon
-            if (isMoon(body) && !t.aroundPlanet()) {
-                const double R = orbitSize(start, body), muP = t.gm(parentOf(body));
-                w = fabs(sqrt(w * w + 2 * muP / R) - sqrt((muP + mu) / R));
-            }
-            const double fast = atCentre ? w : sqrt(w * w + 2 * mu / low), v = fast - (atCentre ? 0.99 : 0.9) * instant;   // (from the centre the speed it takes is known well)
-            double widest = k ? lasts(start, body, low, most) : most;   // (the start orbit is left on its next round)
-            if (atCentre) widest = fmin(widest, 0.8 * other);
-            high = v <= round ? low : fmin(widest, highPoint(mu, low, v));
-            (k ? q.toMost : q.fromMost) = widest;
-            if (high > low)
-                q.notes.push_back(fmt("The orbit around %s is stretched to %.0f x %.0f km: a round one %.0f km up would take a %s of about %.1f km/s (s.trip.%sOrbitHighKm sets it)", name,
-                                      lowKm, (high - radius) * 1e3, lowKm, k ? "brake" : "push", route::timedPush(mu, low, fast - round, t.acc) * 1e3, end));
+        if (highKm(k) > 0 && highKm(k) < lowKm(k)) { problem(fmt("trip.%sOrbitHighKm must be 0 or at least trip.%sOrbitKm", end, end)); continue; }
+        (k ? t.toLow : t.fromLow) = low;
+        (k ? t.toHigh : t.fromHigh) = highKm(k) > 0 ? radius + highKm(k) * 1e-3 : low;
+        if (highKm(k) > 0) continue;
+        q.most[k] = k ? lasts(start, body, low, holding) : holding;   // (the start orbit is left on its next round)
+        if (other > 0) q.most[k] = fmin(q.most[k], 0.8 * other);
+    }
+    if (!q.problems.empty()) return q;
+
+    // Where the settings leave the high point open, the orbit is round if the fuel is enough for that, with some to spare; else
+    // it is stretched by as much as it takes. Enough for a direct flight, a little faster at the target than the slowest one;
+    // or, if no orbit makes that possible, for one that starts to the nearest body it can go to for a slingshot.
+    double nearest = half.away[0], slowest[2] = { half.away[0], half.away[1] };
+    if (t.maxPasses > 0) for (int p : t.passBodies) {
+        if (p != ends[0]) nearest = fmin(nearest, HalfEllipse(start, t.centre, ends[0], p, lowest).away[0]);
+        for (double& v : slowest) v = fmin(v, HalfEllipse(start, t.centre, t.centre, p, lowest).away[0]);   // (of an orbit around the centre)
+    }
+    auto atCentre = [&](int k) { return ownBody[k] == t.centre; };
+    // The ship's speed at the orbit's low point if it has the speed v from the planet (at the centre: v itself).
+    auto speedAt = [&](int k, double v) {
+        const int body = ownBody[k];
+        const double mu = t.gm(body), low = k ? t.toLow : t.fromLow;
+        if (atCentre(k)) return v;
+        if (isMoon(body) && !t.aroundPlanet()) {           // then from its moon
+            const double R = orbitSize(start, body), muP = t.gm(parentOf(body));
+            v = fabs(sqrt(v * v + 2 * muP / R) - sqrt((muP + mu) / R));
+        }
+        return sqrt(v * v + 2 * mu / low);
+    };
+    auto burn = [&](const Trip& o, int k, double speed) {  // from the orbit to that speed or back
+        return route::timedPush(o.gm(ownBody[k]), k ? o.toLow : o.fromLow, fmax(0.0, speed - (k ? o.targetSpeed() : o.startSpeed())), o.acc);
+    };
+    std::vector<std::function<double(const Trip&)>> ways;
+    auto addWay = [&](double leave, double arrive) {
+        const double fast[2] = { speedAt(0, leave), speedAt(1, arrive) };
+        ways.push_back([&burn, &atCentre, a = fast[0], b = fast[1]](const Trip& o) {
+            return burn(o, 0, a) / (atCentre(0) ? 0.99 : 0.9) + burn(o, 1, b) / (atCentre(1) ? 0.99 : 0.9);   // (from the centre the speed it takes is known well)
+        });
+    };
+    const double arrive = (atCentre(1) ? 1.0 : 1.15) * half.away[1];
+    if (t.minPasses == 0) addWay(half.away[0], arrive);
+    if (t.maxPasses > 0) addWay(nearest, half.away[1]);
+    stretchOrbits(t, q.most, ways, t.maxTotal);
+    std::string least;
+    double all = 0;
+    for (int k = 0; k < 2; k++) {
+        const int body = ownBody[k];
+        const double low = k ? t.toLow : t.fromLow, high = k ? t.toHigh : t.fromHigh, radius = t.radius(body);
+        const std::string orbit = high > low ? fmt("%.0f x %.0f km", lowKm(k), (high - radius) * 1e3) : fmt("%.0f km", lowKm(k));
+        if (q.most[k] > 0 && high > low) {
+            Trip even = t;
+            (k ? even.toHigh : even.fromHigh) = low;
+            q.notes.push_back(fmt("The orbit around %s is stretched to %s: a round one %.0f km up would take a %s of about %.1f km/s (s.trip.%sOrbitHighKm sets it)", kBodyNames[body], orbit.c_str(), lowKm(k),
+                                  k ? "brake" : "push", burn(even, k, speedAt(k, k ? arrive : half.away[0])) * 1e3, k ? "to" : "from"));
         }
         // Even a flight that only just comes free of the body (from the centre: that only just gets to a moon) needs this much.
-        const double least = (atCentre ? leastAt(k) : sqrt(2 * mu / low)) - t.orbitSpeed(body, low, high);
-        if (least > instant) {
-            problem(fmt("trip.%s %g is too small to %s %s with an orbit of %.0f x %.0f km: more than %.1f km/s", k ? "maxBrakeKms" : "maxPushKms", limit * 1e3, k ? "stop at" : "leave",
-                        name, lowKm, (high - radius) * 1e3, route::timedPush(mu, low, least, t.acc) * 1e3) + (highKm > 0 ? fmt(" (or a more stretched orbit: trip.%sOrbitHighKm)", end) : ""));
-            continue;
-        }
-        (k ? t.toLow : t.fromLow) = low; (k ? t.toHigh : t.fromHigh) = high;
+        const double needs = burn(t, k, atCentre(k) ? slowest[k] : sqrt(2 * t.gm(body) / low));
+        all += needs;
+        least += fmt("%s %s %s an orbit of %s takes at least %.1f km/s", k ? " and to stop at" : "to leave", kBodyNames[body], k ? "in" : "from", orbit.c_str(), needs * 1e3);
     }
+    if (all > t.maxTotal) problem(fmt("trip.maxTotalKms %g is too small: ", T.maxTotalKms) + least + (highKm(0) > 0 || highKm(1) > 0 ? " (a more stretched orbit needs less: trip.fromOrbitHighKm, trip.toOrbitHighKm)" : ""));
 
     // A name for these settings
     auto add = [&](const char* key, const std::string& v) { q.settings += std::string(key) + " " + v + "\n"; };
@@ -256,7 +297,7 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     add("from", kBodyNames[t.from]); add("to", kBodyNames[t.to]);
     num("fromLowKm", (t.fromLow - t.radius(t.from)) * 1e3); num("fromHighKm", (t.fromHigh - t.radius(t.from)) * 1e3);
     num("toLowKm", (t.toLow - t.radius(t.to)) * 1e3); num("toHighKm", (t.toHigh - t.radius(t.to)) * 1e3);
-    num("maxPushKms", T.maxPushKms); num("maxMiddleKms", T.maxMiddleKms); num("maxBrakeKms", T.maxBrakeKms); num("engineAccelMs2", s.engineAccelMs2);
+    num("maxTotalKms", T.maxTotalKms); num("engineAccelMs2", s.engineAccelMs2);
     add("departureWindow", T.departureWindow); num("maxFlightYears", years);
     std::string passes; for (int p : t.passBodies) passes += (passes.empty() ? "" : ",") + std::string(kBodyNames[p]);
     add("slingshots", passes.empty() ? "none" : passes); num("minSlingshots", t.minPasses); num("maxSlingshots", t.maxPasses); num("lowestPassKm", T.lowestPassKm);
@@ -264,7 +305,6 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     unsigned h = 2166136261u;
     for (unsigned char c : q.settings) { h ^= c; h *= 16777619u; }
     std::string window = T.departureWindow; std::replace(window.begin(), window.end(), ',', '_');
-    q.folder = fmt("trip_%s%g_%s%g_push%g_mid%g_brake%g_%s_%08x", kBodyNames[t.from], T.fromOrbitKm, kBodyNames[t.to], T.toOrbitKm, T.maxPushKms, T.maxMiddleKms,
-                   T.maxBrakeKms, window.c_str(), h);
+    q.folder = fmt("trip_%s%g_%s%g_total%g_%s_%08x", kBodyNames[t.from], T.fromOrbitKm, kBodyNames[t.to], T.toOrbitKm, T.maxTotalKms, window.c_str(), h);
     return q;
 }
