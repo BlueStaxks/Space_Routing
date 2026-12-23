@@ -17,10 +17,10 @@
 #include <memory>
 #include <mutex>
 
-using titan::Flight;
-using titan::Log;
-using titan::Track;
-using titan::World;
+using route::Flight;
+using route::Log;
+using route::Track;
+using route::World;
 
 namespace {
 
@@ -48,7 +48,7 @@ std::string orbitText(double lowKm, double highKm) { return highKm - lowKm < 0.5
 
 // The setting (km/s) that an instant push p at the start (k 0), on the way (1) or at the target (2) takes as a timed burn.
 double asSetting(const Trip& t, int k, double p) {
-    return 1e3 * (k == 1 ? p : k ? titan::timedPush(t.gm(t.to), t.toLow, p, t.acc) : titan::timedPush(t.gm(t.from), t.fromLow, p, t.acc));
+    return 1e3 * (k == 1 ? p : k ? route::timedPush(t.gm(t.to), t.toLow, p, t.acc) : route::timedPush(t.gm(t.from), t.fromLow, p, t.acc));
 }
 
 // Why no route was found: the closest plan against every limit, and what each push limit alone would have to be. These are
@@ -272,7 +272,7 @@ std::vector<DrawnPath> lineOf(const World& w, int kind, const Track& u, double c
         if (!line.t.empty() && !last && !turned && a.t - lastT < near - 1e-6) continue;
         line.t.push_back(a.t); line.pos.push_back(a.r);
         lastT = a.t; lastV = unit(a.v);
-        if ((int)line.t.size() == SWARM_POINTS - 8) { pieces.push_back(line); line.t = { a.t }; line.pos = { a.r }; }
+        if ((int)line.t.size() == kPathPoints - 8) { pieces.push_back(line); line.t = { a.t }; line.pos = { a.r }; }
     }
     if (line.t.size() > 1) pieces.push_back(line);
     return pieces;
@@ -293,7 +293,7 @@ bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, con
     parallelFor((int)others.size(), [&](int k) {
         Log log(true);
         const FlownRoute q = flyRoute(*others[k], { 0.004, 20480, 4 }, true, nullptr, log);
-        if (q.ok) dim[k] = lineOf(w, PATH_FORWARD, q.track, 1e300, q.cut.t + fmin(q.period, 10 * kDay));
+        if (q.ok) dim[k] = lineOf(w, PATH_OTHER, q.track, 1e300, q.cut.t + fmin(q.period, 10 * kDay));
     });
     std::vector<DrawnPath> paths;
     for (auto& d : dim) paths.insert(paths.end(), d.begin(), d.end());
@@ -301,7 +301,11 @@ bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, con
     for (const RouteBurn& b : r.burns) {
         Track part;
         for (const ShipState& a : shown.steps) if (a.t >= b.t0 - 1e-6 && a.t <= b.t1 + 1e-6) part.push_back(a);
-        if (part.size() > 1) paths.push_back(titan::drawnPath(PATH_BURN, part));
+        if (part.size() < 2) continue;
+        DrawnPath line;
+        line.kind = PATH_BURN;
+        for (const ShipState& a : part) { line.t.push_back(a.t); line.pos.push_back(a.r); }
+        paths.push_back(std::move(line));
     }
     writePaths(dir + "route_swarm.bin", paths);
 
@@ -309,7 +313,7 @@ bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, con
     if (!f) { printf("Cannot write %sroute_info.txt\n", dir.c_str()); return false; }
     auto altitude = [&](int body, double radius) { return (radius - t.radius(body)) * 1e3; };
     const RouteBurn &push = r.burns.front(), &brake = r.burns.back();
-    fprintf(f, "from %d\nto %d\nstartFrame %d\nflightHours %.6f\npushMs %.4f\nbrakeMs %.4f\nmiddleMs %.4f\nverified %d\ngradual 1\ndenseRoute 1\n", t.from, t.to,
+    fprintf(f, "from %d\nto %d\nstartFrame %d\nflightHours %.6f\npushMs %.4f\nbrakeMs %.4f\nmiddleMs %.4f\nverified %d\n", t.from, t.to,
             (int)floor(r.start.t / w.eph.dt), r.flight() / 3600, r.push * 1e6, r.brake * 1e6, r.middle * 1e6, c.wrong.empty() ? 1 : 0);
     fprintf(f, "parkingAltKm %.3f\nparkingHighKm %.3f\nlunarAltKm %.3f\ntargetHighKm %.3f\n", altitude(t.from, t.fromLow), altitude(t.from, t.fromHigh), altitude(t.to, t.toLow),
             altitude(t.to, t.toHigh));
@@ -415,7 +419,7 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
     using Clock = std::chrono::steady_clock;
     Clock::time_point t0 = Clock::now();
     auto lap = [&] { const double sec = std::chrono::duration<double>(Clock::now() - t0).count(); t0 = Clock::now(); return sec; };
-    const auto world = titan::loadWorld(ephPath, bodies);
+    const auto world = route::loadWorld(ephPath, bodies);
     if (!world) return false;
     const World& w = *world;
     Trip t = request.trip;

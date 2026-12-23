@@ -1,15 +1,15 @@
 #pragma once
-// Loads an ephemeris file and builds the nav table the ship code uses. Two formats:
+// Loads and writes ephemeris files, the positions of the bodies over time. Two formats:
 //   original (ephemeris.bin and every file before 2026-12-15): int numBodies, int numFrames, then
 //            body-major double3 positions; frames are 10 s apart.
 //   EPH1:    int magic 'EPH1', int version 1, int numBodies, int numFrames, double frameDt (s), then
 //            the same body-major positions. Written by --generate-ephemeris before 2026-12-17.
 //   EPH1 v2: as v1, then the key of what the bodies depend on (EphKey below), then the positions.
 //            Written by --generate-ephemeris since 2026-12-17; a run reuses a file whose key matches.
-#include <cuda_runtime.h>
-#include <vector>
-#include <string>
+#include "full_ephem.cuh"
 #include <istream>
+#include <string>
+#include <vector>
 
 constexpr int kEphMagic = 0x31485045;   // "EPH1" in the file's first four bytes
 // Everything the stored bodies depend on, besides the frame step and count.
@@ -29,8 +29,6 @@ struct BodySet;
 EphKey ephemerisKey(const BodySet& b, double integrationDt, int physicsFlags);
 // Writes an EPH1 v2 file from body-major positions, and <path>.bodies.txt (the bodies at frame 0) beside it.
 bool writeEphemeris(const std::string& path, const EphKey& key, double frameDt, const std::vector<double3>& pos, const BodySet& frame0, const std::string& note);
-#include "nav_table.cuh"
-#include "config.h"
 
 class Ephemeris {
 public:
@@ -40,32 +38,10 @@ public:
     std::vector<double3> pos;      // body-major, numBodies * numFrames
     std::vector<double> mass;
     std::vector<double3> spin;
-    std::vector<NavFrame> nav;
 
-    // Reads the bodies' positions. mass/spin: NUM_BODIES entries.
-    bool loadPositions(const std::string& path, const double* h_mass, const double3* h_spin);
-    // The same, then builds the nav table.
-    bool load(const std::string& path, const double* h_mass, const double3* h_spin, const MissionConfig& cfg);
-    // Builds the nav table from pos (also used for synthetic test tables).
-    void buildNav(const MissionConfig& cfg);
-
-    NavTable hostNav() const;
-    FullEphem hostFull() const;
-
-    // Device copy of the nav table (allocated on first call).
-    NavTable deviceNav();
-    void freeDevice();
-    ~Ephemeris() { freeDevice(); }
-
-    // Earth-Moon plane basis at frame f: U = unit(Moon - Earth), n = unit(r1 x r2) with r2
-    // taken planeLeadSec later (clamped), V = n x U.
-    void planeBasis(int frame, const MissionConfig& cfg, double3& U, double3& V, double3& n) const;
-
+    // Reads the bodies' positions. mass/spin: NUM_BODIES entries. False, with a message, if the file cannot be read.
+    bool load(const std::string& path, const double* h_mass, const double3* h_spin);
+    // The view that the flights use; this object must outlive it.
+    FullEphem view() const;
     double3 bodyPos(int body, int frame) const { return pos[(size_t)body * numFrames + frame]; }
-
-private:
-    NavFrame* d_nav = nullptr;
-    int earthId = 3, moonId = 9, sunId = 0;
-    std::vector<int> nearIds{ 0, 3, 9 };   // ephemeris body of each nav slot
-    int targetSlot = NB_MOON;
 };

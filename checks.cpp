@@ -1,267 +1,18 @@
-// Headless engine checks (CPU). They call the same force model, step and step rule as the GPU.
+// Numerical checks of the physics.
 #include "checks.h"
+#include "body_sum.h"
+#include "force_model.cuh"
 #include "nbody.cuh"
-#include "propagator.cuh"
 #include "solar_system_data.h"
 #include "text.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <vector>
-
-// Departure state on the parking orbit at frame f0.
-static void parkingDeparture(const Ephemeris& eph, const MissionConfig& cfg, int f0, double theta, double dv1, double beta,
-                             ShipState& out) {
-    double3 U, V, n;
-    eph.planeBasis(f0, cfg, U, V, n);
-    const NavFrame& F = eph.nav[f0];
-    double vCirc = sqrt(G_CONST * eph.mass[cfg.earthId] / cfg.parkingRadius);
-    double3 radial = cos(theta) * U + sin(theta) * V;
-    double3 tang = -sin(theta) * U + cos(theta) * V;
-    double3 pushDir = cos(beta) * tang + sin(beta) * n;
-    out.t = f0 * eph.dt;
-    out.r = F.p[NB_EARTH] + cfg.parkingRadius * radial;
-    out.v = F.v[NB_EARTH] + vCirc * tang + dv1 * pushDir;
-}
-
-// ---------------------------------------------------------------------------
-// kepler: ship around Earth alone (Earth moving uniformly, no Sun, Moon or far bodies).
-// ---------------------------------------------------------------------------
-static int keplerAround(const Ephemeris& eph, const MissionConfig& cfg, int bodyId, const char* bodyName, double r0,
-                        std::string& report);
-
-int checkKepler(const Ephemeris& eph, const MissionConfig& cfg, std::string& report) {
-    int rc = keplerAround(eph, cfg, cfg.earthId, "LEO", cfg.parkingRadius, report);
-    if (cfg.targetId != cfg.moonId) {
-        std::string r2;
-        rc |= keplerAround(eph, cfg, cfg.targetId, "the Mars orbit", cfg.targetOrbitRadius, r2);
-        report += r2;
-    }
-    return rc;
-}
-
-// Ship around one body alone (moving uniformly), on a circular orbit of radius r0.
-static int keplerAround(const Ephemeris& eph, const MissionConfig& cfg, int bodyId, const char* bodyName, double r0,
-                        std::string& report) {
-    const int frames = (int)(86400.0 / eph.dt) + 200;   // one day plus margin
-    std::vector<NavFrame> tab(frames);
-    double3 p0 = eph.bodyPos(bodyId, 0), v0 = (1.0 / eph.dt) * (eph.bodyPos(bodyId, 1) - eph.bodyPos(bodyId, 0));
-    if (bodyId == cfg.earthId) { p0 = eph.nav[0].p[NB_EARTH]; v0 = eph.nav[0].v[NB_EARTH]; }
-    for (int i = 0; i < frames; i++) {
-        NavFrame& F = tab[i];
-        double t = i * eph.dt;
-        F.p[NB_SUN] = make_double3(0, 0, 0);   F.v[NB_SUN] = make_double3(0, 0, 0);
-        F.p[NB_EARTH] = p0 + t * v0;          F.v[NB_EARTH] = v0;
-        F.p[NB_MOON] = p0 + make_double3(1e6, 0, 0) + t * v0; F.v[NB_MOON] = v0;   // far away, massless
-        F.bP = F.p[NB_EARTH]; F.bV = v0; F.aFar = make_double3(0, 0, 0);
-        for (int k = 0; k < 6; k++) F.g[k] = 0;
-    }
-    NavTable T = eph.hostNav();
-    T.frames = tab.data(); T.numFrames = frames;
-    T.nNear = 3; T.target = NB_MOON;
-    T.mass[NB_SUN] = 0; T.mass[NB_MOON] = 0; T.useFarField = 0;
-    T.mass[NB_EARTH] = eph.mass[bodyId]; T.spin[NB_EARTH] = eph.spin[bodyId];   // the central body sits in the Earth slot
-    ShipForceNear f{ T };
-
-    double GM = G_CONST * T.mass[NB_EARTH];
-    // Circular orbit tilted out of the ecliptic so Lense-Thirring is not trivially zero.
-    double3 rad = make_double3(1, 0, 0), tan_ = unit(make_double3(0, 0.3, 1));
-    ShipState s;
-    s.t = 0; s.r = p0 + r0 * rad; s.v = v0 + sqrt(GM / r0) * tan_;
-    auto energy = [&](const ShipState& q) {
-        double3 rr = q.r - (p0 + q.t * v0), vv = q.v - v0;
-        return 0.5 * dot(vv, vv) - GM / norm(rr);
-    };
-    ShipState start = s;
-    double E0 = energy(s);
-    double tEnd = 86400.0;
-    // fixedH = 0: the step rule (the production setting). Otherwise a fixed step, for comparison
-    // (sub-frame steps put RK4 stages between stored frames, so they interpolate the ephemeris).
-    auto fly = [&](double fixedH, int& steps, double& maxDr, double& finalDrift) {
-        ShipState q = start; steps = 0; maxDr = 0; double maxDrift = 0;
-        NearState at = navSample(T, q.t);
-        while (q.t < tEnd - 1e-9) {
-            double h = fixedH > 0 ? fixedH : chooseStep(T, at, q, 1, cfg.stepEta, cfg.stepMaxK, 0.0, tEnd);
-            rk4Step(f, q, at, h); steps++;
-            maxDrift = fmax(maxDrift, fabs((energy(q) - E0) / E0));
-            maxDr = fmax(maxDr, fabs(norm(q.r - (p0 + q.t * v0)) - r0));
-        }
-        finalDrift = (energy(q) - E0) / E0;
-        return maxDrift;
-    };
-    int steps; double maxDr, fin;
-    double maxDrift = fly(0.0, steps, maxDr, fin);
-    double period = 2 * kPi * sqrt(r0 * r0 * r0 / GM);
-    bool pass = maxDrift < 1e-9;
-    report = fmt("kepler: 1 day in %s (%.1f orbits), step rule gives %d steps of %.0f s (the shortest allowed)\n"
-                 "  max relative energy drift %.3e (limit 1e-9)  %s   (end of day: %+.3e)\n"
-                 "  max radius change %.3f m\n",
-                 bodyName, tEnd / period, steps, tEnd / steps, maxDrift, pass ? "PASS" : "FAIL", fin, maxDr * 1e6);
-    for (double hh : { 10.0, 5.0 }) {
-        int st; double dr, fd;
-        double md = fly(hh, st, dr, fd);
-        report += fmt("  for comparison, fixed %2.0f s steps: max drift %.3e, radius change %.3f m\n", hh, md, dr * 1e6);
-    }
-    return pass ? 0 : 1;
-}
-
-// A representative translunar arc from frame 0 for roundtrip and forcesplit.
-static void testArc(const Ephemeris& eph, const MissionConfig& cfg, ShipState& s) {
-    // Departure opposite the Moon's position 3 days later, so the apogee side faces it.
-    double3 U, V, n;
-    eph.planeBasis(0, cfg, U, V, n);
-    int f3 = std::min(eph.numFrames - 1, (int)lround(3 * 86400.0 / eph.dt));
-    double3 m3 = eph.bodyPos(cfg.moonId, f3) - eph.bodyPos(cfg.earthId, f3);
-    double phiMoon = atan2(dot(m3, V), dot(m3, U));
-    parkingDeparture(eph, cfg, 0, phiMoon + kPi, 3.15e-3, 0.0, s);
-}
-
-// ---------------------------------------------------------------------------
-// roundtrip: 3 days forward then 3 days backward.
-// ---------------------------------------------------------------------------
-int checkRoundTrip(const Ephemeris& eph, const MissionConfig& cfg, std::string& report) {
-    ShipForceNear f{ eph.hostNav() };
-    ShipState s0; testArc(eph, cfg, s0);
-    ShipState s = s0;
-    double T = 3 * 86400.0;
-    bool ok = propagateTo(f, s, s0.t + T, cfg.stepEta, cfg.stepMaxK);
-    ShipState mid = s;
-    ok = ok && propagateTo(f, s, s0.t, cfg.stepEta, cfg.stepMaxK);
-    double dr = norm(s.r - s0.r) * 1e6, dv = norm(s.v - s0.v) * 1e6;
-    const NearState at = navSample(f.nav, mid.t);
-    const double rE = norm(mid.r - at.p[NB_EARTH]), rM = norm(mid.r - at.p[f.nav.target]);
-    bool pass = ok && dr < 10.0;
-    report = fmt("roundtrip: LEO push 3.15 km/s, 3 days forward (ends %.1f Mm from Earth, %.1f Mm from Moon), 3 days back\n"
-                 "  position error %.4f m (limit 10 m)  %s\n  velocity error %.3e m/s\n",
-                 rE, rM, dr, pass ? "PASS" : "FAIL", dv);
-    return pass ? 0 : 1;
-}
-
-// ---------------------------------------------------------------------------
-// forcesplit: near/far split against the full 29-body sum over the same arc.
-// ---------------------------------------------------------------------------
-int checkForceSplit(const Ephemeris& eph, const MissionConfig& cfg, std::string& report) {
-    ShipForceNear fn{ eph.hostNav() };
-    ShipForceFull ff{ eph.hostNav(), eph.hostFull() };
-    ShipState a; testArc(eph, cfg, a);
-    ShipState b = a;
-    double maxDr = 0, t0 = a.t;
-    for (int k = 1; k <= 12; k++) {         // every 6 h for 3 days
-        double tt = t0 + k * 21600.0;
-        propagateTo(fn, a, tt, cfg.stepEta, cfg.stepMaxK);
-        propagateTo(ff, b, tt, cfg.stepEta, cfg.stepMaxK);
-        maxDr = fmax(maxDr, norm(a.r - b.r));
-    }
-    // Same arc with no far field at all, to show the split is doing work.
-    ShipForceNear f0{ eph.hostNav() }; f0.nav.useFarField = 0;
-    ShipState c; testArc(eph, cfg, c);
-    propagateTo(f0, c, t0 + 3 * 86400.0, cfg.stepEta, cfg.stepMaxK);
-    double noFar = norm(c.r - b.r);
-    bool pass = maxDr * 1e6 < 10.0;
-    report = fmt("forcesplit: 3-day translunar arc, near/far split vs full 29-body sum\n"
-                 "  max position difference %.4f m (limit 10 m)  %s\n"
-                 "  (dropping the far field entirely: %.1f m)\n",
-                 maxDr * 1e6, pass ? "PASS" : "FAIL", noFar * 1e6);
-    // End of the arc, full sum, to compare ephemerides stored at different frame steps.
-    report += fmt("  arc end (full sum, %g s frames): %.9f %.9f %.9f Mm\n", eph.dt, b.r.x, b.r.y, b.r.z);
-    if (cfg.targetId == cfg.moonId) return pass ? 0 : 1;
-
-    // Mars trip: the same near set (Sun, Earth, Moon, Mars, Venus, Jupiter, Saturn, Mercury + far
-    // field at the Earth-Moon barycentre) in deep space and near Mars, 3 days each, against the full
-    // sum. The Moon trip's set (Sun, Earth, Moon + far field) is shown beside it.
-    Ephemeris moonSet;
-    moonSet.numBodies = eph.numBodies; moonSet.numFrames = eph.numFrames; moonSet.dt = eph.dt;
-    moonSet.pos = eph.pos; moonSet.mass = eph.mass; moonSet.spin = eph.spin;
-    MissionConfig mc = cfg; setTarget(mc, TARGET_MOON);
-    moonSet.buildNav(mc);
-    auto compare = [&](const char* name, ShipState s0, double limitKm) {
-        ShipForceNear near{ eph.hostNav() }, old{ moonSet.hostNav() };
-        ShipForceFull full{ eph.hostNav(), eph.hostFull() };
-        ShipState a = s0, b = s0, c = s0;
-        double worst = 0, worstOld = 0, closeT = 1e300;
-        for (int k = 1; k <= 12; k++) {
-            double tt = s0.t + k * 21600.0;
-            bool ok = propagateTo(near, a, tt, cfg.stepEta, cfg.stepMaxK) && propagateTo(full, b, tt, cfg.stepEta, cfg.stepMaxK)
-                      && propagateTo(old, c, tt, cfg.stepEta, cfg.stepMaxK);
-            if (!ok) break;
-            worst = fmax(worst, norm(a.r - b.r)); worstOld = fmax(worstOld, norm(c.r - b.r));
-            double3 rt, vt; relativeTo(navSample(near.nav, b.t), b, near.nav.target, rt, vt);
-            closeT = fmin(closeT, norm(rt));
-        }
-        bool p = worst * 1e3 < limitKm;
-        report += fmt("  %s: max difference %.3f km (limit %.0f km)  %s   (Moon-trip set: %.1f km; closest to Mars %.0f Mm)\n",
-                      name, worst * 1e3, limitKm, p ? "PASS" : "FAIL", worstOld * 1e3, closeT);
-        return p;
-    };
-    report += "forcesplit, Mars set (Sun Earth Moon Mars Venus Jupiter Saturn Mercury exact, the rest at the Earth-Moon barycentre):\n";
-    const NavFrame& F = eph.nav[0];
-    double3 E = F.p[NB_EARTH], Ev = F.v[NB_EARTH];
-    double3 sunDir = unit(E - F.p[NB_SUN]);
-    // Deep space: 30 Gm (0.2 AU) outside Earth's orbit, 3 km/s faster than Earth.
-    ShipState d; d.t = 0; d.r = E + 30000.0 * sunDir; d.v = Ev + 3e-3 * unit(Ev);
-    bool p1 = compare("deep space (0.2 AU from Earth)", d, 1.0);
-    // Near Mars: 600 Mm out, falling in at 2.65 km/s with a 5 Mm aim offset (periapsis about 1.8 Mm up).
-    double3 M = F.p[eph.hostNav().target], Mv = F.v[eph.hostNav().target];
-    double3 u = unit(cross(Mv, make_double3(0, 1, 0)));
-    double3 side = unit(cross(u, make_double3(0, 1, 0)));
-    ShipState m; m.t = 0; m.r = M + 600.0 * u + 5.0 * side; m.v = Mv - 2.65e-3 * u;
-    bool p2 = compare("near Mars (flyby through 600 Mm)", m, 1.0);
-    // Cruise steps: the same two arcs with the Mars step cap (up to 2 * stepMaxK * 10 s) against the
-    // Moon cap (640 s), same force. Shows what the long steps cost in accuracy and save in steps.
-    auto steps = [&](ShipState s0, int maxK, ShipState& out) {
-        ShipForceNear f{ eph.hostNav() };
-        ShipState s = s0; int n = 0; double tEnd = s0.t + 3 * 86400.0;
-        NearState at = navSample(f.nav, s.t);
-        while (s.t < tEnd - 1e-9) { double h = chooseStep(f.nav, at, s, 1, cfg.stepEta, maxK, s0.t, tEnd); if (h == 0) break; rk4Step(f, s, at, h); n++; }
-        out = s; return n;
-    };
-    bool p3 = true;
-    for (int k = 0; k < 2; k++) {
-        ShipState s0 = k == 0 ? d : m, a, b;
-        int nLong = steps(s0, cfg.stepMaxK, a), nShort = steps(s0, 32, b);
-        double diff = norm(a.r - b.r) * 1e3;
-        p3 = p3 && diff < 1.0;
-        report += fmt("  step cap %.0f s vs 640 s, %s: %d vs %d steps over 3 days, difference %.4f km (limit 1 km)  %s\n",
-                      2.0 * cfg.stepMaxK * kStepBase, k == 0 ? "deep space" : "near Mars", nLong, nShort, diff, diff < 1.0 ? "PASS" : "FAIL");
-    }
-    return (pass && p1 && p2 && p3) ? 0 : 1;
-}
-
-// ---------------------------------------------------------------------------
-// planes: the parking-plane rule (component test). Universal rule vs the original Moon rule,
-// and for Mars the tilt of the departure plane against Earth's and Mars's orbital planes.
-// ---------------------------------------------------------------------------
-int checkPlanes(const Ephemeris& eph, const MissionConfig& cfg, std::string& report) {
-    const double deg = 180.0 / kPi;
-    auto basis = [&](int rule, int target, double3& U, double3& V, double3& n) {
-        MissionConfig c = cfg; c.planeRule = rule; c.targetId = target;
-        eph.planeBasis(0, c, U, V, n);
-    };
-    FullEphem E = eph.hostFull();
-    auto orbitNormal = [&](int body, int center) {
-        double3 p, v, pc, vc; fullFrameState(E, body, 0, p, v); fullFrameState(E, center, 0, pc, vc);
-        return unit(cross(p - pc, v - vc));
-    };
-    double3 U0, V0, n0, U1, V1, n1, U2, V2, n2;
-    basis(0, cfg.moonId, U0, V0, n0);
-    basis(1, cfg.moonId, U1, V1, n1);
-    basis(1, 4, U2, V2, n2);
-    double3 nEarth = orbitNormal(cfg.earthId, cfg.sunId), nMars = orbitNormal(4, cfg.sunId);
-    double moonDiff = acos(fmin(1.0, dot(n0, n1))) * deg;
-    double marsToEarth = acos(fmin(1.0, fabs(dot(n2, nEarth)))) * deg;
-    double3 pS, vS, pE, vE; fullFrameState(E, cfg.sunId, 0, pS, vS); fullFrameState(E, cfg.earthId, 0, pE, vE);
-    bool pass = moonDiff < 1.0 && fabs(dot(U1, n1)) < 1e-12 && fabs(norm(V1) - 1) < 1e-12 &&
-                marsToEarth < 1e-6 && norm(U2 - unit(pE - pS)) < 1e-12;
-    report = fmt("planes: parking plane rules at frame 0\n"
-                 "  Moon: universal rule (relative motion at T0) vs original rule (positions now and 3 days later): %.4f deg apart"
-                 " (limit 1 deg)  %s\n"
-                 "  Mars (same parent, the Sun): base plane = Earth's orbit plane, %.2e deg off it, tilt axis along Sun to Earth;"
-                 " Mars's orbit plane is %.3f deg from it\n",
-                 moonDiff, pass ? "PASS" : "FAIL", marsToEarth, acos(fmin(1.0, fabs(dot(n2, nMars)))) * deg);
-    return pass ? 0 : 1;
-}
 
 // ---------------------------------------------------------------------------
 // mercury: Sun + Mercury only, perihelion advance per orbit.
@@ -270,15 +21,38 @@ struct SunPull {
     int mode;        // 0 Newton only, 1 force model, 2 original signs
     double mSun;
     double3 spin;
-    struct Bodies {};
-    HD void sample(double, Bodies&) const {}
-    HD double3 accel(const Bodies&, double3 r, double3 v) const {
+    double3 accel(double3 r, double3 v) const {
         double3 z = make_double3(0, 0, 0);
         if (mode == 0) return relativisticTerms(r, v, z, z, mSun, spin).newton;
         if (mode == 1) return calculateRelativisticAccel(r, v, z, z, mSun, spin);
         return calculateRelativisticAccelOldSign(r, v, z, z, mSun, spin);
     }
+    // One RK4 step.
+    void step(ShipState& s, double h) const {
+        const double hh = 0.5 * h;
+        const double3 a1 = accel(s.r, s.v);
+        const double3 r2 = s.r + hh * s.v, v2 = s.v + hh * a1, a2 = accel(r2, v2);
+        const double3 r3 = s.r + hh * v2, v3 = s.v + hh * a2, a3 = accel(r3, v3);
+        const double3 r4 = s.r + h * v3, v4 = s.v + h * a3, a4 = accel(r4, v4);
+        s.r = s.r + (h / 6.0) * (s.v + 2.0 * v2 + 2.0 * v3 + v4);
+        s.v = s.v + (h / 6.0) * (a1 + 2.0 * a2 + 2.0 * a3 + a4);
+        s.t = s.t + h;
+    }
 };
+
+// Where p . v = 0 (the perihelion) on a step whose ends have it with opposite signs: s in [0, 1] along the step, by
+// cubic Hermite.
+static double radialZero(double3 p0, double3 v0, double3 p1, double3 v1, double h) {
+    double lo = 0.0, hi = 1.0, g0 = dot(p0, v0);
+    for (int it = 0; it < 60; it++) {
+        const double m = 0.5 * (lo + hi);
+        double3 p, v;
+        hermite(p0, v0, p1, v1, h, m, p, v);
+        const double g = dot(p, v);
+        if ((g < 0) == (g0 < 0)) { lo = m; g0 = g; } else hi = m;
+    }
+    return 0.5 * (lo + hi);
+}
 
 static double perihelionAdvance(int mode, double mSun, double3 spin, int orbits, double& periodOut) {
     const double a = 57909.05, e = 0.205630;     // Mm
@@ -292,15 +66,14 @@ static double perihelionAdvance(int mode, double mSun, double3 spin, int orbits,
     const int perOrbit = 20000;
     double h = period / perOrbit;
     SunPull f{ mode, mSun, spin };
-    SunPull::Bodies sun;
     std::vector<double> angles;
     double prevRv = dot(s.r, s.v);
     for (int i = 0; i < orbits * perOrbit + perOrbit / 2; i++) {
         ShipState p = s;
-        rk4Step(f, s, sun, h);
+        f.step(s, h);
         double rv = dot(s.r, s.v);
         if (prevRv < 0 && rv >= 0) {
-            double u = locateRadialZero(p.r, p.v, s.r, s.v, h);
+            double u = radialZero(p.r, p.v, s.r, s.v, h);
             double3 q, w; hermite(p.r, p.v, s.r, s.v, h, u, q, w);
             angles.push_back(atan2(-q.z, q.x));
         }
@@ -330,6 +103,62 @@ int checkMercury(std::string& report) {
                  "  fixed     %+.4e rad/orbit = %+.2f arcsec/century  %s (limit 2%%)\n"
                  "  old signs %+.4e rad/orbit (the original code)\n",
                  orbits, 20000, newton, expect, fixed, arcsecPerCentury, pass ? "PASS" : "FAIL", old);
+    return pass ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// bodysum
+// ---------------------------------------------------------------------------
+// Random ship states near and far from every body, at stored frames, between them and at both ends of
+// the file. Every body's sampled state, the pull and the step rule's r^3/GM from body_sum.h against the
+// plain force model (all bodies + Saturn's J2), compared bit by bit.
+int checkBodySum(const Ephemeris& eph, std::string& report) {
+    const FullEphem E = eph.view();
+    const char* names[3] = { "scalar", "AVX2", "AVX-512" };
+    const int samples = 200000;
+    const double3 pole = unit(E.spin[SATURN_ID]);
+    const double tEnd = (E.numFrames - 1) * E.dt;
+    report.clear();
+    bool pass = true;
+    for (int level = 0; level <= BodySum::bestLevel(); level++) {
+        const BodySum F(E, SATURN_ID, pole, level);
+        std::mt19937_64 rng(1);
+        auto u = [&]() { return std::uniform_real_distribution<double>(0, 1)(rng); };
+        BodiesAt b;
+        long long wrong[3] = {};
+        for (int n = 0; n < samples; n++) {
+            double t = u() * tEnd;
+            if (n % 4 == 1) t = floor(t / E.dt) * E.dt;
+            if (n % 16 == 2) t = u() * 2 * E.dt;
+            if (n % 16 == 6) t = tEnd - u() * 2 * E.dt;
+            if (n % 1024 == 3) t = tEnd;
+            F.sample(t, b);
+            const int by = (int)(u() * E.numBodies);
+            const double3 away = make_double3(u() - 0.5, u() - 0.5, u() - 0.5);
+            const double3 r = b.pos(by) + pow(10.0, u() * 6) * away;
+            const double3 v = b.vel(by) + 0.05 * make_double3(u() - 0.5, u() - 0.5, u() - 0.5);
+            double3 a = make_double3(0, 0, 0);
+            double tau2 = 1e300;
+            for (int j = 0; j < E.numBodies; j++) {
+                double3 p, w;
+                fullSample(E, j, t, p, w);
+                const double3 q = b.pos(j), x = b.vel(j), d = r - p;
+                if (memcmp(&p, &q, sizeof p) || memcmp(&w, &x, sizeof w)) wrong[0]++;
+                a += calculateRelativisticAccel(r, v, p, w, E.mass[j], E.spin[j]);
+                if (j == SATURN_ID) a += oblateJ2Accel(d, pole, G_CONST * E.mass[j], SATURN_J2, SATURN_J2_R);
+                const double r2 = dot(d, d);
+                tau2 = fmin(tau2, r2 * sqrt(r2) / (G_CONST * E.mass[j]));
+            }
+            double tau2F;
+            const double3 aF = F.accel(b, r, v, &tau2F);
+            if (memcmp(&a, &aF, sizeof a)) wrong[1]++;
+            if (memcmp(&tau2, &tau2F, sizeof tau2)) wrong[2]++;
+        }
+        const bool ok = !wrong[0] && !wrong[1] && !wrong[2];
+        pass = pass && ok;
+        report += fmt("Body sum, %s, %d random states: %lld body states, %lld pulls, %lld step rules differ from the plain force model  %s\n", names[level],
+                      samples, wrong[0], wrong[1], wrong[2], ok ? "PASS" : "FAIL (must be 0)");
+    }
     return pass ? 0 : 1;
 }
 
@@ -408,7 +237,7 @@ int checkHorizonsAt(const Ephemeris& eph, const std::string& bodyFile, const std
     }
     double T = days * 86400.0;
     if (days < 0 || T > (eph.numFrames - 1) * eph.dt + 1e-6) { report = "horizons-at: date outside the ephemeris  FAIL\n"; return 1; }
-    FullEphem E = eph.hostFull();
+    FullEphem E = eph.view();
     report = fmt("ephemeris vs JPL Horizons at T0 + %.3f days (%s)\n  body       position error\n", days, horizonsFile.c_str());
     double3 pos[NUM_BODIES];
     for (size_t k = 0; k < ids.size(); k++) {

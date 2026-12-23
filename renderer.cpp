@@ -252,7 +252,7 @@ static const char* trailVertexShaderSource = R"(
     layout (location = 1) in vec4 aLo;  // paths: the float rounding left over from aPos (0 for trails)
     layout (location = 2) in vec4 aDelta; // paths, frame glide: old drawn position minus new; w = old fade factor
     uniform float glideK;    // 1 - glide progress (0: no glide; the glide term then vanishes exactly)
-    uniform float fadeR;     // swarm paths fade out beyond this distance from the frame body, Mm (0: no fade)
+    uniform float fadeR;     // the other routes fade out beyond this distance from the frame body, Mm (0: no fade)
     out float vFade;
     
     uniform mat4 view;
@@ -285,7 +285,7 @@ static const char* trailFragmentShaderSource = R"(
     in float vFade;
     out vec4 FragOut;
     vec4 FragColor;
-    uniform int swarmFull;   // 1: swarm paths at full brightness
+    uniform int othersFull;  // 1: the other routes at full brightness
     void shade();
     void main() {
         if (vFade < 0.02) discard;
@@ -294,10 +294,7 @@ static const char* trailFragmentShaderSource = R"(
     }
     void shade() {
         int id = int(bodyId + 0.5);
-        if (swarmFull == 1 && id == 41) id = 7;
-        if (swarmFull == 1 && id == 42) id = 5;
-        if (swarmFull == 1 && id == 45) id = 7;
-        if (swarmFull == 1 && id == 46) id = 5;
+        if (othersFull == 1 && id == 41) id = 7;
         vec3 color;
         if (id == 0) color = vec3(1.0, 0.9, 0.2); 
         else if (id == 1) color = vec3(0.6, 0.6, 0.6); 
@@ -310,12 +307,8 @@ static const char* trailFragmentShaderSource = R"(
         else if (id == 8) color = vec3(0.1, 0.2, 0.8);
         else if (id == 9) color = vec3(0.7, 0.7, 0.7); 
         else if (id == 40) { FragColor = vec4(1.0, 0.25, 0.9, 1.0); return; } // engine burns (route)
-        else if (id == 41) color = vec3(0.10, 0.20, 0.24);   // forward swarm (rejected paths), dim cyan
-        else if (id == 42) color = vec3(0.24, 0.16, 0.08);   // backward swarm (rejected paths), dim orange
-        else if (id == 45) color = vec3(0.20, 0.42, 0.50);   // forward zoom levels (finer grids), brighter cyan
-        else if (id == 46) color = vec3(0.50, 0.33, 0.16);   // backward zoom levels, brighter orange
-        else if (id == 44) { FragColor = vec4(0.30, 0.75, 0.38, 1.0); return; }  // fine-tune paths (refine trial flights), soft green
-        else if (id == 47) { FragColor = vec4(0.15, 0.30, 0.60, 1.0); return; }  // ghost of Earth (route launch)
+        else if (id == 41) color = vec3(0.10, 0.20, 0.24);   // the other routes, dim cyan
+        else if (id == 47) { FragColor = vec4(0.15, 0.30, 0.60, 1.0); return; }  // ghost of the start
         else if (id == 60) { FragColor = vec4(1.0, 1.0, 1.0, 1.0); return; }    // the ship marker
         else if (id >= 50 && id <= 59) {                                         // body markers, opaque
             int b = id - 50;
@@ -326,9 +319,9 @@ static const char* trailFragmentShaderSource = R"(
             FragColor = vec4(m, 1.0); return;
         }
         else if (id == 48) { FragColor = vec4(0.55, 0.25, 0.10, 1.0); return; }  // ghost of the target
-        else if (id == 61) { FragColor = vec4(1.0, 0.85, 0.2, 1.0); return; }   // marker: the middle push
-        else if (id == 62) { FragColor = vec4(0.3, 0.9, 1.0, 1.0); return; }    // marker: the Earth pass
-        else if (id == 63) { FragColor = vec4(0.95, 0.65, 0.3, 1.0); return; }  // body marker: Titan
+        else if (id == 61) { FragColor = vec4(1.0, 0.85, 0.2, 1.0); return; }   // marker: a push on the way
+        else if (id == 62) { FragColor = vec4(0.3, 0.9, 1.0, 1.0); return; }    // marker: a slingshot
+        else if (id == 63) { FragColor = vec4(0.95, 0.65, 0.3, 1.0); return; }  // body marker: a moon the trip visits
         else if (id == 43) { FragColor = vec4(1.0, 0.35, 0.1, 1.0); return; }  // the chosen route, bright
         else if (id == 49) { FragColor = vec4(1.0, 0.06, 0.06, 1.0); return; } // the ship trail (the route flown so far), red
         
@@ -400,7 +393,7 @@ void Renderer::init(bool wait) {
     trailBuf = makeBuffer(TRAIL_LENGTH * NUM_BODIES * sizeof(float4));
     shipTrailBuf = makeBuffer(TRAIL_LENGTH * sizeof(float4));
     lineBuf = makeBuffer(0);
-    const size_t part = (size_t)SWARM_SIZE * SWARM_POINTS * sizeof(float4);
+    const size_t part = (size_t)kPathSlots * kPathPoints * sizeof(float4);
     pathBuf = makeBuffer(3 * part);
     for (int k = 1; k < 3; k++) {   // the rounding remainder and the change of frame
         glVertexAttribPointer(k, 4, GL_FLOAT, GL_FALSE, sizeof(float4), (void*)(k * part));
@@ -454,7 +447,7 @@ void Renderer::draw(const Scene& s, const glm::mat4& projection, const glm::mat4
     // The paths, around the frame body and with the glide of a change of frame ...
     setAnchor(s.anchor);
     set1f("glideK", s.glide);
-    drawSwarm(s);
+    drawOtherRoutes(s);
     drawBodies(s, view);
     glUseProgram(lineShader);
     drawRoute();
@@ -472,23 +465,18 @@ void Renderer::drawPath(int path, int points) const {
     if (points > 1) glDrawArrays(GL_LINE_STRIP, PathSet::slot(path), points);
 }
 
-// The search paths: coarse swarms (H: dim, hidden, full) first, then the fine-tune paths (F) over them. They
-// write no depth, so the route drawn later is never hidden by a path lying on it.
-void Renderer::drawSwarm(const Scene& s) {
+// The other routes that were worked out (H: dim, hidden, full). They write no depth, so the route drawn later is
+// never hidden by a path lying on it.
+void Renderer::drawOtherRoutes(const Scene& s) {
+    if (s.otherRoutes == 1) return;
     glBindVertexArray(pathBuf.vao);
-    set1i("swarmFull", s.swarmMode == 2 ? 1 : 0);
+    set1i("othersFull", s.otherRoutes == 2 ? 1 : 0);
     set1f("fadeR", set.fadeRadius);
     glDepthMask(GL_FALSE);
     const int last = set.routeFirst >= 0 ? set.routeFirst : set.count;
-    for (bool finePass : { false, true })
-        for (int i = 0; i < last; i++) {
-            const bool fine = i >= set.fineFirst && i < set.fineEnd;
-            if (fine != finePass || (fine ? !s.showFine : s.swarmMode == 1)) continue;
-            if (set.otherArrival[i] && s.swarmMode != 2) continue;
-            drawPath(i, set.points[i]);
-        }
+    for (int i = 0; i < last; i++) drawPath(i, set.points[i]);
     glDepthMask(GL_TRUE);
-    set1i("swarmFull", 0);
+    set1i("othersFull", 0);
     set1f("fadeR", 0);
 }
 

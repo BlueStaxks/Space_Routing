@@ -16,21 +16,19 @@ struct SplitVec {
                                    lo((float)(v.x - (double)hi.x), (float)(v.y - (double)hi.y), (float)(v.z - (double)hi.z)) {}
 };
 
-// The paths in the path buffer: SWARM_SIZE slots of SWARM_POINTS vertices each. Every vertex is stored
+// The paths in the path buffer: kPathSlots slots of kPathPoints vertices each. Every vertex is stored
 // relative to the frame body at the vertex's own time, and drawn at that body now.
 struct PathSet {
     int count = 0;
-    int points[SWARM_SIZE] = {};               // vertices per path
-    bool otherArrival[SWARM_SIZE] = {};        // backward path arriving more than a day from the route (drawn at full brightness only)
-    int routeFirst = -1, routeLineEnd = -1;    // the route line: paths [routeFirst, routeLineEnd) ...
+    int points[kPathSlots] = {};               // vertices per path
+    int routeFirst = -1, routeLineEnd = -1;    // the other routes come first, then the route line: paths [routeFirst, routeLineEnd) ...
     int burnFirst = -1;                        // ... then the engine burns, from this path on
-    int fineFirst = -1, fineEnd = -1;          // fine-tune paths: [fineFirst, fineEnd)
     int body = -1;                             // the frame body (-1: no paths yet)
-    float fadeRadius = 0;                      // swarm paths fade out beyond this distance from it (Mm; 0: they do not)
+    float fadeRadius = 0;                      // the other routes fade out beyond this distance from it (Mm; 0: they do not)
     std::vector<double> t;                     // per vertex: time (s) ...
     std::vector<double3> rel;                  // ... and position relative to the frame body
     std::vector<int> routeVerts;               // the route line's vertices in time order
-    static int slot(int path) { return path * SWARM_POINTS; }
+    static int slot(int path) { return path * kPathPoints; }
 };
 
 // A circle that faces the camera (colour ids: the trail shader in renderer.cpp). The ship's is a diamond.
@@ -48,8 +46,7 @@ struct Scene {
     bool ship = false;                // there is a ship to draw a trail for ...
     double shipTime = -1;             // ... along the route line up to this time (s), or as points (-1)
     glm::vec3 shipTail[2];            // the last piece of that line: its last vertex, the ship
-    int swarmMode = 0;                // 0 dim, 1 hidden, 2 full brightness
-    bool showFine = true;             // fine-tune paths
+    int otherRoutes = 0;              // 0 dim, 1 hidden, 2 full brightness
 };
 
 class Renderer {
@@ -71,7 +68,7 @@ private:
     static Buffer makeBuffer(size_t bytes);
     static void fill(Buffer& b, const void* data, size_t bytes);
     void drawPath(int path, int points) const;
-    void drawSwarm(const Scene& s);
+    void drawOtherRoutes(const Scene& s);
     void drawBodies(const Scene& s, const glm::mat4& view);
     void drawSaturnRings(const Scene& s, const glm::mat4& view);
     void drawRoute();

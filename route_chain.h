@@ -14,7 +14,7 @@
 #include "long_flight.h"
 #include "route_plan.h"
 #include "route_trip.h"
-#include "titan_flight.h"
+#include "route_base.h"
 #include <vector>
 
 class RouteChain {
@@ -36,24 +36,24 @@ public:
         double over() const;                   // the sum of what is over a limit
     };
 
-    RouteChain(const titan::World& w, const Trip& trip, const Plan& plan, const BodySum& force);
+    RouteChain(const route::World& w, const Trip& trip, const Plan& plan, const BodySum& force);
     // Flies on under other forces (the joints open a little).
     void setForce(const BodySum& f);
 
     // A plan in full physics, roughly: closed, brought within the limits and shortened by some steps, enough to see which
     // routes are the short ones. True if it fits the limits.
-    bool solveRoughly(titan::Log* log = nullptr);
+    bool solveRoughly(route::Log* log = nullptr);
     // Then under all forces, as short as the limits allow, to the last m/s.
-    bool solveFinely(const BodySum& all, titan::Log* log = nullptr);
+    bool solveFinely(const BodySum& all, route::Log* log = nullptr);
 
     // Shapes the start and the target orbit so that they have the low and the high point asked for as they are flown, with
     // the pull of the moons and the Sun. The joints open a little.
-    void fitOrbits(titan::Log* log = nullptr);
+    void fitOrbits(route::Log* log = nullptr);
     // Closes the joints (to 10 m). False if they do not close.
-    bool close(titan::Log* log = nullptr);
+    bool close(route::Log* log = nullptr);
     // Goes to the shortest flight nearby that keeps the limits; ends when two steps in a row gain less than `enough`
     // hours, or when it only creeps. False if the limits cannot be kept.
-    bool shorten(double enough, int maxSteps, titan::Log* log = nullptr);
+    bool shorten(double enough, int maxSteps, route::Log* log = nullptr);
 
     int legs() const { return (int)body.size() - 1; }
     int at(int node) const { return offset[node]; }                  // index of a body's first unknown
@@ -72,7 +72,7 @@ public:
     ShipState arc(int node, const double* own, bool forward, double tEnd) const { LongFlight::Steps any; return arc(node, own, forward, tEnd, any); }
     State fly(const std::vector<double>& y) const;
 
-    const titan::World& w;
+    const route::World& w;
     const Trip& trip;
     const BodySum* force;
     std::vector<int> body;
@@ -101,17 +101,17 @@ private:
     void aimEnd(int node, double3 far);
     void sum(State& s) const;                  // joints and limits from the arcs
     std::vector<int> heldRows() const;
-    bool choosePushes(double small, titan::Log* log);
+    bool choosePushes(double small, route::Log* log);
     std::vector<double> goalSlope(const Shape& d, int NJ, bool leastPush) const;
     Shape shapeOf(const State& s, bool second) const;
     std::vector<double> curvature(const State& s, const Shape& d, const std::vector<double>& lam, double onMiddle) const;
-    bool improve(bool leastPush, double enough, int maxSteps, titan::Log* log);
-    bool closeFrom(State& s, const Shape* near, const std::vector<int>& held, int maxIt, titan::Log* log) const;
+    bool improve(bool leastPush, double enough, int maxSteps, route::Log* log);
+    bool closeFrom(State& s, const Shape* near, const std::vector<int>& held, int maxIt, route::Log* log) const;
 };
 
 // The pull of w's bodies without the moons that the trip does not visit. A big moon that happens to be near the ship's way
 // moves the other end of a leg by a million km, differently every hour; so a route is first solved without them.
-BodySum calmForce(const titan::World& w, const Trip& trip);
+BodySum calmForce(const route::World& w, const Trip& trip);
 
 // min g'w + 1/2 w'Mw with G w <= b (m rows), after Goldfarb and Idnani. False if M is not positive definite or no w
 // keeps the limits. mult: the limits' multipliers.

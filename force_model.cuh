@@ -1,6 +1,6 @@
 #pragma once
 // The one force model: 1.5PN (Newton + 1PN + Lense-Thirring) pull of one body on another.
-// Shared by the N-body kernel, every ship kernel and every CPU check.
+// Shared by the N-body kernel (nbody.cu) and the checks; body_sum.cpp is the same several bodies at a time.
 #include <cuda_runtime.h>
 #include "globals.h"
 #include "vec3.cuh"
@@ -64,50 +64,3 @@ HD inline double3 calculateRelativisticAccelOldSign(double3 p1, double3 v1, doub
     PNTerms t = relativisticTerms(p1, v1, p2, v2, mass2, spin2);
     return t.newton - t.pn1 - t.lt1 + t.lt2;
 }
-
-#include "nav_table.cuh"
-
-// ---------------------------------------------------------------------------
-// The force models a ship flies in. Both use calculateRelativisticAccel; they differ only in which bodies
-// are summed. Each has the type Bodies (what it needs to know about the bodies at one time), sample(t, bodies)
-// to look them up, and accel(bodies, r, v), the pull on a ship there. An RK4 step needs the bodies at only two
-// new times, and the sums over them are most of the work.
-// ---------------------------------------------------------------------------
-
-// Near/far split: the nav table's near bodies exact (Moon trip: Sun, Earth, Moon; Mars trip: also
-// Mars, Venus, Jupiter, Saturn, Mercury); the others as aFar + GFar (x - B).
-struct ShipForceNear {
-    NavTable nav;
-    typedef NearState Bodies;
-    HD void sample(double t, NearState& s) const { navSample(nav, t, s); }
-    HD double3 accel(const NearState& s, double3 r, double3 v) const {
-        double3 a = make_double3(0, 0, 0);
-        for (int b = 0; b < nav.nNear; b++)
-            a += calculateRelativisticAccel(r, v, s.p[b], s.v[b], nav.mass[b], nav.spin[b]);
-        if (nav.useFarField) {
-            double3 d = r - s.bP;
-            a += s.aFar;
-            a += make_double3(s.g[0] * d.x + s.g[1] * d.y + s.g[2] * d.z,
-                              s.g[1] * d.x + s.g[3] * d.y + s.g[4] * d.z,
-                              s.g[2] * d.x + s.g[4] * d.y + s.g[5] * d.z);
-        }
-        return a;
-    }
-};
-
-// Every body of the ephemeris, exact: what the near/far split is checked against.
-struct ShipForceFull {
-    NavTable nav;     // for the step rule and events
-    FullEphem full;
-    struct Bodies : NearState { double t; };
-    HD void sample(double t, Bodies& s) const { navSample(nav, t, s); s.t = t; }
-    HD double3 accel(const Bodies& s, double3 r, double3 v) const {
-        double3 a = make_double3(0, 0, 0);
-        for (int j = 0; j < full.numBodies; j++) {
-            double3 p, w;
-            fullSample(full, j, s.t, p, w);
-            a += calculateRelativisticAccel(r, v, p, w, full.mass[j], full.spin[j]);
-        }
-        return a;
-    }
-};

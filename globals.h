@@ -6,5 +6,6 @@
 #define C_SPEED 299.792458
 #define TRAIL_LENGTH 2000            // points per viewer trail
 
-constexpr int SWARM_SIZE = 512;      // drawn paths: 128 forward + 128 backward + up to 240 fine-tune paths + the route (up to 14 pieces) + 2 burn arcs
-constexpr int SWARM_POINTS = 1200;   // points per drawn path
+// The viewer's drawn paths: the route line in pieces, its burns, and the other routes that were worked out.
+constexpr int kPathSlots = 512;
+constexpr int kPathPoints = 1200;    // per slot

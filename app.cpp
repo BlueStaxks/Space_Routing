@@ -1,8 +1,7 @@
-// The windowed viewer: plays back a saved route, and searches a new one from the frame on screen (key 1).
+// The windowed viewer: plays back a saved route, or the bodies alone if there is none.
 #include "app.h"
 #include "body_rotation.h"
 #include "route_trip.h"
-#include "search.h"
 #include "solar_system_data.h"
 #include "text.h"
 #include "viewer_route.h"
@@ -13,15 +12,12 @@
 #include "stb_image_write.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
-#include <mutex>
-#include <thread>
 
 namespace {
 
@@ -101,7 +97,7 @@ struct Instant { int frame = 0, next = 0; double frac = 0, sec = 0; };
 
 class Viewer {
 public:
-    explicit Viewer(const CliOptions& cli) : cli(cli), cfg(cli.cfg), outDir(cli.outDir) {}
+    explicit Viewer(const CliOptions& cli) : cli(cli) {}
     int run();
 
 private:
@@ -116,14 +112,11 @@ private:
     void showWholeRoute();
     void lookAt(int target);
     void goToEclipse();
-    void startSearch();
-    void takeFinishedSearch();
     Instant shownInstant() const;
     void advancePlayback(double wallSec);
     double playbackEnd() const;
     std::string titleText();
     std::string routeTitle() const;
-    std::string seedText() const;
     void updatePaths(const Instant& now);
     void drawPicture(const Instant& now);
     void addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 eye, double mmPerPx) const;
@@ -131,23 +124,18 @@ private:
     void reportShipGap(const Instant& now, double3 shipPos, double distance, double mmPerPx) const;
     // Positions (heliocentric, Mm)
     double3 bodyAt(int body, const Instant& now) const { return lerp(eph.bodyPos(body, now.frame), eph.bodyPos(body, now.next), now.frac); }
-    double3 bodyAt(int body, double t) const { double3 p, v; fullSample(eph.hostFull(), body, t, p, v); return p; }
+    double3 bodyAt(int body, double t) const { double3 p, v; fullSample(eph.view(), body, t, p, v); return p; }
     double3 shipAt(const Instant& now) const;
     double3 lightFrom(int source, int body, double t) const;
     std::vector<float4> shadowsOn(int body, const Instant& now, double reach, double least, bool fullOnly) const;
     int lastRouteVertex(double t) const;
 
-    bool interplanetary() const { return route.general() || cfg.targetId != cfg.moonId; }
-    int startBody() const { return route.general() ? route.from : cfg.earthId; }
     int cameraTarget() const { return focus == kShip && !route.loaded ? kEarth : focus; }
-    // The body everything is drawn around: V's choice, or on a Moon trip T / Y's.
-    int frameBody() const { return interplanetary() ? frames[frameAt] : moonTripFrame; }
+    int frameBody() const { return frames[frameAt]; }   // everything is drawn around it
     const char* frameName() const { return kBodyNames[frameBody()]; }
     std::string dateOf(double frame) const { return calendarAll(bodies.epochJD + (bodies.frame0OffsetSec + frame * eph.dt) / 86400.0); }
 
     const CliOptions& cli;
-    MissionConfig cfg;
-    const std::string outDir;
     BodySet bodies;
     Ephemeris eph;
     ViewerRoute route;
@@ -167,69 +155,52 @@ private:
     bool paused = false;
     bool lightDelay = false;                  // L
     int focus = kEarth;                       // camera target
-    std::vector<int> frames{ kSun };          // V, interplanetary trips: the Sun (or the planet the trip stays at), the start and the target
+    std::vector<int> frames{ kSun, kEarth };  // V: with a route, what it flies around (the Sun or a planet), the start and the target
     size_t frameAt = 0;
-    int moonTripFrame = kEarth;               // T / Y, Moon trip
-    int swarmMode = 0;                        // H: 0 dim, 1 hidden, 2 full brightness
-    bool showFine = true, showMarkers = true; // F, B
+    int otherRoutes = 0;                      // H: 0 dim, 1 hidden, 2 full brightness
+    bool showMarkers = true;                  // B
 
     bool pathsBuilt = false;                  // the renderer holds this route's paths
     double glideStart = -1;                   // when the frame body last changed (-1: no glide)
     int trailBody = -1;                       // the body the trails are recorded around
     unsigned pictures = 0;
-
-    // The search (key 1) runs beside the playback.
-    std::thread searchThread;
-    std::atomic<bool> searching{ false }, searchDone{ false };
-    std::mutex stageLock;
-    std::string stage;
-    int searchFrame = 0;
-    bool found = false;
 };
 
 // ---------------------------------------------------------------------------------------------
 // Start and end
 // ---------------------------------------------------------------------------------------------
 bool Viewer::load() {
-    std::filesystem::create_directories(outDir.empty() ? "." : outDir);
     // The bodies of the ephemeris being shown (its .bodies.txt sidecar, or the legacy tables).
     if (!bodySetForEphemeris(cli.ephemeris, bodies)) return false;
-    if (!eph.load(cli.ephemeris, bodies.mass, bodies.spin, cfg)) return false;
-    playback = std::min(std::max(cli.startFrame, 0), eph.numFrames - 1);
-    if (route.load(outDir, eph, cfg)) {
-        playback = route.startFrame;
-        // Searching again (key 1) keeps the saved route's orbits unless the command line sets them.
-        if (!route.general()) applyOrbitAltitudes(cfg, route.parkingAltKm, route.lunarAltKm);
-        printf("Playing back the saved route.%s\n", route.general() ? "" : " Press 1 to search again from the frame on screen.");
-    } else {
-        printf("\nNo saved route: press 1 to search one from the frame on screen.\n");
-    }
-    applyOrbitAltitudes(cfg, cli.parkingAltKm, cli.lunarAltKm);   // checked in parseCli
+    if (!eph.load(cli.ephemeris, bodies.mass, bodies.spin)) return false;
+    if (route.load(cli.outDir, eph)) playback = route.startFrame;
+    else printf("There is no route to show in %s: only the bodies.\n", cli.outDir.empty() ? "this folder" : cli.outDir.c_str());
 
     if (cli.playbackFrame >= 0) playback = std::min(cli.playbackFrame, eph.numFrames - 1);
     // Speed 0 (automatic): the whole flight in about a minute.
     if (cli.speed > 0) speed = cli.speed;
     else if (route.loaded && route.flightHours > 0) speed = route.flightHours * 3600.0 / 60.0;
+    if (cli.focus >= 0) focus = cli.focus;
+    else if (route.loaded) showWholeRoute();
     if (cli.camDistance > 0) camera.distance = (float)cli.camDistance;
-    if (cli.focus >= 0) { focus = cli.focus; moonTripFrame = focus == kShip ? kEarth : focus; }
-    else if (route.general()) {
-        showWholeRoute();
-        if (cli.camDistance > 0) camera.distance = (float)cli.camDistance;
+    auto addFrame = [&](int body) {
+        const auto at = std::find(frames.begin(), frames.end(), body);
+        const size_t k = at - frames.begin();
+        if (at == frames.end()) frames.push_back(body);
+        return k;
+    };
+    bool aroundPlanet = false;
+    if (route.loaded) {
+        frames = { centreOf(route.from, route.to) };       // around a planet: every line as seen from it
+        aroundPlanet = frames[0] != kSun;
+        for (int body : { planetOf(route.from), route.from, planetOf(route.to), route.to }) addFrame(body);
+        if (aroundPlanet) addFrame(kSun);                  // (V gets there; "sun" in the settings means the planet here)
     }
-    const int start = startBody();
-    if (route.general()) frames = { centreOf(route.from, route.to) };   // around a planet: every line as seen from it
-    for (int body : { planetOf(start), start, route.general() ? planetOf(cfg.targetId) : cfg.targetId, cfg.targetId })
-        if (std::find(frames.begin(), frames.end(), body) == frames.end()) frames.push_back(body);
-    const bool aroundPlanet = route.general() && frames[0] != kSun;
-    if (aroundPlanet) frames.push_back(kSun);              // (V gets there; "sun" in the settings means the planet here)
-    if (const int body = cli.frame == kTargetFrame ? cfg.targetId : cli.frame; body >= 0 && !(aroundPlanet && body == kSun)) {
-        if (std::find(frames.begin(), frames.end(), body) == frames.end()) frames.push_back(body);
-        frameAt = std::find(frames.begin(), frames.end(), body) - frames.begin();
-    }
-    swarmMode = cli.swarmMode;
+    const int asked = cli.frame == kTargetFrame ? (route.loaded ? route.to : -1) : cli.frame;
+    if (asked >= 0 && !(aroundPlanet && asked == kSun)) frameAt = addFrame(asked);
+    otherRoutes = cli.otherRoutes;
     lightDelay = cli.lightDelay;
     showMarkers = cli.showMarkers;
-    showFine = cli.showFine;
     if (cli.mouseSensitivity > 0) camera.sensitivity = (float)cli.mouseSensitivity;
     if (cli.camYawDeg > -999) camera.yaw = (float)(cli.camYawDeg / kDeg);
     if (cli.camPitchDeg > -999) camera.pitch = (float)std::min(1.5, std::max(-1.5, cli.camPitchDeg / kDeg));
@@ -302,7 +273,6 @@ int Viewer::run() {
     double last = start, lastTitle = 0;
     while (!glfwWindowShouldClose(window)) {
         handleInputs();
-        takeFinishedSearch();
         const double wall = glfwGetTime();
         const Instant now = shownInstant();
         advancePlayback(wall - last);
@@ -312,7 +282,7 @@ int Viewer::run() {
         drawPicture(now);
 
         // Unattended check: screenshot and close after --auto-exit seconds.
-        if (offscreen && wall - start >= cli.autoExit && !searching) {
+        if (offscreen && wall - start >= cli.autoExit) {
             if (!cli.screenshot.empty()) saveScreenshot();
             const double sim = (playback - startPlayback) * eph.dt;
             const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startClock).count();
@@ -323,13 +293,12 @@ int Viewer::run() {
         glfwSwapBuffers(window);
         glfwPollEvents();
     }
-    if (searchThread.joinable()) searchThread.join();
     closeWindow();
     return 0;
 }
 
 // ---------------------------------------------------------------------------------------------
-// Keys and the search
+// Keys
 // ---------------------------------------------------------------------------------------------
 // True once per key press.
 bool Viewer::pressed(int key) {
@@ -338,9 +307,9 @@ bool Viewer::pressed(int key) {
     return down && !was;
 }
 
-// A general trip as a whole: from above, the Sun in the middle.
+// The trip as a whole: from above, what it flies around in the middle.
 void Viewer::showWholeRoute() {
-    const int centre = route.general() ? centreOf(route.from, route.to) : kSun;
+    const int centre = centreOf(route.from, route.to);
     double reach = 0;
     for (int f = route.startFrame; f < (int)route.ship.size(); f++) reach = std::max(reach, norm(route.ship[f] - eph.bodyPos(centre, f)));
     focus = centre;
@@ -352,14 +321,14 @@ void Viewer::showWholeRoute() {
 // pixels wide, and not larger than the picture. Else it goes to where the body, and the route's orbit around it, fill a
 // good part of the picture.
 void Viewer::lookAt(int target) {
-    if (target == kSun && route.general()) { showWholeRoute(); return; }
+    if (target == kSun && route.loaded) { showWholeRoute(); return; }
     focus = target;
     if (target == kShip) return;
     const double radius = bodies.radius[target], size = radius / camera.distance;
     if (size > 8e-4 && size < 0.5) return;
     double high = 0;                                 // the orbit's highest point
-    if (route.general() && target == route.from) high = radius + 1e-3 * route.parkingHighKm;
-    if (route.general() && target == route.to) high = std::max(high, radius + 1e-3 * route.targetHighKm);
+    if (target == route.from) high = radius + 1e-3 * route.startHighKm;
+    if (target == route.to) high = std::max(high, radius + 1e-3 * route.targetHighKm);
     camera.distance = (float)std::max(8 * radius, 3 * high);
     if (camera.pitch > 1.4f) camera.pitch = 0.5f;    // (it looked down on the whole route)
 }
@@ -368,28 +337,16 @@ void Viewer::handleInputs() {
     if (pressed(GLFW_KEY_ESCAPE)) glfwSetWindowShouldClose(window, true);
     for (auto& t : kCameraTargets) if (pressed(t.key)) lookAt(t.id);
     if (pressed(GLFW_KEY_C) && route.loaded) {       // the start, every slingshot, the target, the ship, and again
-        std::vector<int> stops = route.stops(cfg);
+        std::vector<int> stops = route.stops();
         stops.push_back(kShip);
         const auto at = std::find(stops.begin(), stops.end(), focus);
         lookAt(at == stops.end() || at + 1 == stops.end() ? stops[0] : at[1]);
     }
     if (pressed(GLFW_KEY_X)) goToEclipse();
-    if (pressed(GLFW_KEY_1) && !searchThread.joinable()) {
-        if (!route.general()) startSearch();
-        else { notice = "1 searches Moon and Mars routes only: this trip is searched with SIM (main.cpp)"; noticeUntil = glfwGetTime() + 4; }
-    }
-
-    // The body everything is drawn around. Interplanetary trip: Sun -> start -> target -> Sun. Moon trip: Earth or Sun.
-    if (pressed(GLFW_KEY_T)) moonTripFrame = kEarth;
-    if (pressed(GLFW_KEY_Y)) moonTripFrame = kSun;
-    if (pressed(GLFW_KEY_V)) {
-        if (interplanetary()) frameAt = (frameAt + 1) % frames.size();
-        else printf("V: the Moon trip uses T / Y for its trails.\n");
-    }
+    if (pressed(GLFW_KEY_V)) frameAt = (frameAt + 1) % frames.size();   // the body everything is drawn around
 
     // What is shown
-    if (pressed(GLFW_KEY_H)) swarmMode = (swarmMode + 1) % 3;   // dim -> hidden -> full brightness
-    if (pressed(GLFW_KEY_F)) showFine = !showFine;
+    if (pressed(GLFW_KEY_H)) otherRoutes = (otherRoutes + 1) % 3;   // dim -> hidden -> full brightness
     if (pressed(GLFW_KEY_B)) showMarkers = !showMarkers;
     if (pressed(GLFW_KEY_L)) lightDelay = !lightDelay;
     if (pressed(GLFW_KEY_F11)) toggleFullscreen(window);
@@ -457,43 +414,6 @@ void Viewer::goToEclipse() {
     renderer.restartTrails();
 }
 
-// 1: route search from the frame on screen.
-void Viewer::startSearch() {
-    const int latest = eph.numFrames - 1 - (int)((cfg.bwdT2FirstHours + cfg.reserveAfterArrivalHours) * 3600 / eph.dt);
-    if (latest < 0) {
-        printf("This ephemeris is too short to search a route to %s.\n", targetName(cfg));
-        return;
-    }
-    searchFrame = (int)playback;
-    if (searchFrame > latest) {
-        printf("Too close to the end of the ephemeris; starting the search at frame %d instead.\n", latest);
-        searchFrame = latest;
-    }
-    printf("\n--- ROUTE SEARCH from frame %d (day %.3f) ---\n", searchFrame, searchFrame * eph.dt / 86400);
-    stage = "starting";
-    searching = true;
-    searchThread = std::thread([this, config = cfg] {
-        found = runRouteSearch(eph, config, searchFrame, outDir, [this](const std::string& s) {
-            std::lock_guard<std::mutex> l(stageLock);
-            stage = s;
-        }).found;
-        searchDone = true;
-        searching = false;
-    });
-}
-
-// A finished search: load what it saved and play it from its start.
-void Viewer::takeFinishedSearch() {
-    if (!searchDone.exchange(false)) return;
-    searchThread.join();
-    ViewerRoute r;
-    if (!found || !r.load(outDir, eph, cfg)) return;
-    route = std::move(r);
-    playback = route.startFrame;
-    pathsBuilt = false;
-    renderer.restartTrails();
-}
-
 // ---------------------------------------------------------------------------------------------
 // Time
 // ---------------------------------------------------------------------------------------------
@@ -529,11 +449,6 @@ double Viewer::playbackEnd() const {
 // ---------------------------------------------------------------------------------------------
 std::string Viewer::titleText() {
     if (glfwGetTime() < noticeUntil) return notice;
-    if (searching) {
-        std::lock_guard<std::mutex> l(stageLock);
-        return fmt("ROUTE SEARCH from %s (frame %d, day %.2f) | %s...", dateOf(searchFrame).c_str(), searchFrame, searchFrame * eph.dt / 86400,
-                   stage.c_str());
-    }
     // Which body the camera follows and how high above it.
     const int id = cameraTarget();
     const char* name = id == kShip ? "ship" : kBodyNames[id];
@@ -541,51 +456,35 @@ std::string Viewer::titleText() {
     const char* up = id == kShip ? "away" : "up";
     const std::string cam = km < 10000 ? fmt(" | camera: %s, %.1f km %s", name, km, up) : fmt(" | camera: %s, %.0f Mm %s", name, km / 1000, up);
     const std::string pace = speedText(speed) + (paused ? " | PAUSED" : "");
-    if (!route.loaded) return "NAV | " + dateOf(playback) + " | speed " + pace + cam + " | press 1 to search a route from here";
-    return routeTitle() + " | " + pace + seedText() + (lightDelay ? " | light delay on (L)" : " | light delay off (L)") + cam +
-           (interplanetary() ? fmt(" | frame %s (V)", frameName()) : "");
+    if (!route.loaded) return dateOf(playback) + " | " + pace + cam + fmt(" | frame %s (V)", frameName());
+    return routeTitle() + " | " + pace + (lightDelay ? " | light delay on (L)" : " | light delay off (L)") + cam + fmt(" | frame %s (V)", frameName());
 }
 
-// The route's numbers, the date and what the ship is doing. KST only and interplanetary flights in days, so
-// that a long title is not cut before the date.
+// The route's numbers, the date and what the ship is doing. KST only, so that a long title is not cut before the date.
 std::string Viewer::routeTitle() const {
     const ViewerRoute& r = route;
     auto kst = [&](double frame) { const std::string d = dateOf(frame); return d.substr(0, d.find(" (")); };
-    std::string s = "ROUTE" + (r.general() ? std::string(" ") + kBodyNames[r.from] + " to " + kBodyNames[r.to] : "") + " | departs " + kst(r.startFrame) + " | flight " +
-                    (interplanetary() ? fmt("%.1f d", r.flightHours / 24.0) : fmt("%.2f h", r.flightHours));
+    std::string s = std::string("ROUTE ") + kBodyNames[r.from] + " to " + kBodyNames[r.to] + " | departs " + kst(r.startFrame) + fmt(" | flight %.1f d", r.flightHours / 24.0);
     auto orbit = [](double low, double high) { return high > low + 1 ? fmt("%.0f x %.0f", low, high) : fmt("%.0f", low); };
-    s += " | orbits " + orbit(r.parkingAltKm >= 0 ? r.parkingAltKm : 185, r.parkingHighKm) + " -> " + orbit(r.lunarAltKm >= 0 ? r.lunarAltKm : 100, r.targetHighKm) + " km";
+    s += " | orbits " + orbit(r.startLowKm, r.startHighKm) + " -> " + orbit(r.targetLowKm, r.targetHighKm) + " km";
     s += fmt(" | push %.1f m/s", r.pushMs);
     if (!r.wayBurns.empty()) s += fmt(" | %s %.1f m/s", r.wayBurns.size() > 1 ? "on the way" : "middle push", r.middleMs);
     for (const auto& p : r.slingshots) s += fmt(" | %s pass %.1f km", kBodyNames[p.body], p.altKm);
     s += fmt(" | brake %.1f m/s", r.brakeMs);
-    if (!r.gradual) s += " | INSTANT burns (route saved by an older version: press 1 to search again)";
-    if (!r.verified) s += " | VERIFY FAILED";
+    if (!r.verified) s += " | CHECK FAILED";
     s += " | " + kst(playback);
 
     const double t = playback * eph.dt;
     auto burning = [&](const char* what, double from, double to) {
         if (t >= from && t < to) s += fmt(" | BURNING %s, %.0f s left", what, ceil(to - t));
     };
-    if (r.gradual) { burning("push", r.burn1Start, r.burn1End); burning("brake", r.burn2Start, r.burn2End); }
+    burning("push", r.burn1Start, r.burn1End);
+    burning("brake", r.burn2Start, r.burn2End);
     for (const auto& b : r.wayBurns) burning(b.body < 0 ? "middle push" : "at the slingshot", b.start, b.end);
     if (r.inOrbitT > 0 && t >= r.inOrbitT && r.parkedDays > 0) {
-        std::string target = kBodyNames[cfg.targetId];
+        std::string target = kBodyNames[r.to];
         for (char& c : target) c = (char)toupper((unsigned char)c);
         s += fmt(" | IN %s ORBIT, day %.0f of %.0f", target.c_str(), std::min(floor((t - r.inOrbitT) / 86400.0) + 1, ceil(r.parkedDays)), ceil(r.parkedDays - 1e-6));
-    }
-    return s;
-}
-
-// Which seed a Titan route came from, and how much later or earlier the other one's route arrives.
-std::string Viewer::seedText() const {
-    const ViewerRoute& r = route;
-    if (!r.denseRoute || r.general()) return "";
-    std::string s = r.fromSwarm ? " | swarm search A/B/C + fine-tune" : " | designer seed + fine-tune";
-    if (r.swarmInOrbitT > 0 && r.designerInOrbitT > 0) {
-        const double h = (r.fromSwarm ? 1 : -1) * (r.designerInOrbitT - r.swarmInOrbitT) / 3600.0;
-        const char* other = r.fromSwarm ? "designer" : "swarm";
-        s += fabs(h) < 0.05 ? fmt("; %s route the same", other) : fmt("; %s route %.1f h %s", other, fabs(h), h >= 0 ? "later" : "earlier");
     }
     return s;
 }
@@ -593,18 +492,18 @@ std::string Viewer::seedText() const {
 // ---------------------------------------------------------------------------------------------
 // The picture
 // ---------------------------------------------------------------------------------------------
-// The paths are rebuilt when the frame body changes; on an interplanetary trip they glide there in 1.5 s.
+// The paths are rebuilt when the frame body changes, and glide there in 1.5 s.
 void Viewer::updatePaths(const Instant& now) {
     const int body = frameBody();
     if (body != trailBody) { trailBody = body; renderer.restartTrails(); }
     if (!route.loaded || (pathsBuilt && renderer.paths().body == body)) return;
-    const int prev = interplanetary() && pathsBuilt ? renderer.paths().body : -1;
+    const int prev = pathsBuilt ? renderer.paths().body : -1;
     std::vector<float4> vertices;
-    PathSet set = buildPaths(route, eph, cfg, body, prev, now.sec, vertices);
+    PathSet set = buildPaths(route, eph, body, prev, now.sec, vertices);
     renderer.setPaths(std::move(set), vertices);
     pathsBuilt = true;
     glideStart = prev >= 0 ? glfwGetTime() : -1;
-    if (interplanetary()) printf("Drawing frame: %s\n", frameName());
+    printf("Drawing frame: %s\n", frameName());
 }
 
 // The route line's last vertex not after t (an index into routeVerts), or -1.
@@ -615,12 +514,11 @@ int Viewer::lastRouteVertex(double t) const {
     return (int)(after - P.routeVerts.begin()) - 1;
 }
 
-// The ship. A Titan route or one of the general search (dense route line): on the drawn line between its two vertices around this instant, in
-// the line's drawing frame, so the marker sits on the line however sharp the bend; elsewhere, and on other
-// routes, between the stored frames.
+// The ship: on the drawn line between its two vertices around this instant, in the line's drawing frame, so the
+// marker sits on the line however sharp the bend; before and after the line, between the stored frames.
 double3 Viewer::shipAt(const Instant& now) const {
     const PathSet& P = renderer.paths();
-    const int k = route.denseRoute ? lastRouteVertex(now.sec) : -1;
+    const int k = lastRouteVertex(now.sec);
     if (k < 0 || k + 1 >= (int)P.routeVerts.size()) return lerp(route.ship[now.frame], route.ship[now.next], now.frac);
     const int a = P.routeVerts[k], b = P.routeVerts[k + 1];
     return lerp(P.rel[a], P.rel[b], (now.sec - P.t[a]) / (P.t[b] - P.t[a])) + bodyAt(P.body, now);
@@ -699,8 +597,7 @@ void Viewer::drawPicture(const Instant& now) {
         s.glide = (float)(1 - w * w * (3 - 2 * w));
         if (w >= 1) glideStart = -1;
     }
-    s.swarmMode = swarmMode;
-    s.showFine = showFine;
+    s.otherRoutes = otherRoutes;
     addRings(s, now, origin, eye, mmPerPx);
     if (route.loaded) addShip(s, now, origin, eye, mmPerPx);
 
@@ -716,7 +613,7 @@ void Viewer::drawPicture(const Instant& now) {
 
 // Rings facing the camera. Colour ids: 47 / 48 ghosts, 50 + id bodies, 61 / 62 events, 63 a smaller moon the trip visits.
 void Viewer::addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 eye, double mmPerPx) const {
-    if (interplanetary() && route.loaded) {
+    if (route.loaded) {
         // Something that was at p at time t, where it was relative to the frame body then.
         const int frame = frameBody();
         const double3 frameNow = bodyAt(frame, now);
@@ -726,8 +623,8 @@ void Viewer::addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 ey
             const double3 p = placed(bodyAt(body, t), t);
             s.rings.push_back({ toFloat(p), (float)std::max(1.5 * bodies.radius[body], 9.0 * distanceTo(eye, p) * mmPerPx), color });
         };
-        ghost(startBody(), route.departure(eph.dt), 47.0f);
-        ghost(cfg.targetId, route.arrival(eph.dt), 48.0f);
+        ghost(route.from, route.burn1Start, 47.0f);
+        ghost(route.to, route.burn2Start, 48.0f);
         // The ship at the pushes on the way and at the slingshots, a fixed 8 pixels.
         auto event = [&](double t, float color) {
             double3 p;
@@ -745,7 +642,7 @@ void Viewer::addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 ey
         const double pixel = distanceTo(eye, p) * mmPerPx;
         if (pixel > 0 && bodies.radius[id] / pixel < 1.5) s.rings.push_back({ toFloat(p), (float)(5.0 * pixel), color });
     };
-    for (int id : { startBody(), cfg.targetId }) if (id > kMoon) marker(id, 63.0f);
+    if (route.loaded) for (int id : { route.from, route.to }) if (id > kMoon) marker(id, 63.0f);
     for (int id = kSun; id <= kMoon; id++) marker(id, 50.0f + id);
 }
 

@@ -1,6 +1,6 @@
 #include "route_trip.h"
 #include "text.h"
-#include "titan_flight.h"
+#include "route_base.h"
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -222,7 +222,7 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
             continue;
         }
         if (highKm > 0 && highKm < lowKm) { problem(fmt("trip.%sOrbitHighKm must be 0 or at least trip.%sOrbitKm", end, end)); continue; }
-        const double limit = k ? t.maxBrake : t.maxPush, instant = titan::instantPush(mu, low, limit, t.acc), round = sqrt(mu / low);
+        const double limit = k ? t.maxBrake : t.maxPush, instant = route::instantPush(mu, low, limit, t.acc), round = sqrt(mu / low);
         double high = radius + highKm * 1e-3;
         if (!(highKm > 0)) {
             // Round if 90% of the limit is enough for that; else stretched by as much as it takes.
@@ -238,13 +238,13 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
             (k ? q.toMost : q.fromMost) = widest;
             if (high > low)
                 q.notes.push_back(fmt("The orbit around %s is stretched to %.0f x %.0f km: a round one %.0f km up would take a %s of about %.1f km/s (s.trip.%sOrbitHighKm sets it)", name,
-                                      lowKm, (high - radius) * 1e3, lowKm, k ? "brake" : "push", titan::timedPush(mu, low, fast - round, t.acc) * 1e3, end));
+                                      lowKm, (high - radius) * 1e3, lowKm, k ? "brake" : "push", route::timedPush(mu, low, fast - round, t.acc) * 1e3, end));
         }
         // Even a flight that only just comes free of the body (from the centre: that only just gets to a moon) needs this much.
         const double least = (atCentre ? leastAt(k) : sqrt(2 * mu / low)) - t.orbitSpeed(body, low, high);
         if (least > instant) {
             problem(fmt("trip.%s %g is too small to %s %s with an orbit of %.0f x %.0f km: more than %.1f km/s", k ? "maxBrakeKms" : "maxPushKms", limit * 1e3, k ? "stop at" : "leave",
-                        name, lowKm, (high - radius) * 1e3, titan::timedPush(mu, low, least, t.acc) * 1e3) + (highKm > 0 ? fmt(" (or a more stretched orbit: trip.%sOrbitHighKm)", end) : ""));
+                        name, lowKm, (high - radius) * 1e3, route::timedPush(mu, low, least, t.acc) * 1e3) + (highKm > 0 ? fmt(" (or a more stretched orbit: trip.%sOrbitHighKm)", end) : ""));
             continue;
         }
         (k ? t.toLow : t.fromLow) = low; (k ? t.toHigh : t.fromHigh) = high;

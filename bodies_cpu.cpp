@@ -84,8 +84,7 @@ private:
 
 }  // namespace
 
-bool simulateBodies(const BodySet& b, double startDay, double days, const std::string& outPath, double frameStep, int physicsFlags, int stepsPerFrame,
-                    bool quiet) {
+bool simulateBodies(const BodySet& b, double startDay, double days, const std::string& outPath, double frameStep, int physicsFlags, int stepsPerFrame) {
     const double h = frameStep / stepsPerFrame;
     const long long frames = llround(days * 86400.0 / frameStep) + 1;
     if (startDay < 0 || frames < 3 || frames > 0x3fffffff) { printf("Bad span for the bodies: %g days from day %g\n", days, startDay); return false; }
@@ -100,7 +99,7 @@ bool simulateBodies(const BodySet& b, double startDay, double days, const std::s
     const long long all = leadSteps + (frames - 1) * stepsPerFrame;
     Clock::time_point lastNote = t0;
     auto note = [&](long long done) {
-        if (quiet || (done & 1023) || since(lastNote) < 10) return;
+        if ((done & 1023) || since(lastNote) < 10) return;
         lastNote = Clock::now();
         const double part = (double)done / (double)all;
         printf("  bodies: %4.1f%%, about %.0f s left\n", 100 * part, since(t0) * (1 - part) / part);
@@ -124,6 +123,6 @@ bool simulateBodies(const BodySet& b, double startDay, double days, const std::s
     if (!writeEphemeris(outPath, key, frameStep, pos, first,
                         fmt("ephemeris %s: frame 0 is this epoch, %g s per frame (8th-order steps of %g s on the CPU), %lld frames", outPath.c_str(), frameStep, h, frames)))
         return false;
-    if (!quiet) printf("  bodies: %.1f days from %s, %.0f s -> %s\n", days, calendarAll(first.epochJD).c_str(), since(t0), outPath.c_str());
+    printf("  bodies: %.1f days from %s, %.0f s -> %s\n", days, calendarAll(first.epochJD).c_str(), since(t0), outPath.c_str());
     return true;
 }

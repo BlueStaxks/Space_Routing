@@ -20,9 +20,9 @@ struct FlownRoute {
     int nearest = -1; double nearestAlt = 0;  // the lowest flight over any body (the trip's own ones and slingshots left out)
     // In the target orbit: heights over the first orbit and over all that were flown.
     double lo1 = 0, hi1 = 0, lo = 0, hi = 0, orbits = 0, period = 0;
-    titan::Track track;                    // every step (if asked for)
+    route::Track track;                    // every step (if asked for)
     double flight() const { return cut.t - start.t; }
 };
 
 // step: of this flight. near: another flight of the same route whose pushes are close (the check at half the steps).
-FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const FlownRoute* near, titan::Log& log);
+FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const FlownRoute* near, route::Log& log);

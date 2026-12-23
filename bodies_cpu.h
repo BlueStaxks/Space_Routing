@@ -8,6 +8,6 @@ constexpr int kSaturnJ2Flag = 1;   // physicsFlags of the bodies files: Saturn's
 // Simulates the bodies from the body set's epoch for startDay days and then records `days` days as an ephemeris
 // file, one frame every frameStep seconds (frame 0: epoch + startDay). Same force model as nbody.cu; 8 years take
 // well under a minute, because the 8th-order steps can be 30 times longer than the GPU kernel's.
-// stepsPerFrame: integration steps per frame. quiet: no progress lines.
+// stepsPerFrame: integration steps per frame.
 bool simulateBodies(const BodySet& b, double startDay, double days, const std::string& outPath, double frameStep = 600, int physicsFlags = kSaturnJ2Flag,
-                    int stepsPerFrame = 2, bool quiet = false);
+                    int stepsPerFrame = 2);

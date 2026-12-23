@@ -7,7 +7,7 @@
 #include <cmath>
 #include <random>
 
-using titan::World;
+using route::World;
 
 namespace {
 
@@ -149,12 +149,12 @@ struct EndPoint {
     double3 place{}, flight{};
 };
 
-double3 turned(double3 v, double3 axis, double a) { return titan::rotateAbout(v, axis, a); }
+double3 turned(double3 v, double3 axis, double a) { return route::rotateAbout(v, axis, a); }
 // The part of `up` square to v, as a direction (any one if they are parallel).
 double3 squareTo(double3 v, double3 up) {
     const double3 s = unit(v), a = up - dot(up, s) * s;
     if (norm(a) > 1e-6) return unit(a);
-    double3 e1, e2; titan::perp(s, e1, e2);
+    double3 e1, e2; route::perp(s, e1, e2);
     return e1;
 }
 
@@ -162,7 +162,7 @@ double3 squareTo(double3 v, double3 up) {
 
 InstantLimits instantLimits(const Trip& t) {
     // From the low point of an elliptic orbit the loss is a little smaller than from a circular one: taken as the same.
-    return { titan::instantPush(t.gm(t.from), t.fromLow, t.maxPush, t.acc), t.maxMiddle, titan::instantPush(t.gm(t.to), t.toLow, t.maxBrake, t.acc) };
+    return { route::instantPush(t.gm(t.from), t.fromLow, t.maxPush, t.acc), t.maxMiddle, route::instantPush(t.gm(t.to), t.toLow, t.maxBrake, t.acc) };
 }
 
 std::string Plan::name() const {
@@ -581,7 +581,7 @@ struct RoutePlanner::Impl {
 RoutePlanner::RoutePlanner(const World& w, const Trip& trip, Spare spare) : impl(new Impl(w, trip, spare)) {}
 RoutePlanner::~RoutePlanner() {}
 
-std::vector<Plan> RoutePlanner::search(int keep, double effort, titan::Log& log) const {
+std::vector<Plan> RoutePlanner::search(int keep, double effort, route::Log& log) const {
     const Impl& P = *impl;
     const auto clock = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     const double start = clock();

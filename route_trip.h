@@ -1,5 +1,5 @@
 #pragma once
-// The trip of the general search (Target::TRIP): from an orbit around any body to an orbit around any other,
+// The trip of the general search: from an orbit around any body to an orbit around any other,
 // with slingshots on the way. Between two planets (or their moons) it goes around the Sun, between bodies of one planet
 // around that planet. Units Mm, s, Mm/s.
 #include "settings.h"

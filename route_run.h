@@ -1,5 +1,5 @@
 #pragma once
-// The general search (Target::TRIP), from a trip to a checked route saved for the viewer.
+// The general search, from a trip to a checked route saved for the viewer.
 #include "route_trip.h"
 
 // ephPath: the bodies over the trip's span. Saves route.bin, route_swarm.bin, route_info.txt (for the viewer) and

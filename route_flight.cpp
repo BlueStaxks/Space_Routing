@@ -4,9 +4,9 @@
 #include <algorithm>
 #include <cmath>
 
-using titan::Flight;
-using titan::Log;
-using titan::Track;
+using route::Flight;
+using route::Log;
+using route::Track;
 
 namespace {
 
@@ -107,7 +107,7 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
         // The leg starts from a point shortly before its push.
         Leg leg{ C, step, s, C.pushTime(y, k) };
         const double ahead = leg.centre - 0.5 * norm(planned) / trip.acc - s.t;
-        leg.from = titan::fly(*C.force, s, s.t + ahead - fmin(600.0, 0.1 * ahead), step.eta, step.hMax, track);
+        leg.from = route::fly(*C.force, s, s.t + ahead - fmin(600.0, 0.1 * ahead), step.eta, step.hMax, track);
         // It ends where the next body's burn begins (a slingshot without one: at the closest point).
         Engine there;
         const double burn = C.burnAt(k + 1, next, there), begin = next[0] - (last ? burn : 0.5 * burn);
