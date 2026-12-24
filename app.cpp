@@ -4,6 +4,7 @@
 #include "route_trip.h"
 #include "solar_system_data.h"
 #include "text.h"
+#include "viewer_clock.h"
 #include "viewer_route.h"
 #include <GLFW/glfw3.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -18,6 +19,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
+#include <memory>
 
 namespace {
 
@@ -92,8 +94,18 @@ double3 lerp(double3 a, double3 b, double u) { return a + u * (b - a); }
 glm::vec3 toFloat(double3 v) { return glm::vec3((float)v.x, (float)v.y, (float)v.z); }
 double distanceTo(glm::vec3 eye, double3 p) { return norm(p - make_double3(eye.x, eye.y, eye.z)); }
 
-// The instant a picture shows, between two stored frames.
+// A moment between two stored frames.
 struct Instant { int frame = 0, next = 0; double frac = 0, sec = 0; };
+// An object as the camera sees it: when its light left it, and where it was then, from the camera's target.
+struct Seen { Instant at; double3 pos{}; };
+// What reaches the camera at one moment.
+struct Picture {
+    double time = 0;        // at the camera, in frames
+    glm::vec3 eye{};        // the camera, from its target
+    Instant now;            // the camera's target is seen at this moment ...
+    double3 anchor{};       // ... and the frame body, which every line hangs on, is drawn where it was then
+    Seen body[NUM_BODIES], ship;
+};
 
 class Viewer {
 public:
@@ -112,20 +124,25 @@ private:
     void showWholeRoute();
     void lookAt(int target);
     void goToEclipse();
-    Instant shownInstant() const;
+    Instant instantAt(double frame) const;
+    Instant whenLightLeft(double3 pos) const;
+    template <class Place> Seen seen(Place fromFrameBody) const;
+    void look();
     void advancePlayback(double wallSec);
     double playbackEnd() const;
     std::string titleText();
     std::string routeTitle() const;
-    void updatePaths(const Instant& now);
-    void drawPicture(const Instant& now);
-    void addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 eye, double mmPerPx) const;
-    void addShip(Scene& s, const Instant& now, double3 origin, glm::vec3 eye, double mmPerPx) const;
-    void reportShipGap(const Instant& now, double3 shipPos, double distance, double mmPerPx) const;
+    std::string clockText() const;
+    void updatePaths(double now);
+    void drawPicture();
+    void addRings(Scene& s, double mmPerPx) const;
+    void addShip(Scene& s, double mmPerPx) const;
+    void reportShipGap(double distance, double mmPerPx) const;
     // Positions (heliocentric, Mm)
-    double3 bodyAt(int body, const Instant& now) const { return lerp(eph.bodyPos(body, now.frame), eph.bodyPos(body, now.next), now.frac); }
+    double3 bodyAt(int body, const Instant& at) const { return lerp(eph.bodyPos(body, at.frame), eph.bodyPos(body, at.next), at.frac); }
     double3 bodyAt(int body, double t) const { double3 p, v; fullSample(eph.view(), body, t, p, v); return p; }
-    double3 shipAt(const Instant& now) const;
+    double3 bodyFromFrame(int body, const Instant& at) const { return bodyAt(body, at) - bodyAt(frameBody(), at); }
+    double3 shipFromFrame(const Instant& at) const;
     double3 lightFrom(int source, int body, double t) const;
     std::vector<float4> shadowsOn(int body, const Instant& now, double reach, double least, bool fullOnly) const;
     int lastRouteVertex(double t) const;
@@ -150,7 +167,10 @@ private:
     std::string notice;          // shown in the title for a moment
     double noticeUntil = 0;
 
-    double playback = 0;                      // the true time, in frames
+    std::unique_ptr<Clocks> clocks;
+    Picture pic;
+
+    double playback = 0;                      // the time, in frames
     double speed = 5000, speedBeforeRealTime = 5000;   // multiple of real time; R toggles 1x and the one before
     bool paused = false;
     bool lightDelay = false;                  // L
@@ -175,6 +195,8 @@ bool Viewer::load() {
     if (!eph.load(cli.ephemeris, bodies.mass, bodies.spin)) return false;
     if (route.load(cli.outDir, eph)) playback = route.startFrame;
     else printf("There is no route to show in %s: only the bodies.\n", cli.outDir.empty() ? "this folder" : cli.outDir.c_str());
+
+    clocks = std::make_unique<Clocks>(eph, bodies.radius, route, route.loaded ? route.burn1Start : 0.0);
 
     if (cli.playbackFrame >= 0) playback = std::min(cli.playbackFrame, eph.numFrames - 1);
     // Speed 0 (automatic): the whole flight in about a minute.
@@ -274,16 +296,16 @@ int Viewer::run() {
     while (!glfwWindowShouldClose(window)) {
         handleInputs();
         const double wall = glfwGetTime();
-        const Instant now = shownInstant();
+        look();
+        if (wall - lastTitle > 0.2) { lastTitle = wall; glfwSetWindowTitle(window, titleText().c_str()); }
         advancePlayback(wall - last);
         last = wall;
-        if (wall - lastTitle > 0.2) { lastTitle = wall; glfwSetWindowTitle(window, titleText().c_str()); }
-        updatePaths(now);
-        drawPicture(now);
+        drawPicture();
 
         // Unattended check: screenshot and close after --auto-exit seconds.
         if (offscreen && wall - start >= cli.autoExit) {
             if (!cli.screenshot.empty()) saveScreenshot();
+            printf("Title: %s\n", titleText().c_str());
             const double sim = (playback - startPlayback) * eph.dt;
             const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startClock).count();
             printf("Playback: %.2f simulated s in %.3f wall s (system clock) at %.0fx real time: %.4f of the set speed\n", sim, sec, speed,
@@ -417,19 +439,48 @@ void Viewer::goToEclipse() {
 // ---------------------------------------------------------------------------------------------
 // Time
 // ---------------------------------------------------------------------------------------------
-// Light delay (L): the picture shows the scene as its light left it, at the true time minus the camera's
-// distance from its target over c. Everything (bodies, ship, paths, trails, markers) is drawn at that one
-// instant, so nothing near the target separates; for an object at another distance the light time differs,
-// but that moves it by at most v/c = 1e-4 rad on screen (under a quarter of a pixel). The title clock stays
-// the true time.
-Instant Viewer::shownInstant() const {
-    const double f = std::max(0.0, playback - (lightDelay ? camera.distance / C_SPEED / eph.dt : 0.0));
+Instant Viewer::instantAt(double frame) const {
+    const double f = std::max(0.0, frame);
     Instant n;
     n.frame = std::min((int)f, eph.numFrames - 1);
     n.next = std::min(n.frame + 1, eph.numFrames - 1);
     n.frac = n.next > n.frame ? f - n.frame : 0.0;
     n.sec = (n.frame + n.frac) * eph.dt;
     return n;
+}
+
+// The light that arrives at the camera now left something at pos (from the camera's target) this long ago. Without the
+// light delay (L) everything is seen as it is now.
+Instant Viewer::whenLightLeft(double3 pos) const {
+    return instantAt(pic.time - (lightDelay ? distanceTo(pic.eye, pos) / C_SPEED / eph.dt : 0.0));
+}
+
+// An object, by its place from the frame body at any moment, as the camera sees it. Where it was decides how long its light
+// took, and the other way round: each round makes the error v / c (1e-4) times smaller.
+template <class Place> Seen Viewer::seen(Place fromFrameBody) const {
+    Seen s;
+    s.at = pic.now;
+    for (int round = 0; round < 3; round++) s.at = whenLightLeft(fromFrameBody(s.at) + pic.anchor);
+    s.pos = fromFrameBody(s.at) + pic.anchor;
+    return s;
+}
+
+// What the camera sees. It stands still next to its target: moving it around or zooming is a jump to another place at rest
+// there, not a speed. Every object has its own light delay: with the camera at Earth, a ship braking at Mars is seen
+// minutes later, and with the camera at the ship, Earth is the late one. An object is drawn at the place it had from the
+// frame body when its light left, so the bodies and the ship are always on their lines, which do not move. Left out: the
+// target's own speed v turns the directions that light comes from, by at most v / c, less than half a pixel.
+void Viewer::look() {
+    const int target = cameraTarget();
+    camera.minDistance = target == kShip ? 0.0005f : (float)bodies.radius[target] + 0.001f;
+    camera.distance = std::max(camera.distance, camera.minDistance);
+    pic.time = playback;
+    pic.eye = camera.position();
+    pic.now = whenLightLeft(make_double3(0, 0, 0));
+    updatePaths(pic.now.sec);
+    pic.anchor = -(target == kShip ? shipFromFrame(pic.now) : bodyFromFrame(target, pic.now));
+    for (int i = 0; i < NUM_BODIES; i++) pic.body[i] = seen([&](const Instant& at) { return bodyFromFrame(i, at); });
+    if (route.loaded) pic.ship = seen([&](const Instant& at) { return shipFromFrame(at); });
 }
 
 // Driven by the wall clock: speed N is N simulated seconds per real second, whatever the frame rate.
@@ -456,11 +507,25 @@ std::string Viewer::titleText() {
     const char* up = id == kShip ? "away" : "up";
     const std::string cam = km < 10000 ? fmt(" | camera: %s, %.1f km %s", name, km, up) : fmt(" | camera: %s, %.0f Mm %s", name, km / 1000, up);
     const std::string pace = speedText(speed) + (paused ? " | PAUSED" : "");
-    if (!route.loaded) return dateOf(playback) + " | " + pace + cam + fmt(" | frame %s (V)", frameName());
-    return routeTitle() + " | " + pace + (lightDelay ? " | light delay on (L)" : " | light delay off (L)") + cam + fmt(" | frame %s (V)", frameName());
+    if (!route.loaded) return dateOf(pic.time) + clockText() + " | " + pace + cam + fmt(" | frame %s (V)", frameName());
+    std::string light = " | light delay off (L)";
+    if (lightDelay) {
+        const double late = pic.time * eph.dt - pic.ship.at.sec;
+        light = " | light delay on (L): ship " + (late < 60 ? fmt("%.1f s", late) : late < 7200 ? fmt("%.1f min", late / 60) : fmt("%.1f h", late / 3600)) + " late";
+    }
+    return routeTitle() + " | " + pace + light + cam + fmt(" | frame %s (V)", frameName());
 }
 
-// The route's numbers, the date and what the ship is doing. KST only, so that a long title is not cut before the date.
+// The clock of the camera's target (on the ground of a body, on board the ship) next to KST, both the same at the departure.
+std::string Viewer::clockText() const {
+    const int id = cameraTarget();
+    if (id == kEarth) return " | Earth's clock = KST";
+    const double ahead = clocks->aheadOfEarth(id == kShip ? Clocks::kOnShip : id, pic.now.sec);
+    return fmt(" | %s's clock ", id == kShip ? "ship" : kBodyNames[id]) + (fabs(ahead) < 0.01 ? fmt("%+.3f ms", ahead * 1e3) : fmt("%+.4f s", ahead));
+}
+
+// The route's numbers, the date and what the camera sees the ship doing. KST only, so that a long title is not cut before
+// the date.
 std::string Viewer::routeTitle() const {
     const ViewerRoute& r = route;
     auto kst = [&](double frame) { const std::string d = dateOf(frame); return d.substr(0, d.find(" (")); };
@@ -472,9 +537,9 @@ std::string Viewer::routeTitle() const {
     for (const auto& p : r.slingshots) s += fmt(" | %s pass %.1f km", kBodyNames[p.body], p.altKm);
     s += fmt(" | brake %.1f m/s", r.brakeMs);
     if (!r.verified) s += " | CHECK FAILED";
-    s += " | " + kst(playback);
+    s += " | " + kst(pic.time) + clockText();
 
-    const double t = playback * eph.dt;
+    const double t = pic.ship.at.sec;
     auto burning = [&](const char* what, double from, double to) {
         if (t >= from && t < to) s += fmt(" | BURNING %s, %.0f s left", what, ceil(to - t));
     };
@@ -493,13 +558,13 @@ std::string Viewer::routeTitle() const {
 // The picture
 // ---------------------------------------------------------------------------------------------
 // The paths are rebuilt when the frame body changes, and glide there in 1.5 s.
-void Viewer::updatePaths(const Instant& now) {
+void Viewer::updatePaths(double now) {
     const int body = frameBody();
     if (body != trailBody) { trailBody = body; renderer.restartTrails(); }
     if (!route.loaded || (pathsBuilt && renderer.paths().body == body)) return;
     const int prev = pathsBuilt ? renderer.paths().body : -1;
     std::vector<float4> vertices;
-    PathSet set = buildPaths(route, eph, body, prev, now.sec, vertices);
+    PathSet set = buildPaths(route, eph, body, prev, now, vertices);
     renderer.setPaths(std::move(set), vertices);
     pathsBuilt = true;
     glideStart = prev >= 0 ? glfwGetTime() : -1;
@@ -514,14 +579,14 @@ int Viewer::lastRouteVertex(double t) const {
     return (int)(after - P.routeVerts.begin()) - 1;
 }
 
-// The ship: on the drawn line between its two vertices around this instant, in the line's drawing frame, so the
-// marker sits on the line however sharp the bend; before and after the line, between the stored frames.
-double3 Viewer::shipAt(const Instant& now) const {
+// The ship from the frame body: on the drawn line between its two vertices around this moment, so the marker sits on the
+// line however sharp the bend; before and after the line, between the stored frames.
+double3 Viewer::shipFromFrame(const Instant& at) const {
     const PathSet& P = renderer.paths();
-    const int k = lastRouteVertex(now.sec);
-    if (k < 0 || k + 1 >= (int)P.routeVerts.size()) return lerp(route.ship[now.frame], route.ship[now.next], now.frac);
+    const int k = lastRouteVertex(at.sec);
+    if (k < 0 || k + 1 >= (int)P.routeVerts.size()) return lerp(route.ship[at.frame], route.ship[at.next], at.frac) - bodyAt(frameBody(), at);
     const int a = P.routeVerts[k], b = P.routeVerts[k + 1];
-    return lerp(P.rel[a], P.rel[b], (now.sec - P.t[a]) / (P.t[b] - P.t[a])) + bodyAt(P.body, now);
+    return lerp(P.rel[a], P.rel[b], (at.sec - P.t[a]) / (P.t[b] - P.t[a]));
 }
 
 // Where the light arriving at a body at time t shows another one, from its centre. With the light delay on, that
@@ -556,72 +621,67 @@ std::vector<float4> Viewer::shadowsOn(int body, const Instant& now, double reach
     return found;
 }
 
-void Viewer::drawPicture(const Instant& now) {
+void Viewer::drawPicture() {
     if (!offscreen) {   // the window can be resized, maximized or full screen
         int w = 0, h = 0;
         glfwGetFramebufferSize(window, &w, &h);
         if (w > 0 && h > 0) { fbW = w; fbH = h; }
     }
-    const int target = cameraTarget();
-    const double3 origin = target == kShip ? shipAt(now) : bodyAt(target, now);
-    camera.minDistance = target == kShip ? 0.0005f : (float)bodies.radius[target] + 0.001f;
-    camera.distance = std::max(camera.distance, camera.minDistance);
-    const glm::vec3 eye = camera.position();
     const double mmPerPx = tan(glm::radians(22.5)) / (0.5 * fbH);   // a pixel at distance 1
 
-    // Trails: every second picture, at the stored frame.
+    // Trails: every second picture, at the stored frame before the moment each object is seen at.
     if (pictures++ % 2 == 0) {
-        const double3 centre = eph.bodyPos(trailBody, now.frame);
-        auto point = [&](double3 p, float color) { const glm::vec3 r = toFloat(p - centre); return make_float4(r.x, r.y, r.z, color); };
+        auto point = [&](double3 p, int frame, float color) {
+            const glm::vec3 r = toFloat(p - eph.bodyPos(trailBody, frame));
+            return make_float4(r.x, r.y, r.z, color);
+        };
         float4 at[NUM_BODIES], ship = {};
-        for (int i = 0; i < NUM_BODIES; i++) at[i] = point(eph.bodyPos(i, now.frame), (float)i);
-        if (route.loaded) ship = point(route.ship[now.frame], 4.0f);
+        for (int i = 0; i < NUM_BODIES; i++) at[i] = point(eph.bodyPos(i, pic.body[i].at.frame), pic.body[i].at.frame, (float)i);
+        if (route.loaded) ship = point(route.ship[pic.ship.at.frame], pic.ship.at.frame, 4.0f);
         renderer.addTrailPoint(at, route.loaded ? &ship : nullptr);
     }
 
     Scene s;
-    const double jd = bodies.epochJD + (bodies.frame0OffsetSec + now.sec) / 86400.0;
     for (int i = 0; i < NUM_BODIES; i++) {
-        const glm::vec3 p = toFloat(bodyAt(i, now) - origin);
+        const Instant& at = pic.body[i].at;
+        const glm::vec3 p = toFloat(pic.body[i].pos);
         s.bodies[i] = make_float4(p.x, p.y, p.z, (float)bodies.radius[i]);
-        const glm::vec3 l = toFloat(lightFrom(kSun, i, now.sec));
+        const glm::vec3 l = toFloat(lightFrom(kSun, i, at.sec));
         s.toSun[i] = make_float4(l.x, l.y, l.z, 0);
         // Saturn's rings are shaded too. A tenth of the Sun's width hides 1% of its light.
-        if (i != kSun) s.blockers[i] = shadowsOn(i, now, i == kSaturn ? kRingOuter : bodies.radius[i], 0.1, false);
-        const BodyAxes a = bodyAxes(i, jd);
+        if (i != kSun) s.blockers[i] = shadowsOn(i, at, i == kSaturn ? kRingOuter : bodies.radius[i], 0.1, false);
+        const BodyAxes a = bodyAxes(i, bodies.epochJD + (bodies.frame0OffsetSec + at.sec) / 86400.0);
         s.turned[i] = glm::transpose(glm::mat3(toFloat(a.x), toFloat(a.y), toFloat(a.z)));
     }
-    s.anchor = SplitVec(bodyAt(trailBody, now) - origin);
+    s.anchor = SplitVec(pic.anchor);
     if (glideStart >= 0) {
         const double w = std::min(1.0, (glfwGetTime() - glideStart) / 1.5);
         s.glide = (float)(1 - w * w * (3 - 2 * w));
         if (w >= 1) glideStart = -1;
     }
     s.otherRoutes = otherRoutes;
-    addRings(s, now, origin, eye, mmPerPx);
-    if (route.loaded) addShip(s, now, origin, eye, mmPerPx);
+    addRings(s, mmPerPx);
+    if (route.loaded) addShip(s, mmPerPx);
 
     // The near plane follows the camera's height above the target's surface (1 km up it is 500 m).
-    const float height = target == kShip ? 0.5f * camera.distance : camera.distance - camera.minDistance + 0.001f;
+    const float height = cameraTarget() == kShip ? 0.5f * camera.distance : camera.distance - camera.minDistance + 0.001f;
     const float nearPlane = std::min(0.1f, std::max(1e-5f, 0.5f * height));
     const glm::mat4 projection = glm::perspective(glm::radians(45.0f), (float)fbW / (float)fbH, nearPlane, 100000000.0f);
-    const glm::mat4 view = glm::lookAt(eye, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 view = glm::lookAt(pic.eye, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
     glViewport(0, 0, fbW, fbH);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     renderer.draw(s, projection, view);
 }
 
 // Rings facing the camera. Colour ids: 47 / 48 ghosts, 50 + id bodies, 61 / 62 events, 63 a smaller moon the trip visits.
-void Viewer::addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 eye, double mmPerPx) const {
+void Viewer::addRings(Scene& s, double mmPerPx) const {
     if (route.loaded) {
         // Something that was at p at time t, where it was relative to the frame body then.
-        const int frame = frameBody();
-        const double3 frameNow = bodyAt(frame, now);
-        auto placed = [&](double3 p, double t) { return p - bodyAt(frame, t) + frameNow - origin; };
+        auto placed = [&](double3 p, double t) { return p - bodyAt(frameBody(), t) + pic.anchor; };
         // Faint ghosts at the ends of the route: the start at the push and the target at the brake.
         auto ghost = [&](int body, double t, float color) {
             const double3 p = placed(bodyAt(body, t), t);
-            s.rings.push_back({ toFloat(p), (float)std::max(1.5 * bodies.radius[body], 9.0 * distanceTo(eye, p) * mmPerPx), color });
+            s.rings.push_back({ toFloat(p), (float)std::max(1.5 * bodies.radius[body], 9.0 * distanceTo(pic.eye, p) * mmPerPx), color });
         };
         ghost(route.from, route.burn1Start, 47.0f);
         ghost(route.to, route.burn2Start, 48.0f);
@@ -630,7 +690,7 @@ void Viewer::addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 ey
             double3 p;
             if (t < 0 || !route.positionAt(t, p)) return;
             p = placed(p, t);
-            s.rings.push_back({ toFloat(p), (float)(8.0 * distanceTo(eye, p) * mmPerPx), color });
+            s.rings.push_back({ toFloat(p), (float)(8.0 * distanceTo(pic.eye, p) * mmPerPx), color });
         };
         for (const auto& b : route.wayBurns) if (b.body < 0) event(0.5 * (b.start + b.end), 61.0f);
         for (const auto& p : route.slingshots) event(p.t, 62.0f);
@@ -638,8 +698,8 @@ void Viewer::addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 ey
     // Body markers: the Sun, the planets, the Moon and the moons the trip visits, when drawn smaller than 3 pixels across.
     if (!showMarkers) return;
     auto marker = [&](int id, float color) {
-        const double3 p = bodyAt(id, now) - origin;
-        const double pixel = distanceTo(eye, p) * mmPerPx;
+        const double3 p = pic.body[id].pos;
+        const double pixel = distanceTo(pic.eye, p) * mmPerPx;
         if (pixel > 0 && bodies.radius[id] / pixel < 1.5) s.rings.push_back({ toFloat(p), (float)(5.0 * pixel), color });
     };
     if (route.loaded) for (int id : { route.from, route.to }) if (id > kMoon) marker(id, 63.0f);
@@ -647,35 +707,33 @@ void Viewer::addRings(Scene& s, const Instant& now, double3 origin, glm::vec3 ey
 }
 
 // The ship: a white diamond of fixed size (6 pixels from the centre to a corner) and the way flown so far.
-void Viewer::addShip(Scene& s, const Instant& now, double3 origin, glm::vec3 eye, double mmPerPx) const {
-    const double3 pos = shipAt(now), p = pos - origin;
-    const double d = std::max(distanceTo(eye, p), 1e-9);
+void Viewer::addShip(Scene& s, double mmPerPx) const {
+    const double3 p = pic.ship.pos;
+    const double d = std::max(distanceTo(pic.eye, p), 1e-9);
     s.rings.push_back({ toFloat(p), (float)(6.0 * d * mmPerPx), kShipRing });
     s.ship = true;
-    if (const int k = lastRouteVertex(now.sec); k >= 0) {
+    if (const int k = lastRouteVertex(pic.ship.at.sec); k >= 0) {
         const PathSet& P = renderer.paths();
-        s.shipTime = now.sec;
-        s.shipTail[0] = toFloat(P.rel[P.routeVerts[k]] + bodyAt(P.body, now) - origin);
+        s.shipTime = pic.ship.at.sec;
+        s.shipTail[0] = toFloat(P.rel[P.routeVerts[k]] + pic.anchor);
         s.shipTail[1] = toFloat(p);
     }
     static const bool check = std::getenv("CR_SHIP_CHECK") != nullptr;   // set for viewer checks
-    if (check) reportShipGap(now, pos, d, mmPerPx);
+    if (check) reportShipGap(d, mmPerPx);
 }
 
 // Prints how far the drawn ship is from the drawn route line.
-void Viewer::reportShipGap(const Instant& now, double3 shipPos, double distance, double mmPerPx) const {
-    const int frame = frameBody();
-    const double3 frameNow = bodyAt(frame, now);
+void Viewer::reportShipGap(double distance, double mmPerPx) const {
     double best = 1e30;
     for (const DrawnPath& path : route.paths) {
         if (path.kind != PATH_ROUTE && path.kind != PATH_BURN) continue;
         double3 prev{};
         for (size_t j = 0; j < path.pos.size(); j++) {
-            const double3 q = path.pos[j] - bodyAt(frame, path.t[j]) + frameNow;
+            const double3 q = path.pos[j] - bodyAt(frameBody(), path.t[j]) + pic.anchor;
             if (j > 0) {
                 const double3 e = q - prev;
-                const double L2 = dot(e, e), u = L2 > 0 ? std::min(1.0, std::max(0.0, dot(shipPos - prev, e) / L2)) : 0;
-                best = std::min(best, norm(shipPos - (prev + u * e)));
+                const double L2 = dot(e, e), u = L2 > 0 ? std::min(1.0, std::max(0.0, dot(pic.ship.pos - prev, e) / L2)) : 0;
+                best = std::min(best, norm(pic.ship.pos - (prev + u * e)));
             }
             prev = q;
         }
