@@ -31,11 +31,15 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
    simulates the 29 bodies once from the NASA data in `data/` (9 years take about a minute; no download). Files are
    kept in `out\bodies\` and used again by every later trip.
 2. **Route finder** (`route_plan`). It tries every order of slingshots that the settings allow, with all dates, passes and
-   pushes free, on two-body arcs with instant pushes. The best orders get more tries, and once there is a route, half of
-   the tries look only for shorter ones. This only picks which routes are worth solving.
+   pushes free, on two-body arcs with instant pushes, in four steps. First only the dates are free: one arc from body to
+   body, and at each of them the push that joins two arcs, so the whole window is searched in seconds. Then pushes far out
+   are allowed too, and an exact optimizer goes down to the shortest flight nearby. Then the best routes are shaken and
+   shortened again, and handed on to the orders that are one slingshot away, until nothing better comes. Last, the dates
+   are moved until the moons at both ends are at the right place. This only picks which routes are worth solving.
 3. **Full physics** (`route_chain`). The best plans (`s.trip.solve`) are solved with all 29 bodies and timed burns, as arcs
    from the closest point of every body that meet at one push per leg, and then shortened: every date, direction, pass and
-   push may move until the limits stop it. The shortest two are worked out to the end first.
+   push may move until the limits stop it. The shortest two are worked out to the end first. The pull of all bodies can take
+   some m/s more than a plan, so the best orders bring a second plan with 30 m/s to spare, for when the first just misses.
 4. **Check** (`route_flight`). The route is flown again as one straight flight, from the start orbit through every burn and
    slingshot into the target orbit and 10 times around it, and once more with half the time steps. The second flight is the
    more accurate one: it is the one you see. The route counts only if the fuel, every pass and the orbit are within what was
@@ -106,6 +110,21 @@ them, the outer ones between the two ends, and a moon's own planet for the trip 
 if the trip starts or ends there. `s.trip.minSlingshots = 1` asks for a route with a slingshot even where a direct one is
 shorter. A push at a slingshot (at its closest point) counts as a push on the way.
 
+Three tricks save the most time, and the route finder looks for all of them. A **push at the closest point** of a slingshot
+is worth several times one far out, because the ship is fast there; it works for braking as well (Titan to the Moon brakes
+at Earth, Earth to Oberon at Uranus). A **loop** of one or more years back to the same planet, with a small push at its far
+end, comes back much faster than it left, so the slingshot there gives more. And a trip from a moon can **fall to its own
+planet first** and push there.
+
+With very little fuel the best route often uses the pull of a moon near the target as well. If it would hit that moon, it is
+led past it at the lowest height allowed, and the moon is then listed as one more slingshot, on top of `maxSlingshots`.
+
+The best route of a trip longer than 50 days gets two more tries once it has passed its check. The **push at the start or the
+brake at the target in two**, with one round of some hours between them: a long burn gives a part of its push far from the low
+point, where it is worth less, and two short ones do not. Earth to Saturn gets 8 days shorter that way, Earth to Titan 5. The
+result says "Earth (two pushes)" and "one round" then; it does not count as a slingshot. And where the start or the target is
+a moon: leaving or arriving **some turns of the moon** earlier or later, as long as that helps (Moon to Io: 5 days).
+
 **Trips at one planet.** Between two moons of a planet (Callisto to Io), or from a planet to its own moon and back (Earth to
 the Moon), the ship flies around that planet instead of the Sun. Everything else is the same: slingshots are then at the
 planet's moons (`"auto"`: the big ones; a list may name any), flights take days, the longest flight is worked out from the
@@ -123,25 +142,27 @@ enough fuel may be found with one amount and not with a slightly larger one.
 | trip | `fuelPercent` | slingshots found | orbit stretched to, km | flight |
 | --- | --- | --- | --- | --- |
 | Callisto 100 km to Io 500 km, as shipped | 80 | none, direct | round | 1.64 days |
-| the same, at most 2 slingshots | 45 | Ganymede, Europa | round | 7.73 days |
+| the same, at most 2 slingshots | 45 | Ganymede, Europa | round | 6.65 days |
 | the same, no slingshots | 46 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 3.41 days |
 | Moon 100 km to Jupiter 5000 km | 80 | Earth | Jupiter 5000 x 250832 | 446.9 days |
 | the same | 64 | Earth | Jupiter 5000 x 1808910 | 465.7 days |
-| Moon 100 km to Io 100 km | 80 | Earth | round | 526.2 days |
+| the same | 29 | Earth, Mars, Earth | Moon 100 x 22877; Jupiter 5000 x 1968926 | 2004.8 days |
+| Moon 100 km to Io 100 km | 80 | Earth | round | 521.2 days |
 | Earth 185 km to the Moon 100 km | 39 | none, direct | round | 2.00 days |
 | Moon 100 km to Earth 300 km | 80 | none, direct | round | 0.45 days |
-| Earth 185 km to Mercury 300 km | 80 | Venus | round | 169.5 days |
+| Earth 185 km to Mercury 300 km | 80 | Venus (two pushes) | round | 169.4 days |
 | Earth 185 km to Venus 300 km | 80 | none, direct | round | 133.7 days |
 | Earth 185 km to Mars 300 km | 80 | none, direct | round | 113.9 days |
 | Mars 300 km to Earth 300 km | 80 | none, direct | round | 125.8 days |
-| Earth 185 km to Jupiter 5000 km | 80 | none, direct | Jupiter 5000 x 234404 | 587.2 days |
-| Earth 185 km to Saturn 5000 km | 80 | none, direct | Saturn 5000 x 121000 | 1177.1 days |
-| Earth 185 km to Titan 1000 km | 80 | Saturn | round | 1018.0 days |
-| Earth 500 km to Oberon 500 km, up to 5 slingshots | 80 | Saturn | round | 4378.6 days |
-| Saturn 5000 km to Earth 300 km | 80 | none, direct | Saturn 5000 x 172923 | 1018.7 days |
-| Io 100 km to Earth 300 km | 80 | none, direct | Earth 300 x 4494 | 602.7 days |
-| Ganymede 100 km to Titan 1000 km | 80 | Saturn | round | 1578.1 days |
-| Titan 1000 km to the Moon 100 km | 80 | Earth | round | 1167.0 days |
+| Earth 185 km to Jupiter 5000 km | 80 | none, direct (two pushes) | Jupiter 5000 x 234404 | 585.8 days |
+| Earth 185 km to Saturn 5000 km | 80 | none, direct (two pushes) | Saturn 5000 x 121000 | 1169.2 days |
+| Earth 185 km to Titan 1000 km | 80 | Saturn (two pushes, two brakes) | round | 1013.0 days |
+| Earth 500 km to Oberon 500 km, up to 5 slingshots | 80 | Earth, Jupiter, Uranus (two pushes) | round | 3819.4 days |
+| Mercury 100 km to Triton 500 km, up to 5 slingshots | 80 | Venus, Venus, Earth, Earth, Neptune | round | 4663.5 days |
+| Saturn 5000 km to Earth 300 km | 80 | none, direct (two brakes) | Saturn 5000 x 172923 | 1016.9 days |
+| Io 100 km to Earth 300 km | 80 | none, direct | Earth 300 x 4494 | 598.1 days |
+| Ganymede 100 km to Titan 1000 km | 80 | Saturn | round | 1561.6 days |
+| Titan 1000 km to the Moon 100 km | 80 | Saturn, Earth | round | 856.9 days |
 | Io 100 km to Europa 100 km | 45 | none, direct | round | 0.70 days |
 | Io 100 km to Jupiter 5000 km | 80 | none, direct | Jupiter 5000 x 65418 | 0.33 days |
 | Jupiter 5000 km to Io 200 km | 85 | none, direct | Jupiter 5000 x 46780 | 0.30 days |
