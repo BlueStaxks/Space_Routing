@@ -13,6 +13,7 @@ struct RouteBurn { int body = -1; double t0 = 0, t1 = 0, dv = 0; double3 dir{}; 
 struct RoutePass { int body = 0; double t = 0, altitude = 0, speed = 0; };           // the closest point, Mm above the ground
 struct FlownRoute {
     bool ok = false;                       // every aim was met
+    bool inOrder = true;                   // no burn or slingshot before the one before it is over
     std::vector<double3> pushes;           // per leg, Mm/s
     double brakeAt = 0, brakeTime = 0;     // s
     std::vector<RouteBurn> burns;          // in the order of the flight

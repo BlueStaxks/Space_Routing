@@ -57,8 +57,8 @@ public:
     // Shapes the start and the target orbit so that they have the low and the high point asked for as they are flown, with
     // the pull of the moons and the Sun. The joints open a little.
     void fitOrbits(route::Log* log = nullptr);
-    // Brings the ship's mass at every burn up to date with the burns before it. The joints open a little. Returns the most
-    // that changed (Mm/s given until then).
+    // Brings the ship's mass at every burn, and the time the burns take, up to date with the burns before it. The joints open
+    // a little. Returns the most that changed (Mm/s given until then).
     double weigh();
     // Closes the joints (to 10 m). False if they do not close.
     bool close(route::Log* log = nullptr);
@@ -93,6 +93,8 @@ public:
     struct OrbitFit { double low = 0, speed = 0; };   // added to the low point and the speed there
     OrbitFit fit[2];                           // of the start and the target orbit (fitOrbits)
     std::vector<double> given;                 // per body: what the ship has given before the burn there, Mm/s; target: with the brake
+    struct Busy { double atBegin = 0, atEnd = 0; };
+    std::vector<Busy> busy;                    // per leg: the burns, and half its own push, take that much of either end, s (weigh)
     std::vector<char> noPush;                  // per leg, then per slingshot: its push on the way is held at 0
     double tolerance = 1e-7;                   // of the arcs (LongFlight)
     double smooth = 50e-6;                     // pushes on the way are rounded off below about this size (Mm/s)
@@ -120,7 +122,7 @@ private:
     bool choosePushes(double small, route::Log* log);
     std::vector<double> goalSlope(const Shape& d, int NJ, bool leastFuel) const;
     Shape shapeOf(const State& s, bool second) const;
-    std::vector<double> curvature(const State& s, const Shape& d, const std::vector<double>& lam, double onMiddle) const;
+    std::vector<double> curvature(const State& s, const Shape& d, const std::vector<double>& lam, const std::vector<double>& mu, double onMiddle) const;
     bool improve(bool leastFuel, double enough, int maxSteps, route::Log* log);
     bool closeFrom(State& s, const Shape* near, const std::vector<int>& held, int maxIt, route::Log* log) const;
 };
