@@ -26,5 +26,5 @@ struct FlownRoute {
     double flight() const { return cut.t - start.t; }
 };
 
-// step: of this flight. near: another flight of the same route whose pushes are close (the check at half the steps).
+// step: of this flight. near: another flight of the same route whose pushes are close (the same with longer steps).
 FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const FlownRoute* near, route::Log& log);
