@@ -141,6 +141,8 @@ private:
     const FlownRoute& r;
     struct Seen { double3 r, v; };                         // the ship as seen from a body
 
+    // "618.60 s at 1.07 G, 6495.25 m/s". The crew feels the engine alone: gravity pulls ship and crew alike.
+    std::string burn(const RouteBurn& b) const { return fmt("%.2f s at %.2f G, %.2f m/s", b.t1 - b.t0, t.acc * 1e6 / 9.80665, b.dv * 1e6); }
     void more(const std::string& line) { say("  %-11s %s\n", "", line.c_str()); }
     double altitude(int body, double radius) const { return (radius - t.radius(body)) * 1e3; }
     static std::string nameOf(int body) { return body == kSunId ? "the Sun" : kBodyNames[body]; }
@@ -210,7 +212,7 @@ private:
         const bool push = &b == &r.burns.front(), brake = &b == &r.burns.back();
         const ShipState &begin = at(b.t0), &end = at(b.t1);
         const char* name = kBodyNames[b.body];
-        say("  %-11s %s, %.2f s, %.2f m/s at %s%s\n", push ? "push" : brake ? "brake" : "on the way", kst(w, b.t0).c_str(), b.t1 - b.t0, b.dv * 1e6, name, push || brake ? "" : "'s closest point");
+        say("  %-11s %s, %s at %s%s\n", push ? "push" : brake ? "brake" : "on the way", kst(w, b.t0).c_str(), burn(b).c_str(), name, push || brake ? "" : "'s closest point");
         if (brake) more(farAway(b.body, begin, false));
         more("from " + place(b.body, begin) + ", " + heading(b.body, begin) + ", to " + place(b.body, end));
         more(fmt("direction: straight %s the flight all the time, speed around %s %.2f to %.2f km/s", b.sgn < 0 ? "against" : "ahead along", name, norm(from(b.body, begin).v) * 1e3,
@@ -221,7 +223,7 @@ private:
         const ShipState& s = at(0.5 * (b.t0 + b.t1));
         const Seen o = from(t.centre, s);
         const std::string where = t.aroundPlanet() ? fmt("%.0f km above %s", altitude(t.centre, norm(o.r)), kBodyNames[t.centre]) : fmt("%.2f AU from the Sun", norm(o.r) / kAU);
-        say("  %-11s %s, %.2f s, %.2f m/s, %s\n", "on the way", kst(w, b.t0).c_str(), b.t1 - b.t0, b.dv * 1e6, where.c_str());
+        say("  %-11s %s, %s, %s\n", "on the way", kst(w, b.t0).c_str(), burn(b).c_str(), where.c_str());
         const BodyAxes sky = celestialAxes();
         double ra = atan2(dot(b.dir, sky.y), dot(b.dir, sky.x)) * kDeg;
         if (ra < 0) ra += 360;
