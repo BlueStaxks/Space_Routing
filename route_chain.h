@@ -18,6 +18,7 @@
 #include "route_plan.h"
 #include "route_trip.h"
 #include "route_base.h"
+#include <string>
 #include <vector>
 
 class RouteChain {
@@ -45,9 +46,9 @@ public:
     void setForce(const BodySum& f);
 
     // A plan in full physics, roughly: closed, brought within the limits and shortened by some steps, enough to see which
-    // routes are the short ones. True if it fits the limits.
-    bool solveRoughly(route::Log* log = nullptr);
-    // Then under all forces, as short as the limits allow, to the last m/s.
+    // routes are the short ones. True if it fits the limits. `keep`: this much fuel is left over (Mm/s).
+    bool solveRoughly(double keep = 0, route::Log* log = nullptr);
+    // Then under all forces, as short as the limits allow, to the last m/s (with the fuel kept before, as far as it helps).
     bool solveFinely(const BodySum& all, route::Log* log = nullptr);
     // After solveFinely: the same with this much fuel more left over (Mm/s). A push on the way that comes soon after a body
     // takes a little more as a burn than in an instant, which only the check flight shows. False if that does not fit; the
@@ -66,6 +67,18 @@ public:
     // hours, or when it only creeps. False if the limits cannot be kept.
     bool shorten(double enough, int maxSteps, route::Log* log = nullptr);
 
+    // The flight `track` (this route as flown) comes too close to a body that is not in the chain, mostly a moon near the
+    // target whose pull saves fuel. This makes that body a slingshot of the chain, so that its lowest pass is kept; the
+    // joints open. False if the ship is not on its way then, or hits its start or target.
+    bool addPass(const route::Track& track, int passed);
+    // Splits the push at the start (the brake at the target) in two, with one round of the body between them: `part` of it in
+    // the start (target) orbit, the rest back at the low point. The engine then works closer to the low point, where a push
+    // is worth the most. The joints open.
+    bool splitPush(bool target, double part);
+    // The start (target) is a moon: leaves (arrives) this many of its turns around the planet later. The joints open.
+    bool shiftEnd(bool target, int turns);
+
+    std::string name() const;                  // "Moon, Earth, Jupiter", "Earth (two pushes), Saturn"
     int legs() const { return (int)body.size() - 1; }
     int at(int node) const { return offset[node]; }                  // index of a body's first unknown
     int partAt(int leg) const { return offset[body.size()] + leg; }
@@ -100,6 +113,8 @@ public:
     double smooth = 50e-6;                     // pushes on the way are rounded off below about this size (Mm/s)
     double margin = 0.2;                       // stay this much inside the limits (m/s, km)
     double spare = 0;                          // and this much more inside the fuel (Mm/s)
+    double kept = 0;                           // the part of it that solveFinely gives back
+    bool inTwo[2] = { false, false };          // the push at the start, the brake at the target (splitPush)
     State now;
 
 private:
@@ -116,8 +131,11 @@ private:
     double3 halfWay(int node, double t, double3 r, double3 v) const;
     double grain() const { return fmin(1.0, now.flight / (100 * 86400.0)); }   // hours that count: 1, less on a flight of some days
     void aimEnd(int node, double3 far);
+    // A new slingshot on leg k, with these unknowns. (fly and weigh have to follow)
+    void insertPass(int k, int passed, const Axes& there, const std::vector<double>& own);
     void sum(State& s) const;                  // joints and limits from the arcs
     bool finish(route::Log* log);              // solveFinely's last bit
+    bool giveBack();                           // takes what the route lacks from the fuel kept back; false if it lacks more
     std::vector<int> heldRows() const;
     bool choosePushes(double small, route::Log* log);
     std::vector<double> goalSlope(const Shape& d, int NJ, bool leastFuel) const;

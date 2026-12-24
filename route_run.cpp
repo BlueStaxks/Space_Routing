@@ -257,13 +257,14 @@ private:
         more(fuel(b));
     }
     void pass(const RoutePass& p) {
-        say("  %-11s %s closest to %s, %.1f km up at %.2f km/s (floor %.0f km)\n", "slingshot", kst(w, p.t).c_str(), kBodyNames[p.body], p.altitude * 1e3, p.speed * 1e3,
-            altitude(p.body, t.lowestPass(p.body)));
         double before = p.t, after = p.t;                  // around the burn there, if there is one
         for (const RouteBurn& b : r.burns) if (b.body == p.body && b.t0 <= p.t && p.t <= b.t1) { before = b.t0; after = b.t1; }
         const Seen in = from(p.body, at(before)), out = from(p.body, at(after));
         const double3 v0 = farSpeed(in.r, in.v, t.gm(p.body), false), v1 = farSpeed(out.r, out.v, t.gm(p.body), true);
-        const bool comes = norm(v0) > 0, leaves = norm(v1) > 0;   // else it is bound to the body: a trip from or to its moon
+        const bool comes = norm(v0) > 0, leaves = norm(v1) > 0;   // else it is bound to the body: a trip from or to its moon, or a push in two
+        const bool round = (p.body == t.from && !comes) || (p.body == t.to && !leaves);
+        say("  %-11s %s closest to %s, %.1f km up at %.2f km/s (floor %.0f km)\n", round ? "one round" : "slingshot", kst(w, p.t).c_str(), kBodyNames[p.body], p.altitude * 1e3, p.speed * 1e3,
+            altitude(p.body, t.lowestPass(p.body)));
         if (p.body == t.centre) return;
         if (comes != leaves) more(farAway(p.body, at(leaves ? after : before), leaves));
         if (!comes || !leaves) return;
@@ -395,7 +396,7 @@ bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, con
 // ---------------------------------------------------------------------------------------------
 // How far a plan got in full physics (out here because Visual Studio does not find a local enum in a local struct's defaults).
 enum Stage { kNo, kRough, kFine, kFailed, kKept };
-struct Solved { const Plan* plan = nullptr; std::unique_ptr<RouteChain> C; Stage stage = kNo; double days = 0; std::string note; bool orbitFails = false; int again = 0; };
+struct Solved { const Plan* plan = nullptr; std::unique_ptr<RouteChain> C; Stage stage = kNo; double days = 0; std::string note; bool orbitFails = false, second = false; int again = 0; };
 
 // What keeps a route from fitting in full physics, where the solver gave up.
 std::string whyNot(const RouteChain& C) {
@@ -415,6 +416,54 @@ std::string whyNot(const RouteChain& C) {
     return "does not fit: " + (o.empty() ? std::string("the solver found no route that keeps every limit") : o);
 }
 
+// A route that passes may have a shorter one next to it that no change bit by bit leads to: with the push at the start or the
+// brake at the target in two (splitPush), or with a start or target moon some turns earlier or later: twice as many as long as
+// that helps, then fewer again. Not on trips of days, where a round more takes too long.
+void refine(Solved& S, const BodySum& all, Checked& check) {
+    const Trip& t = S.C->trip;
+    if (S.days < 50) return;
+    struct Way { bool target; int turns; bool open = true; };   // turns 0: in two
+    std::vector<Way> ways = { { false, 0 }, { true, 0 } };
+    for (bool target : { false, true }) if (isMoon(target ? t.to : t.from)) for (int turns : { 1, -1 }) ways.push_back({ target, turns });
+    for (int round = 0; round < 20; round++) {
+        std::vector<std::unique_ptr<RouteChain>> tries(ways.size());
+        std::vector<int> order;
+        parallelFor((int)ways.size(), [&](int i) {
+            if (!ways[i].open) return;
+            auto C = std::make_unique<RouteChain>(*S.C);
+            const bool fits = (ways[i].turns ? C->shiftEnd(ways[i].target, ways[i].turns) : C->splitPush(ways[i].target, 0.4)) && C->solveFinely(all);
+            if (fits && C->now.flight < (1 - 1e-5) * S.C->now.flight) tries[i] = std::move(C);
+        });
+        for (int i = 0; i < (int)ways.size(); i++) if (tries[i]) order.push_back(i);
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return tries[a]->now.flight < tries[b]->now.flight; });
+        int taken = -1;
+        for (int i : order) {
+            Checked c = checkRoute(*tries[i]);
+            for (int again = 0; again < 3 && c.over > 0 && tries[i]->spareFuel(c.over + 0.05e-6); again++) c = checkRoute(*tries[i]);
+            if (!c.wrong.empty() || tries[i]->now.flight >= S.C->now.flight) { tries[i] = nullptr; continue; }
+            S.C = std::move(tries[i]); S.days = S.C->now.flight / kDay; check = c;
+            taken = i;
+            break;
+        }
+        bool more = false;
+        for (int i = 0; i < (int)ways.size(); i++) {
+            Way& way = ways[i];
+            if (i == taken) {
+                const char* end = kBodyNames[way.target ? t.to : t.from];
+                const std::string what = way.turns ? fmt("%s %d turn%s of %s %s", way.target ? "the arrival" : "the start", abs(way.turns), abs(way.turns) > 1 ? "s" : "", end, way.turns < 0 ? "earlier" : "later")
+                                                   : fmt("the %s in two, one round between", way.target ? "brake" : "push at the start");
+                printf("  Shorter with %s: %.2f days\n", what.c_str(), S.days);
+                fflush(stdout);
+                if (way.turns) way.turns *= 2; else way.open = false;
+            } else if (way.open && !tries[i]) {
+                if (abs(way.turns) > 1) way.turns /= 2; else way.open = false;
+            }
+            more = more || way.open;
+        }
+        if (!more) return;
+    }
+}
+
 // The plans in full physics: all of them roughly, then the shortest ones finely until one passes its check. Sorts them, the
 // shortest first. Returns the one that passed, or -1.
 int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<Solved>& solved, Checked& check, bool quiet = false) {
@@ -422,13 +471,28 @@ int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<S
     auto tell = [&](const Solved& S, const char* what) {
         if (quiet) return;
         std::lock_guard<std::mutex> one(talk);
-        printf("  %-34s %s\n", S.plan->name().c_str(), S.stage == kNo ? S.note.c_str() : fmt("%s%.2f days", what, S.days).c_str());
+        printf("  %-34s %s\n", S.C->name().c_str(), S.stage == kNo ? S.note.c_str() : fmt("%s%.2f days", what, S.days).c_str());
         fflush(stdout);
     };
+    // As flown, the longer routes take some cm/s more than the solver sees: those are left over from the start.
+    auto begin = [&](Solved& S, const Plan& p, double spareAtLeg) {
+        S.C = std::make_unique<RouteChain>(w, t, p, calm);
+        S.C->spare = spareAtLeg * S.C->legs();
+    };
+    // Where a plan does not fit, its order's second one is tried, which has some fuel to spare: most of that is kept until
+    // the route is solved with all bodies, which takes some m/s. Without a second one: the same again, keeping a little.
+    auto second = [&](Solved& S, bool finely) {
+        const bool spare = !S.plan->instead.empty();
+        if (S.second || (!spare && S.plan->over > 0)) return false;
+        S.second = true;
+        begin(S, spare ? S.plan->instead[0] : *S.plan, 0.1e-6);
+        return S.C->solveRoughly(spare ? 20e-6 : 10e-6) && (!finely || S.C->solveFinely(*w.force));
+    };
+    auto solve = [&](Solved& S, bool finely) { return (finely ? S.C->solveFinely(*w.force) : S.C->solveRoughly()) || second(S, finely); };
     parallelFor((int)solved.size(), [&](int k) {
         Solved& S = solved[k];
-        S.C = std::make_unique<RouteChain>(w, t, *S.plan, calm);
-        S.stage = S.C->solveRoughly() ? kRough : kNo;
+        begin(S, *S.plan, 0.03e-6);
+        S.stage = solve(S, false) ? kRough : kNo;
         S.days = S.C->now.flight / kDay;
         S.note = S.stage == kNo ? whyNot(*S.C) : "(not worked out further)";
         tell(S, "about ");
@@ -440,7 +504,7 @@ int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<S
         parallelFor(to - from, [&](int i) {
             Solved& S = solved[from + i];
             if (S.stage != kRough) return;
-            S.stage = S.C->solveFinely(*w.force) ? kFine : kNo;
+            S.stage = solve(S, true) ? kFine : kNo;
             S.days = S.C->now.flight / kDay;
             S.note = S.stage == kNo ? whyNot(*S.C) : "";
             tell(S, "");
@@ -449,9 +513,13 @@ int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<S
         for (int k = from; k < to; k++) {
             Solved& S = solved[k];
             if (S.stage != kFine) continue;
-            if (!quiet) printf("  Straight flight and check: %s...\n", S.plan->name().c_str());
+            if (!quiet) printf("  Straight flight and check: %s...\n", S.C->name().c_str());
             check = checkRoute(*S.C);
-            if (check.wrong.empty()) { S.stage = kKept; S.note = "PASS, kept"; return k; }
+            if (check.wrong.empty()) {
+                if (!quiet) refine(S, *w.force, check);
+                S.stage = kKept; S.note = "PASS, kept";
+                return k;
+            }
             // Only a little too much fuel: again with that much to spare, unless another one is the shorter one then.
             if (check.over > 0 && S.again < 3 && S.C->spareFuel(check.over + 0.05e-6)) {
                 S.again++;
@@ -461,7 +529,27 @@ int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<S
                 k--;
                 continue;
             }
-            S.stage = kFailed; S.note = "FAIL: " + check.wrong[0]; S.orbitFails = check.orbitFails;
+            const std::string wrong = check.wrong[0];
+            const bool orbitFails = check.orbitFails;
+            // Into a moon whose pull saves fuel: past it at a safe height, as one more slingshot.
+            if (check.one.nearestAlt <= 0 && check.one.nearest >= 0 && S.again < 3 && S.C->addPass(check.one.track, check.one.nearest)) {
+                S.again++;
+                if (S.C->solveFinely(*w.force)) {
+                    S.days = S.C->now.flight / kDay;
+                    if (!quiet) printf("  It fails: %s. Led past it: %.2f days\n", wrong.c_str(), S.days);
+                    std::stable_sort(solved.begin() + k, solved.begin() + to, shorter);
+                    k--;
+                    continue;
+                }
+            }
+            if (second(S, true)) {
+                S.days = S.C->now.flight / kDay;
+                if (!quiet) printf("  It fails: %s. Again with some fuel to spare: %.2f days\n", wrong.c_str(), S.days);
+                std::stable_sort(solved.begin() + k, solved.begin() + to, shorter);
+                k--;
+                continue;
+            }
+            S.stage = kFailed; S.note = "FAIL: " + wrong; S.orbitFails = orbitFails;
         }
     }
     return -1;
@@ -536,7 +624,7 @@ void explainFailure(const World& w, const TripRequest& request, const Trip& t, c
             Checked check;
             const int kept = solvePlans(w, more, calm, flown, check, true);
             enough = kept >= 0;
-            if (enough) printf("    s.trip.maxSlingshots = %d   (now %d)  %s, %.*f days\n  is enough: this route passed its check.\n", n, t.maxPasses, flown[kept].plan->name().c_str(), decimals(t), flown[kept].days);
+            if (enough) printf("    s.trip.maxSlingshots = %d   (now %d)  %s, %.*f days\n  is enough: this route passed its check.\n", n, t.maxPasses, flown[kept].C->name().c_str(), decimals(t), flown[kept].days);
             else printf("    %d: no route\n", n);
             fflush(stdout);
         }
@@ -636,7 +724,7 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
             say("\nThe same in full physics (29 bodies at 1.5PN, timed burns), %.0f s:\n", lap());
             for (const Solved& S : solved) {
                 const RouteChain::State& q = S.C->now;
-                say("  %-34s ", S.plan->name().c_str());
+                say("  %-34s ", S.C->name().c_str());
                 if (S.stage == kNo) say("%s\n", S.note.c_str());
                 else say("leaves %s, %s%.*f days, push %.2f, on the way %.2f, brake %.2f km/s, arrives %s  %s\n", when(w, t, q.y[0]).c_str(), S.stage == kRough ? "about " : "",
                          (S.stage == kRough ? 0 : 2) + decimals(t), S.days, q.push * 1e3, q.middle * 1e3, q.brake * 1e3, when(w, t, q.y[0] + q.flight).c_str(), S.note.c_str());
@@ -659,7 +747,7 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
     }
 
     const FlownRoute& r = check.one;
-    say("\n%s in %.3f days: %s (one straight flight, 29 bodies at 1.5PN, timed burns)\n", request.name.c_str(), r.flight() / kDay, solved[kept].plan->name().c_str());
+    say("\n%s in %.3f days: %s (one straight flight, 29 bodies at 1.5PN, timed burns)\n", request.name.c_str(), r.flight() / kDay, solved[kept].C->name().c_str());
     Describer(say, w, t, check).all();
     say("  check: PASS (%.0f s)\n", lap());
     std::vector<const RouteChain*> others;

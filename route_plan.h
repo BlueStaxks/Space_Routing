@@ -25,6 +25,8 @@ struct Plan {
     // 0: it can. Below 1: how far beside the moon it goes, rad. From 1 on: it does not come to the moon at all.
     double beside[2] = { 0, 0 };
     double tooLow = 0;                     // around a planet: by how much of its lowest pass the flight comes too close to it
+    // The same order with a little fuel to spare (one plan, or none): for when full physics takes a little more than this plan.
+    std::vector<Plan> instead;
     std::string name() const;              // "Moon, Earth, Jupiter"
 };
 
