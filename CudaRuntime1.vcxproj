@@ -145,6 +145,7 @@
     <ClInclude Include="two_body.h" />
     <ClInclude Include="surface_maps.h" />
     <ClInclude Include="viewer_route.h" />
+    <ClInclude Include="viewer_clock.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="app.cpp" />
@@ -164,6 +165,7 @@
     <ClCompile Include="route_trip.cpp" />
     <ClCompile Include="surface_maps.cpp" />
     <ClCompile Include="viewer_route.cpp" />
+    <ClCompile Include="viewer_clock.cpp" />
     <ClCompile Include="sim.cpp" />
     <ClCompile Include="solar_system_data.cpp" />
     <ClCompile Include="route_base.cpp" />

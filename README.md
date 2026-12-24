@@ -167,7 +167,7 @@ To try trips without editing `main.cpp`, every `s.trip` line also works on the c
 | `force_model.cuh`, `full_ephem.cuh` | the pull on the ship, and where the bodies are at a time |
 | `ship_engine.h`, `body_sum.*`, `flight.*`, `parallel.*` | the engine and the ship's mass, the same pull on the CPU with AVX2 / AVX-512, a flight in it, and work on all cores |
 | `nbody.cu`, `ephemeris.*`, `solar_system_data.*` | the 29-body physics on the GPU, the bodies files, the start data |
-| `app.cpp`, `renderer.*`, `viewer_route.*`, `route_files.*` | the viewer, and the route files it reads |
+| `app.cpp`, `renderer.*`, `viewer_route.*`, `viewer_clock.*`, `route_files.*` | the viewer, and the route files it reads |
 | `surface_maps.*`, `body_rotation.*` | the bodies' surface maps, and how each body is turned at a given time |
 | `headless.*`, `checks.*` | the command line and the numerical checks |
 
@@ -280,7 +280,7 @@ there is none, it says so.
 It opens after every SIM, and with VIEW. It plays the saved route over the bodies file.
 
 - **Route:** the thick bright red-orange line.
-- **Engine burns:** magenta. While playback is inside a burn, the title bar shows
+- **Engine burns:** magenta. While the camera sees the ship in a burn, the title bar shows
   `BURNING push`, `BURNING middle push`, `BURNING at the slingshot` or `BURNING brake` and the seconds left.
 - **Other routes:** dim cyan. These are the other plans that were solved in full physics and not chosen.
 - **Rings:** yellow at a push on the way, cyan at a slingshot, and faint ghosts of the start body at the push (dim blue) and
@@ -327,8 +327,8 @@ the whole flight takes about a minute.
 | F11 | full screen on the monitor the window is on, and back (`s.viewWindow`: "maximized" by default, "fullscreen" or "window" with `s.viewWindowWidth` x `s.viewWindowHeight`) |
 | Esc | quit |
 
-The title bar shows the trip, its pushes and slingshots, the time on screen in KST, the speed as a multiple of real time and
-the body everything is drawn around.
+The title bar shows the trip, its pushes and slingshots, the time at the camera in KST, the clock of the camera's target, the
+speed as a multiple of real time, how late the ship is seen and the body everything is drawn around.
 
 **Drawing frame.** By default (`s.viewFrame = "sun"`) every line of a trip between planets is drawn around the Sun, and every
 line of a trip at one planet around that planet: each point is the ship's position at that point's own time minus the body's
@@ -345,18 +345,25 @@ light grey. The moons that the trip starts from or goes to get one too.
 **True scale.** Every body is drawn as a ray-cast sphere with its real mean radius
 from the body file, in the same unit as the positions (Mm). Spheres have true depth,
 so an orbit line hides only where it really passes behind the body, and a low orbit
-shows its real clearance. Bodies and the ship are drawn at the same instant. Everything is drawn relative to the camera
+shows its real clearance. Everything is drawn relative to the camera
 target, computed in double precision, so close up there is no jitter (32-bit
 heliocentric positions would only resolve about 16 km).
 
-**Light delay** (on by default, L toggles, `s.viewLightDelay`): the picture shows the scene as
-its light reaches the camera, at the true time minus the camera's distance from its target over
-the speed of light (3 s at 900 Mm, 39 min from 700 million km above the Sun). Bodies, the ship,
-the lines and the markers are all drawn at that one instant, so the orbits stay exactly around their
-bodies and the ship stays on its line. An object at another distance from the camera would have
-a slightly different light time, but that moves it by at most v/c, about 1/10,000 of a radian:
-under a quarter of a pixel. The title clock stays the true time, and the title shows
-"light delay on" or "off".
+**The camera's target is the viewer's reference frame.** The camera stands still next to its target. Moving it around the
+target or zooming is a jump to another place at rest there, not a speed.
+
+- **Light delay** (on by default, L toggles, `s.viewLightDelay`): every object is seen where it was when the light that reaches
+  the camera now left it. With the camera at Earth, the ship's brake at Mars is seen 8.7 minutes after it happened (trip of
+  April 2027); with the camera at the ship it is seen at once, and Earth is the late one. The burn and orbit messages in the
+  title follow what is seen, and the title shows how late the ship is. Off: everything as it is now.
+- **The target's clock:** next to KST the title shows how far the clock of the camera's target is ahead of (+) or behind (-) the
+  clocks on Earth, both set to the same time at the departure. A clock runs slower the faster it moves and the deeper it is
+  in the pull of the bodies, by (v^2 / 2 + sum of GM / r) / c^2. A body's clock stands on its ground, the ship's is on board:
+  +0.036 s after 114 days to Mars, +5.4 s after 16 years to Triton. The Moon's gains 56 microseconds a day on
+  average, Mars's 488 (340 to 610).
+- **The lines stay fixed** to the body they are drawn around, whatever the target is. An object is drawn at the place it had
+  from that body when its light left, so bodies and the ship are always on their lines. Left out: the target's own speed v
+  turns the directions that light comes from by at most v / c, about a third of a pixel.
 
 Any saved route also opens with `--viewer --ephemeris FILE --out-dir DIR` (its bodies file and its folder). More options:
 `--playback-frame N`, `--focus BODY|ship`, `--frame BODY|target`, `--cam-distance MM`, `--speed N`, and for unattended checks
