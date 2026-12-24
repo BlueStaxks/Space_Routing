@@ -185,16 +185,6 @@ bool boundedStep(int n, const Vec& H, const Vec& g, int m, const Vec& G, const V
     return true;
 }
 
-// The speed far from a body that a flight at (r, v) from it goes to (after) or came from. Zero if it is bound.
-double3 farSpeed(double3 r, double3 v, double mu, bool after) {
-    const double w2 = dot(v, v) - 2 * mu / norm(r);
-    if (!(w2 > 0)) return { 0, 0, 0 };
-    const double3 h = cross(r, v), ev = (1 / mu) * cross(v, h) - unit(r);
-    const double e = norm(ev);
-    const double3 p = (1 / e) * ev, q = cross(unit(h), p);
-    return sqrt(w2) * ((after ? -1 / e : 1 / e) * p + sqrt(fmax(0.0, 1 - 1 / (e * e))) * q);
-}
-
 // A flattened body's potential in the direction p from it is -GM/r (1 + k/r^2). This is k (0: a round body).
 double flattening(const BodySum& F, int body, double3 p) {
     if (body != F.j2Body) return 0;

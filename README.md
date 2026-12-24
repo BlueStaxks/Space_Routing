@@ -41,6 +41,26 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 5. The route is saved in `out\bodies\<bodies file>\trip_<from>_<to>_...\` (`route_summary.txt` has every burn and
    slingshot with its time). Other settings get another folder.
 
+**The result text** (also in `route_summary.txt`) lists the flight in order of time:
+
+```
+  start orbit 100 km up around Earth, 1.44 h a round
+              tilted 25.4 degrees to Earth's equator, going round the way Earth turns
+  push        2027-01-03 09:00:00 KST, 618.60 s, 6495.25 m/s at Earth
+              from 100 km above 22.1 S 103.0 W, flying east (compass 77), to 1339 km above 2.5 S 52.4 W
+              direction: straight ahead along the flight all the time, speed around Earth 7.85 to 13.52 km/s
+              leaves Earth at 8.92 km/s. Along Earth's path around the Sun that is 3.42 ahead, 8.19 away from the Sun, 0.84 to the north
+```
+
+- The places are where the burn starts and ends: the height, and the latitude and longitude of the ground below the ship.
+  The compass shows which way the ship flies there: 0 is north, 90 east.
+- The push at the start always follows the flight and the brake always goes against it, so both turn with the orbit. A push on
+  the way keeps one direction in the sky: it is given against the ship's own path (ahead or back, toward or away from the
+  Sun, north or south) and as right ascension and declination.
+- `leaves` and `comes to` are the speed far away from the body, split up along that body's own path. North is the north side
+  of the planets' plane.
+- `fuel used` is the push, all pushes on the way and the brake added up, against `s.trip.maxTotalKms`.
+
 **Fuel.** `s.trip.maxTotalKms` is one limit for everything the engine does: the push out of the start orbit, all pushes on
 the way and the brake, added up in km/s. The search shares it out for the shortest flight: much at a slingshot, or nothing on
 the way and all of it at the two ends. The ship's mass stays the same, so 1 km/s costs the same at every burn.
