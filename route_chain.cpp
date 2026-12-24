@@ -826,6 +826,9 @@ bool RouteChain::finish(Log* log) {
         State s = fly(now.y);
         if (closeFrom(s, nullptr, held, 30, log)) now = std::move(s);
     }
+    // Where that does not close on the limits, the joints alone do, some m/s over the fuel. Then the least fuel nearby: to
+    // shorten the flight again would move the route on, and with it what the orbits and the ship's mass ask for.
+    for (int round = 0; round < 5 && close(log) && now.over() >= kKept && improve(true, 0.5, 40, log); round++) { weigh(); fitOrbits(log); }
     return close(log) && now.over() < kKept;
 }
 
