@@ -33,8 +33,9 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
    from the closest point of every body that meet at one push per leg, and then shortened: every date, direction, pass and
    push may move until the limits stop it. The shortest two are worked out to the end first.
 4. **Check** (`route_flight`). The route is flown again as one straight flight, from the start orbit through every burn and
-   slingshot into the target orbit and 10 times around it, and once more with half the steps. It counts only if the
-   fuel, every pass and the orbit are within what was asked for. If not, the next plan is tried.
+   slingshot into the target orbit and 10 times around it, and once more with half the time steps. The second flight is the
+   more accurate one: it is the one you see. The route counts only if the fuel, every pass and the orbit are within what was
+   asked for in both, and if both need the same pushes on the way (to 10 mm/s). If not, the next plan is tried.
    If no route is left, SIM says so and why: what the closest plan takes at every burn, then what would be enough. It
    searches first with more slingshots (up to 5) and the same fuel, and names them only if a route with them passes this
    check. Then it estimates how much fuel would be enough with the slingshots you set. It never changes your settings.

@@ -1,7 +1,7 @@
 // The general search, step by step:
 //   route finder    every order of slingshots with two-body arcs, all dates and pushes free (route_plan.h)
 //   full physics    its best plans in the 29-body model with timed burns, each made as short as the limits allow (route_chain.h)
-//   check           the shortest of them as one straight flight and some orbits, then again at half the steps (route_flight.h)
+//   check           the shortest of them as one straight flight and some orbits, then again at half the steps: that one is kept (route_flight.h)
 //   files           for the viewer; the other routes go along as dim lines
 #include "route_run.h"
 #include "body_rotation.h"
@@ -72,33 +72,35 @@ std::vector<int> chooseBest(const std::vector<Plan>& plans, int most) {
 // The check
 // ---------------------------------------------------------------------------------------------
 struct Checked {
-    FlownRoute one, half;                                  // the flight, and the same at half the steps
+    FlownRoute one, rough;                                 // the flight, and the same with steps twice as long
     double pushesDiffer = 0;                               // the most a push on the way differs between them, Mm/s
     std::vector<std::string> wrong;
     bool orbitFails = false;                               // the target orbit does not hold
 };
 
+constexpr double kPushesMayDiffer = 10e-9;                 // 1 cm/s
+
 Checked checkRoute(const RouteChain& C) {
     const Trip& t = C.trip;
     Checked c;
     Log log(true);
-    c.one = flyRoute(C, { 0.0015, 10240, 1.0 }, true, nullptr, log);
-    c.half = flyRoute(C, { 0.00075, 10240, 0.5 }, false, &c.one, log);
+    c.rough = flyRoute(C, { 0.0015, 10240, 1.0 }, false, nullptr, log);
+    c.one = flyRoute(C, { 0.00075, 10240, 0.5 }, true, &c.rough, log);
     const FlownRoute& r = c.one;
-    for (size_t k = 0; k < r.pushes.size(); k++) c.pushesDiffer = fmax(c.pushesDiffer, norm(r.pushes[k] - c.half.pushes[k]));
+    for (size_t k = 0; k < r.pushes.size(); k++) c.pushesDiffer = fmax(c.pushesDiffer, norm(r.pushes[k] - c.rough.pushes[k]));
     auto need = [&](bool ok, const std::string& what) { if (!ok) c.wrong.push_back(what); };
-    need(r.ok && c.half.ok, "a burn misses its goal");
+    need(r.ok && c.rough.ok, "a burn misses its goal");
     need(r.total() <= t.maxTotal, fmt("push, pushes on the way and brake are together %.3f m/s over the limit", 1e6 * (r.total() - t.maxTotal)));
     for (const RoutePass& p : r.passes) need(p.altitude >= t.lowestPass(p.body) - t.radius(p.body), std::string("the flight passes ") + kBodyNames[p.body] + " too low");
     need(r.nearestAlt > 0, r.nearest >= 0 ? std::string("the flight hits ") + kBodyNames[r.nearest] : "");
     // The first orbit within 20 km or 2% of the one asked for, and no crash on the later ones.
-    for (const FlownRoute* f : { &c.one, &c.half }) {
+    for (const FlownRoute* f : { &c.one, &c.rough }) {
         const double lo = f->lo1 + t.radius(t.to), hi = f->hi1 + t.radius(t.to);
         need(fabs(lo - t.toLow) < fmax(0.02, 0.02 * t.toLow) && fabs(hi - t.toHigh) < fmax(0.02, 0.02 * t.toHigh), fmt("the orbit does not hold: its first round is %.0f x %.0f km", f->lo1 * 1e3, f->hi1 * 1e3));
         need(f->lo > 0, "the ship comes down on the target");
         c.orbitFails = f->ok && !c.wrong.empty() && (f->lo <= 0 || c.wrong[0].rfind("the orbit", 0) == 0);
     }
-    need(c.pushesDiffer < 10e-9, "half the steps give other pushes");   // 1 cm/s
+    need(c.pushesDiffer < kPushesMayDiffer, "half the time steps give other pushes");
     return c;
 }
 
@@ -130,7 +132,8 @@ public:
         if (corrections) say("; %d more under 5 mm/s only correct the aim", corrections);
         say("\n");
         if (r.nearest >= 0) say("  lowest flight over any other body: %s, %.0f km\n", kBodyNames[r.nearest], r.nearestAlt * 1e3);
-        say("  half the step sizes: the pushes on the way differ by at most %.4f mm/s, the first orbit is %.1f to %.1f km\n", c.pushesDiffer * 1e9, c.half.lo1 * 1e3, c.half.hi1 * 1e3);
+        say("  %-11s flown twice, the second time with half the time steps (shown here): the pushes on the way differ by at most %.4f mm/s (%g allowed), the first orbit by %.1f km\n", "accuracy",
+            c.pushesDiffer * 1e9, kPushesMayDiffer * 1e9, fmax(fabs(r.lo1 - c.rough.lo1), fabs(r.hi1 - c.rough.hi1)) * 1e3);
     }
 
 private:
