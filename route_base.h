@@ -47,7 +47,8 @@ public:
     // Coasts with the step rule until exactly tEnd (either direction).
     // track: the start, then every step at least trackEvery seconds after the last kept one, then the end.
     void coast(double tEnd, Track* track = nullptr, double trackEvery = 0);
-    // Engine on for dur seconds (either sign) in equal steps of at most stepMax. track: every tenth step and the last.
+    // Engine on for dur seconds (either sign), each part of the burn (Engine::parts) in equal steps of at most stepMax.
+    // track: every tenth step and the last.
     void burn(const Engine& e, double dur, double stepMax, Track* track = nullptr);
     double3 bodyPos(int j) { return bodies().pos(j); }
 
@@ -60,10 +61,11 @@ ShipState fly(const BodySum& F, const ShipState& s, double tEnd, double eta, dou
 
 // A burn along the velocity takes time, in which the planet pulls it back, so it gives less than an instant
 // push of the same size. Both from a circular orbit (radius r around mu), two bodies; the brake into the orbit
-// is the same flown backwards. instantPush: the instant push that gives the same speed far out as a burn of dv
-// at acceleration acc. timedPush: the burn that replaces an instant push of dv. (Mm, s)
-double instantPush(double mu, double r, double dv, double acc);
-double timedPush(double mu, double r, double dv, double acc);
+// is the same flown backwards. instantPush: the instant push that gives the same speed far out as a burn of dv.
+// timedPush: the burn that replaces an instant push of dv. (Mm, s)
+// given: what the ship has given in all when it is in that orbit (before a push out of it, after a brake into it).
+double instantPush(double mu, double r, double dv, const ShipEngine& ship, double given, bool brake);
+double timedPush(double mu, double r, double dv, const ShipEngine& ship, double given, bool brake);
 
 // ---------------------------------------------------------------------------------------------
 // Directions

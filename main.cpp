@@ -38,8 +38,6 @@ static RunSettings settings() {
     s.trip.toOrbitKm = 500;                                 // target orbit, lowest altitude, km
     s.trip.fromOrbitHighKm = 0;                             // highest altitude, km. 0 = a round orbit, or if the fuel is not enough for that,
     s.trip.toOrbitHighKm = 0;                               //   stretched as far as needed: the target orbit first, then the start orbit
-    s.trip.maxTotalKms = 14;                                // the fuel, as km/s: push out of the start orbit + all pushes on the way + brake into the
-                                                            //   target orbit. The search decides how to share it for the shortest flight
     s.trip.departureWindow = "2027-01-01,2027-12-31";       // departure dates searched (UTC), from 2026-01-01 on
     s.trip.slingshots = "auto";                             // "auto", "none", or the planets that may be used: "Venus,Earth" (at one planet: its moons)
     s.trip.minSlingshots = 0;                               // 1: only routes with a slingshot, even if a direct flight is shorter
@@ -49,7 +47,14 @@ static RunSettings settings() {
     s.trip.effort = 1;                                      // 3 = the route finder tries three times as many routes
     s.trip.solve = 6;                                       // so many of its best plans are solved in full physics
 
-    s.engineAccelMs2 = 10.5;                                // engine acceleration, m/s^2, constant, no mass loss (1 to 100)
+    // The ship. Its fuel is the limit for everything the engine does: push out of the start orbit + all pushes on the way + brake
+    // into the target orbit. The search decides how to share it for the shortest flight. The ship gets lighter as it burns it.
+    // 80% fuel at an Isp of 900 s gives 14.2 km/s in all (70%: 10.6, 85%: 16.7, 90%: 20.3).
+    s.ship.startTons = 5000;                                // the whole ship at the start, with full tanks, tons
+    s.ship.fuelPercent = 80;                                // so much of that is fuel (at most 99); the rest is the empty ship and its cargo
+    s.ship.ispSeconds = 900;                                // nuclear thermal engine: 900. The best chemical ones: 450
+    s.ship.thrustMN = 52.5;                                 // thrust, constant. On 5000 tons: 10.5 m/s^2, 1.07 G; more as the ship gets lighter
+    s.ship.maxG = 4;                                        // the engine is throttled so that the crew never feels more than this; 0 = no limit
     s.rebuildBodies = false;                                // true: simulate the bodies again even if a saved file covers the span
 
     // Viewer at start (keys change them while it runs: [ ] R Space H L V B F11; camera E M A(Mars) J(Jupiter) G(Saturn) N(Titan) U(Sun)
@@ -92,6 +97,7 @@ int main(int argc, char** argv) {
         if (cli.mode == "sim") s.mode = RunMode::SIM;
         else if (cli.mode == "view") s.mode = RunMode::VIEW;
         for (const std::string& line : cli.trip) if (!setTripLine(s.trip, line)) { printf("--trip %s: s.trip has no such line\n", line.c_str()); return 2; }
+        for (const std::string& line : cli.ship) if (!setShipLine(s.ship, line)) { printf("--ship %s: s.ship has no such line\n", line.c_str()); return 2; }
         return runFromSettings(s, &cli);
     }
     if (cli.generate) {

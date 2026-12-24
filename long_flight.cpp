@@ -4,8 +4,8 @@
 
 // A pull g that changes in the time T leaves an error of about g h (h / T)^8 in the ship's speed after a step h. T is the
 // time in which the ship, falling and flying, gets as far as the body is away.
-double LongFlight::ruleStep(double thrust) const {
-    double most = 0;
+double LongFlight::ruleStep(double thrust, double growth) const {
+    double most = thrust * pow(growth, 8);                 // (the thrust changes in the time 1 / growth)
     for (int j = 0; j < F.numBodies; j++) {
         const double gm = F.c.gm[j];
         if (!(gm > 0)) continue;
@@ -38,7 +38,7 @@ void LongFlight::step(double h, const Engine* e) {
         r = s.r + h * r; v = s.v + h * v;
         if (k > 0) F.sample(s.t + kC[k] * h, bodies);
         dr[k] = v; dv[k] = F.accel(bodies, r, v);
-        if (e) dv[k] += e->sgn * e->acc * (e->body >= 0 ? unit(v - bodies.vel(e->body)) : e->dir);
+        if (e) dv[k] += e->sgn * e->accAt(bodies.t) * (e->body >= 0 ? unit(v - bodies.vel(e->body)) : e->dir);
     }
     double3 r{ 0, 0, 0 }, v{ 0, 0, 0 };
     for (int k = 0; k < kStages; k++) if (kB[k] != 0) { r += kB[k] * dr[k]; v += kB[k] * dv[k]; }
@@ -51,18 +51,30 @@ void LongFlight::arriveAt(double t) {
     F.sample(t, bodies);
 }
 
-int LongFlight::burnSteps(const Engine& e, double dur) const {
-    return std::max(4, (int)ceil(fabs(dur) / ruleStep(e.acc)));
+void LongFlight::burnSteps(const Engine& e, double dur, int (&n)[2]) const {
+    double part[2];
+    e.parts(s.t, dur, part);
+    const double thrust = fmax(e.accAt(s.t), e.accAt(s.t + dur)), growth = e.growth > 0 ? e.growth * thrust / e.acc : 0, h = ruleStep(thrust, growth);
+    for (int k = 0; k < 2; k++) n[k] = std::max(4, (int)ceil(fabs(part[k]) / h));   // (one that is 0 here may not be in a flight close by)
 }
 
-void LongFlight::burn(const Engine& e, double dur, int n) {
-    if (dur == 0) return;
+void LongFlight::burn(const Engine& e, double dur, const int (&n)[2]) {
+    double part[2];
+    e.parts(s.t, dur, part);
     const double end = s.t + dur;
-    for (int i = 0; i < n; i++) step(dur / n, &e);
-    arriveAt(end);
+    for (int k = 0; k < 2; k++) {
+        if (part[k] == 0) continue;
+        const double to = k == 0 && part[1] != 0 ? s.t + part[0] : end;
+        for (int i = 0; i < n[k]; i++) step(part[k] / n[k], &e);
+        arriveAt(to);
+    }
 }
 
-void LongFlight::burn(const Engine& e, double dur) { burn(e, dur, burnSteps(e, dur)); }
+void LongFlight::burn(const Engine& e, double dur) {
+    int n[2];
+    burnSteps(e, dur, n);
+    burn(e, dur, n);
+}
 
 bool LongFlight::coast(double tEnd, int maxSteps) {
     Steps taken;
@@ -70,13 +82,13 @@ bool LongFlight::coast(double tEnd, int maxSteps) {
 }
 
 bool LongFlight::burnAndCoast(const Engine& e, double dur, double tEnd, int maxSteps, Steps& taken) {
-    taken.burn = burnSteps(e, dur);
+    burnSteps(e, dur, taken.burn);
     taken.coast.clear();
     burn(e, dur, taken.burn);
     const double whole = tEnd - s.t;
     while (s.t != tEnd) {
         if ((int)taken.coast.size() == maxSteps) return false;
-        const double left = tEnd - s.t, h = ruleStep(0);
+        const double left = tEnd - s.t, h = ruleStep(0, 0);
         const bool last = !(fabs(left) > h);
         const double now = last ? left : copysign(h, left);
         taken.coast.push_back(now / whole);

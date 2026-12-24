@@ -7,6 +7,7 @@ struct CliOptions {
     bool runSettings = false; // --run-settings: run the main.cpp SETTINGS block (SIM/VIEW) with the next two overriding it
     std::string mode;         // --mode sim|view
     std::vector<std::string> trip;   // --trip NAME=VALUE: a line of s.trip, for example from=Mars
+    std::vector<std::string> ship;   // --ship NAME=VALUE: a line of s.ship, for example fuelPercent=85
 
     // Viewer
     std::string outDir = "out/";              // --out-dir DIR: the route to show; where the checks write

@@ -49,8 +49,15 @@ void Flight::coast(double tEnd, Track* track, double trackEvery) {
 }
 
 void Flight::burn(const Engine& e, double dur, double stepMax, Track* track) {
-    equalSteps(&e, dur, stepMax, [&](int i, bool last) { if (track && (i % 10 == 9 || last)) track->push_back(state()); });
-    if (track && dur != 0) track->back().t = state().t;    // the exact end, not the sum of the steps
+    double part[2];
+    const double end = state().t + dur;
+    e.parts(state().t, dur, part);
+    for (int k = 0; k < 2; k++) {
+        if (part[k] == 0) continue;
+        equalSteps(&e, part[k], stepMax, [&](int i, bool last) { if (track && (i % 10 == 9 || last)) track->push_back(state()); });
+        if (k == 1 || part[1] == 0) setTime(end);
+        if (track) track->back().t = state().t;            // the exact end, not the sum of the steps
+    }
 }
 
 ShipState fly(const BodySum& F, const ShipState& s, double tEnd, double eta, double hMax, Track* track, double trackEvery) {
@@ -62,27 +69,29 @@ ShipState fly(const BodySum& F, const ShipState& s, double tEnd, double eta, dou
 // ---------------------------------------------------------------------------------------------
 // Burns from a circular orbit
 // ---------------------------------------------------------------------------------------------
-double instantPush(double mu, double r, double dv, double acc) {
+double instantPush(double mu, double r, double dv, const ShipEngine& ship, double given, bool brake) {
     struct P { double x, y, u, v; };                       // in the orbit's plane
-    auto rate = [&](const P& p) {
-        const double d2 = p.x * p.x + p.y * p.y, g = -mu / (d2 * sqrt(d2)), a = acc / sqrt(p.u * p.u + p.v * p.v);
-        return P{ p.u, p.v, g * p.x + a * p.u, g * p.y + a * p.v };
+    // By what the engine has given since the orbit (now), not by time.
+    auto rate = [&](const P& p, double now) {
+        const double d2 = p.x * p.x + p.y * p.y, dt = 1 / ship.accAt(brake ? given - now : given + now), g = -mu / (d2 * sqrt(d2)) * dt, a = 1 / sqrt(p.u * p.u + p.v * p.v);
+        return P{ dt * p.u, dt * p.v, g * p.x + a * p.u, g * p.y + a * p.v };
     };
     auto plus = [](const P& p, double h, const P& k) { return P{ p.x + h * k.x, p.y + h * k.y, p.u + h * k.u, p.v + h * k.v }; };
     const double vc = sqrt(mu / r);
     P p{ r, 0, 0, vc };
-    const int n = (int)ceil(dv / acc / 5.0);               // RK4, steps of at most 5 s
-    const double h = dv / acc / n;
+    const int n = (int)ceil(dv / ship.accAt(brake ? given - dv : given) / 5.0);   // RK4, steps of at most 5 s
+    const double h = dv / n;
     for (int i = 0; i < n; i++) {
-        const P a = rate(p), b = rate(plus(p, h / 2, a)), c = rate(plus(p, h / 2, b)), d = rate(plus(p, h, c));
+        const double x = i * h;
+        const P a = rate(p, x), b = rate(plus(p, h / 2, a), x + h / 2), c = rate(plus(p, h / 2, b), x + h / 2), d = rate(plus(p, h, c), x + h);
         p = plus(plus(plus(plus(p, h / 6, a), h / 3, b), h / 3, c), h / 6, d);
     }
     const double energy = 0.5 * (p.u * p.u + p.v * p.v) - mu / sqrt(p.x * p.x + p.y * p.y);
     return sqrt(fmax(0.0, 2 * (energy + mu / r))) - vc;
 }
-double timedPush(double mu, double r, double dv, double acc) {
+double timedPush(double mu, double r, double dv, const ShipEngine& ship, double given, bool brake) {
     double t = dv;
-    for (int i = 0; i < 50; i++) t += dv - instantPush(mu, r, t, acc);
+    for (int i = 0; i < 50; i++) t += dv - instantPush(mu, r, t, ship, given, brake);
     return t;
 }
 

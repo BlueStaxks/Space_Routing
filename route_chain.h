@@ -11,6 +11,9 @@
 // and per leg the part of its time at which its deep-space push comes. The two arcs of a leg must meet there (3
 // joints); the difference of their speeds is the push. A push of a few minutes in deep space moves the ship like an
 // instant one at its middle, so only the burns near a body are flown as burns here.
+//
+// How fast a burn is depends on the fuel burned before it. While the solver moves the unknowns, each burn starts with the
+// tanks as they were found last (`given`); weigh() brings them up to date, and that is done until it changes nothing more.
 #include "long_flight.h"
 #include "route_plan.h"
 #include "route_trip.h"
@@ -46,10 +49,17 @@ public:
     bool solveRoughly(route::Log* log = nullptr);
     // Then under all forces, as short as the limits allow, to the last m/s.
     bool solveFinely(const BodySum& all, route::Log* log = nullptr);
+    // After solveFinely: the same with this much fuel more left over (Mm/s). A push on the way that comes soon after a body
+    // takes a little more as a burn than in an instant, which only the check flight shows. False if that does not fit; the
+    // route then stays as it was.
+    bool spareFuel(double more, route::Log* log = nullptr);
 
     // Shapes the start and the target orbit so that they have the low and the high point asked for as they are flown, with
     // the pull of the moons and the Sun. The joints open a little.
     void fitOrbits(route::Log* log = nullptr);
+    // Brings the ship's mass at every burn up to date with the burns before it. The joints open a little. Returns the most
+    // that changed (Mm/s given until then).
+    double weigh();
     // Closes the joints (to 10 m). False if they do not close.
     bool close(route::Log* log = nullptr);
     // Goes to the shortest flight nearby that keeps the limits; ends when two steps in a row gain less than `enough`
@@ -65,8 +75,10 @@ public:
     // The ship at a body's own time: at ignition (start), at the closest point (slingshot), at cutoff (target).
     // own: the body's unknowns.
     ShipState shipAt(int node, const double* own) const;
-    // The burn at a body: its engine and how long it runs. A slingshot's is centred on the closest point.
-    double burnAt(int node, const double* own, Engine& e) const;
+    // The burn at a body: its engine, and how long it runs before and after the body's own time. At a slingshot half of the
+    // push is given before the closest point; at the start and the target half of it before the low point of the orbit.
+    struct Burn { Engine e; double before = 0, after = 0; double time() const { return before + after; } };
+    Burn burnAt(int node, const double* own) const;
     // Flies from a body's own time to tEnd: the burn, then coasting (or both backwards). With the steps in `steps`, or, if
     // there are none, puts there what it took.
     ShipState arc(int node, const double* own, bool forward, double tEnd, LongFlight::Steps& steps) const;
@@ -80,10 +92,12 @@ public:
     std::vector<Axes> axes;
     struct OrbitFit { double low = 0, speed = 0; };   // added to the low point and the speed there
     OrbitFit fit[2];                           // of the start and the target orbit (fitOrbits)
+    std::vector<double> given;                 // per body: what the ship has given before the burn there, Mm/s; target: with the brake
     std::vector<char> noPush;                  // per leg, then per slingshot: its push on the way is held at 0
     double tolerance = 1e-7;                   // of the arcs (LongFlight)
     double smooth = 50e-6;                     // pushes on the way are rounded off below about this size (Mm/s)
     double margin = 0.2;                       // stay this much inside the limits (m/s, km)
+    double spare = 0;                          // and this much more inside the fuel (Mm/s)
     State now;
 
 private:
@@ -101,6 +115,7 @@ private:
     double grain() const { return fmin(1.0, now.flight / (100 * 86400.0)); }   // hours that count: 1, less on a flight of some days
     void aimEnd(int node, double3 far);
     void sum(State& s) const;                  // joints and limits from the arcs
+    bool finish(route::Log* log);              // solveFinely's last bit
     std::vector<int> heldRows() const;
     bool choosePushes(double small, route::Log* log);
     std::vector<double> goalSlope(const Shape& d, int NJ, bool leastFuel) const;

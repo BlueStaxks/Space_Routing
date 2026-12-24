@@ -3,17 +3,9 @@
 // flights take negative steps. The bodies' states and the pull at the current point are kept between steps, so
 // nothing is computed twice. route_base.h adds the step rule.
 #include "body_sum.h"
+#include "ship_engine.h"
 #include <algorithm>
 #include <cmath>
-
-// Constant engine acceleration: along a fixed direction, or along (sgn +1) or against (sgn -1) the
-// velocity relative to one body.
-struct Engine {
-    double acc = 0;
-    int body = -1;             // -1: fixed direction dir
-    double sgn = 1;
-    double3 dir = { 0, 0, 0 };
-};
 
 class ShipFlight {
 public:

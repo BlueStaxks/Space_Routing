@@ -2,7 +2,7 @@
 
 CUDA + OpenGL solar-system simulator (29 bodies, 1.5 post-Newtonian forces) with a
 route search: from an orbit around any planet or moon to an orbit around any other,
-within the fuel you set (push, pushes on the way and brake together, in km/s). Slingshots
+within the fuel your ship carries. The ship gets lighter as it burns it. Slingshots
 on the way are found by the search itself. You set the trip at the top of `main.cpp` and press Ctrl+F5: see
 [Any trip](#any-trip).
 
@@ -14,8 +14,12 @@ s.trip.from = "Moon";                     // any planet or moon
 s.trip.to = "Jupiter";
 s.trip.fromOrbitKm = 100;                 // lowest altitude of the start orbit, km
 s.trip.toOrbitKm = 5000;                  // lowest altitude of the target orbit, km
-s.trip.maxTotalKms = 12.25;               // the fuel, as km/s: push + all pushes on the way + brake
 s.trip.departureWindow = "2027-01-01,2027-12-31";
+s.ship.startTons = 5000;                  // the whole ship at the start, with full tanks
+s.ship.fuelPercent = 80;                  // so much of that is fuel: 4000 t, and 1000 t arrive
+s.ship.ispSeconds = 900;                  // nuclear thermal engine
+s.ship.thrustMN = 52.5;                   // 1.07 G at the start, more as the ship gets lighter
+s.ship.maxG = 4;                          // but never more than this
 ```
 
 The other lines (highest altitudes, which planets may give a slingshot, how many, the lowest pass, the longest
@@ -35,7 +39,8 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 4. **Check** (`route_flight`). The route is flown again as one straight flight, from the start orbit through every burn and
    slingshot into the target orbit and 10 times around it, and once more with half the time steps. The second flight is the
    more accurate one: it is the one you see. The route counts only if the fuel, every pass and the orbit are within what was
-   asked for in both, and if both need the same pushes on the way (to 10 mm/s). If not, the next plan is tried.
+   asked for in both, and if both need the same pushes on the way (to 10 mm/s). If only the fuel is over, mostly by a little,
+   the route is solved again with that much to spare. Else the next plan is tried.
    If no route is left, SIM says so and why: what the closest plan takes at every burn, then what would be enough. It
    searches first with more slingshots (up to 5) and the same fuel, and names them only if a route with them passes this
    check. Then it estimates how much fuel would be enough with the slingshots you set. It never changes your settings.
@@ -45,12 +50,13 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 **The result text** (also in `route_summary.txt`) lists the flight in order of time:
 
 ```
-  start orbit 100 km up around Earth, 1.44 h a round
-              tilted 25.4 degrees to Earth's equator, going round the way Earth turns
-  push        2027-01-03 09:00:00 KST, 618.60 s at 1.07 G, 6495.25 m/s at Earth
-              from 100 km above 22.1 S 103.0 W, flying east (compass 77), to 1339 km above 2.5 S 52.4 W
-              direction: straight ahead along the flight all the time, speed around Earth 7.85 to 13.52 km/s
-              leaves Earth at 8.92 km/s. Along Earth's path around the Sun that is 3.42 ahead, 8.19 away from the Sun, 0.84 to the north
+  start orbit 185 km up around Earth, 1.47 h a round
+              tilted 24.7 degrees to Earth's equator, going round the way Earth turns
+  push        2027-01-03 19:14:53 KST, 439.73 s at 1.07 to 2.25 G, 6535.73 m/s at Earth
+              from 185 km above 19.1 S 107.3 E, flying east (compass 74), to 725 km above 5.2 S 143.2 E
+              direction: straight ahead along the flight all the time, speed around Earth 7.80 to 13.95 km/s
+              fuel: 2615.6 t burned, 1384.4 t left; the ship weighs 5000.0 t before and 2384.4 t after
+              leaves Earth at 9.07 km/s. Along Earth's path around the Sun that is 3.53 ahead, 8.31 away from the Sun, 0.85 to the north
 ```
 
 - The places are where the burn starts and ends: the height, and the latitude and longitude of the ground below the ship.
@@ -58,15 +64,33 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 - The push at the start always follows the flight and the brake always goes against it, so both turn with the orbit. A push on
   the way keeps one direction in the sky: it is given against the ship's own path (ahead or back, toward or away from the
   Sun, north or south) and as right ascension and declination.
-- The G force is what the crew feels: the engine's acceleration (`s.engineAccelMs2`; 9.81 m/s^2 is 1 G). It is the same at
-  every burn, as the ship's mass stays the same. Between the burns, slingshots too, the crew is weightless.
+- The G force is what the crew feels: thrust divided by the ship's mass (9.81 m/s^2 is 1 G), at the begin and at the end of the
+  burn. Between the burns, slingshots too, the crew is weightless.
+- `fuel` is what the burn takes out of the tanks, what is left in them, and the weight of the whole ship.
 - `leaves` and `comes to` are the speed far away from the body, split up along that body's own path. North is the north side
   of the planets' plane.
-- `fuel used` is the push, all pushes on the way and the brake added up, against `s.trip.maxTotalKms`.
+- `fuel used` is the push, all pushes on the way and the brake added up, in tons and in km/s.
 
-**Fuel.** `s.trip.maxTotalKms` is one limit for everything the engine does: the push out of the start orbit, all pushes on
-the way and the brake, added up in km/s. The search shares it out for the shortest flight: much at a slingshot, or nothing on
-the way and all of it at the two ends. The ship's mass stays the same, so 1 km/s costs the same at every burn.
+**The ship and its fuel.** The fuel on board (`s.ship.fuelPercent` of `s.ship.startTons`) is one limit for everything the engine
+does: the push out of the start orbit, all pushes on the way and the brake. The search shares it out for the shortest flight:
+much at a slingshot, or nothing on the way and all of it at the two ends. With the exhaust at a steady speed of
+Isp x 9.80665 m/s, a ship that burns all its fuel changes its speed by
+
+    exhaust speed x ln(mass with full tanks / mass with empty tanks)
+
+in all, however the burns are split. For Isp 900 s and 80% fuel that is 8.83 km/s x ln(5) = 14.2 km/s; SIM prints it in its first
+line. Every km/s more costs more fuel than the one before:
+
+| `fuelPercent` | 50 | 60 | 70 | 75 | 80 | 85 | 90 | 95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| km/s in all, Isp 900 | 6.1 | 8.1 | 10.6 | 12.2 | 14.2 | 16.7 | 20.3 | 26.4 |
+| km/s in all, Isp 450 | 3.1 | 4.0 | 5.3 | 6.1 | 7.1 | 8.4 | 10.2 | 13.2 |
+
+The first tons of fuel have to move the rest of it, so the first km/s takes 536 t and the last one 120 t on a ship of 5000 t. The
+thrust stays the same, so the ship speeds up faster as it gets lighter: 1.07 G with full tanks and 5.35 G with empty ones,
+if `s.ship.maxG` did not hold it at 4. There the engine is throttled: it then uses less fuel a second and burns a little longer for the same speed.
+What counts for the route is only thrust / mass, so a ship of half the weight with half the thrust flies the same way. The ship has one
+stage: it drops no empty tanks.
 
 **Orbits.** With a highest altitude of 0 the orbit is round if the fuel is enough for that. Around a giant planet it often
 is not: a round orbit 5000 km above Jupiter takes a brake of 17.7 km/s. Then the orbit keeps its low point and is stretched
@@ -87,45 +111,47 @@ planet's moons (`"auto"`: the big ones; a list may name any), flights take days,
 moons' months, and the viewer draws every line around the planet. An orbit around the planet itself has to stay inside the
 orbit of the moon at the other end.
 
-**What it is not (yet).** The route it keeps is the shortest one it found, not a proven best. The model has no air, one
-constant engine acceleration (`s.engineAccelMs2`) and no loss of mass, and only Saturn's flattening.
+**What it is not (yet).** The route it keeps is the shortest one it found, not a proven best. The model has no air, a ship of one
+stage whose engine starts and stops in an instant, no fuel lost on the way (hydrogen boils off over months), and only Saturn's
+flattening.
 
-**Tested trips.** All with departures in 2027, and all passed the check. `maxTotalKms` is the fuel that was allowed; every
-route used all of it.
+**Tested trips.** All with departures in 2027 and the ship above (5000 t, Isp 900 s, 52.5 MN, at most 4 G) with another
+`fuelPercent` where the table says so, and all passed the check. Every route used all of its fuel. Trips that only just have
+enough fuel may be found with one amount and not with a slightly larger one.
 
-| trip | `maxTotalKms` | slingshots found | orbit stretched to, km | flight |
+| trip | `fuelPercent` | slingshots found | orbit stretched to, km | flight |
 | --- | --- | --- | --- | --- |
-| Callisto 100 km to Io 500 km, as shipped | 14 | none, direct | round | 1.66 days |
-| the same, at most 2 slingshots | 5.2 | Ganymede, Europa | Io 500 x 784 | 14.18 days |
-| the same, no slingshots | 5.4 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 3.46 days |
-| Moon 100 km to Jupiter 5000 km | 12.25 | Earth | Jupiter 5000 x 417742 | 453.9 days |
-| the same | 9 | Earth | Jupiter 5000 x 1877728 | 465.5 days |
-| the same | 3 | Earth, Mars, Earth | Moon 100 x 22877; Jupiter 5000 x 2103603 | 1956.3 days |
-| Moon 100 km to Io 100 km | 14 | Earth | round | 540.4 days |
-| Earth 185 km to the Moon 100 km | 4.33 | none, direct | round | 2.05 days |
-| Moon 100 km to Earth 300 km | 12.25 | none, direct | round | 0.52 days |
-| Earth 185 km to Mercury 300 km | 12.25 | Venus | Mercury 300 x 1177 | 174.6 days |
-| Earth 185 km to Venus 300 km | 12.25 | none, direct | round | 142.4 days |
-| Earth 185 km to Mars 300 km | 12.25 | none, direct | round | 130.2 days |
-| Mars 300 km to Earth 300 km | 12.25 | none, direct | round | 217.5 days |
-| Earth 185 km to Jupiter 5000 km | 10.05 | none, direct | Jupiter 5000 x 831808 | 636.5 days |
-| Earth 185 km to Saturn 5000 km | 12.25 | none, direct | Saturn 5000 x 257676 | 1234.9 days |
-| Earth 185 km to Titan 1000 km | 12.25 | none, direct | round | 1433.4 days |
-| Saturn 5000 km to Earth 300 km | 12.25 | none, direct | Saturn 5000 x 444247 | 1047.2 days |
-| Io 100 km to Earth 300 km | 12.75 | none, direct | Earth 300 x 26648 | 613.5 days |
-| Ganymede 100 km to Titan 1000 km | 12.25 | none, direct | round | 1893.2 days |
-| Titan 1000 km to the Moon 100 km | 12.25 | Earth | round | 1548.2 days |
-| Io 100 km to Europa 100 km | 5.3 | none, direct | round | 0.70 days |
-| Io 100 km to Jupiter 5000 km | 14 | none, direct | Jupiter 5000 x 69370 | 0.33 days |
-| Jupiter 5000 km to Io 200 km | 16.5 | none, direct | Jupiter 5000 x 51175 | 0.30 days |
-| Titan 1000 km to Rhea 100 km | 10 | none, direct | round | 1.24 days |
-| Titania 100 km to Miranda 20 km | 14 | none, direct | round | 0.46 days |
-| Neptune 5000 km to Triton 200 km | 14 | none, direct | round | 0.43 days |
+| Callisto 100 km to Io 500 km, as shipped | 80 | none, direct | round | 1.64 days |
+| the same, at most 2 slingshots | 45 | Ganymede, Europa | round | 7.73 days |
+| the same, no slingshots | 46 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 3.41 days |
+| Moon 100 km to Jupiter 5000 km | 80 | Earth | Jupiter 5000 x 250832 | 446.9 days |
+| the same | 64 | Earth | Jupiter 5000 x 1808910 | 465.7 days |
+| Moon 100 km to Io 100 km | 80 | Earth | round | 526.2 days |
+| Earth 185 km to the Moon 100 km | 39 | none, direct | round | 2.00 days |
+| Moon 100 km to Earth 300 km | 80 | none, direct | round | 0.45 days |
+| Earth 185 km to Mercury 300 km | 80 | Venus | round | 169.5 days |
+| Earth 185 km to Venus 300 km | 80 | none, direct | round | 133.7 days |
+| Earth 185 km to Mars 300 km | 80 | none, direct | round | 113.9 days |
+| Mars 300 km to Earth 300 km | 80 | none, direct | round | 125.8 days |
+| Earth 185 km to Jupiter 5000 km | 80 | none, direct | Jupiter 5000 x 234404 | 587.2 days |
+| Earth 185 km to Saturn 5000 km | 80 | none, direct | Saturn 5000 x 121000 | 1177.1 days |
+| Earth 185 km to Titan 1000 km | 80 | Saturn | round | 1018.0 days |
+| Earth 500 km to Oberon 500 km, up to 5 slingshots | 80 | Saturn | round | 4378.6 days |
+| Saturn 5000 km to Earth 300 km | 80 | none, direct | Saturn 5000 x 172923 | 1018.7 days |
+| Io 100 km to Earth 300 km | 80 | none, direct | Earth 300 x 4494 | 602.7 days |
+| Ganymede 100 km to Titan 1000 km | 80 | Saturn | round | 1578.1 days |
+| Titan 1000 km to the Moon 100 km | 80 | Earth | round | 1167.0 days |
+| Io 100 km to Europa 100 km | 45 | none, direct | round | 0.70 days |
+| Io 100 km to Jupiter 5000 km | 80 | none, direct | Jupiter 5000 x 65418 | 0.33 days |
+| Jupiter 5000 km to Io 200 km | 85 | none, direct | Jupiter 5000 x 46780 | 0.30 days |
+| Titan 1000 km to Rhea 100 km | 80 | none, direct | round | 0.93 days |
+| Titania 100 km to Miranda 20 km | 80 | none, direct | round | 0.45 days |
+| Neptune 5000 km to Triton 200 km | 80 | none, direct | round | 0.42 days |
 
-To try trips without editing `main.cpp`, every `s.trip` line also works on the command line:
+To try trips without editing `main.cpp`, every `s.trip` line also works on the command line with `--trip`, every `s.ship` line with `--ship`:
 
 ```powershell
-.\x64\Release\CudaRuntime1.exe --run-settings --mode sim --trip from=Mars --trip to=Earth --trip fromOrbitKm=300 --trip toOrbitKm=300
+.\x64\Release\CudaRuntime1.exe --run-settings --mode sim --trip from=Mars --trip to=Earth --trip fromOrbitKm=300 --trip toOrbitKm=300 --ship fuelPercent=85
 ```
 
 ## Where the code is
@@ -138,7 +164,7 @@ To try trips without editing `main.cpp`, every `s.trip` line also works on the c
 | `route_base.*`, `long_flight.*`, `dop853.h`, `solve.h`, `two_body.h` | what these share: flights and timed burns, 8th-order flights with long steps, the linear solver, two-body arcs |
 | `bodies_cpu.*` | the bodies files simulated on the CPU |
 | `force_model.cuh`, `full_ephem.cuh` | the pull on the ship, and where the bodies are at a time |
-| `body_sum.*`, `flight.*`, `parallel.*` | the same pull on the CPU with AVX2 / AVX-512, a flight in it, and work on all cores |
+| `ship_engine.h`, `body_sum.*`, `flight.*`, `parallel.*` | the engine and the ship's mass, the same pull on the CPU with AVX2 / AVX-512, a flight in it, and work on all cores |
 | `nbody.cu`, `ephemeris.*`, `solar_system_data.*` | the 29-body physics on the GPU, the bodies files, the start data |
 | `app.cpp`, `renderer.*`, `viewer_route.*`, `route_files.*` | the viewer, and the route files it reads |
 | `surface_maps.*`, `body_rotation.*` | the bodies' surface maps, and how each body is turned at a given time |
@@ -229,11 +255,10 @@ start where they really were.
 ## Change and run (Visual Studio)
 
 Open the solution, edit the SETTINGS block at the top of `main.cpp` and press Ctrl+F5. No command line is needed. The trip's
-own lines are in [Any trip](#any-trip), the others are:
+and the ship's own lines are in [Any trip](#any-trip), the others are:
 
 ```cpp
 s.mode = RunMode::SIM;                    // SIM: search, check, save, then show. VIEW: show what was saved for these settings
-s.engineAccelMs2 = 10.5;                  // engine acceleration, m/s^2 (1 to 100)
 s.rebuildBodies = false;                  // true: simulate the bodies again even if a saved file covers the span
 s.viewSpeed = 0;                          // multiple of real time; 0: the whole flight in about a minute
 s.viewParkedDays = 30;                    // days flown on in the target orbit after arrival (0 to 60; saved by SIM)

@@ -4,7 +4,7 @@ static double3 withThrust(double3 a, const Engine* e, const BodiesAt& b, double3
     if (!e) return a;
     double3 d = e->dir;
     if (e->body >= 0) d = unit(v - b.vel(e->body));
-    return a + (e->sgn * e->acc) * d;
+    return a + (e->sgn * e->accAt(b.t)) * d;
 }
 
 // a += d, and low: what the sum rounded off (to be added next time).

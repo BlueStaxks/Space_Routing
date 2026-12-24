@@ -120,6 +120,7 @@
     <ClInclude Include="route_base.h" />
     <ClInclude Include="body_sum.h" />
     <ClInclude Include="flight.h" />
+    <ClInclude Include="ship_engine.h" />
     <ClInclude Include="text.h" />
     <ClInclude Include="parallel.h" />
     <ClInclude Include="solve.h" />

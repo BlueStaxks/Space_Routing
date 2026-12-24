@@ -108,23 +108,39 @@ bool stretchOrbits(Trip& t, const double (&most)[2], const std::vector<std::func
     return false;
 }
 
-bool setTripLine(TripSettings& t, const std::string& line) {
+double Trip::timed(bool target, double push) const {
+    return route::timedPush(gm(target ? to : from), target ? toLow : fromLow, push, ship, target ? maxTotal : 0, target);
+}
+
+namespace {
+struct Line { const char* name; std::string* text = nullptr; double* number = nullptr; int* count = nullptr; };
+bool setLine(const std::vector<Line>& lines, const std::string& line) {
     const size_t eq = line.find('=');
     if (eq == std::string::npos) return false;
     const std::string name = line.substr(0, eq), value = line.substr(eq + 1);
-    const struct { const char* name; std::string* text; double* number; int* count; } lines[] = {
-        { "from", &t.from }, { "to", &t.to }, { "departureWindow", &t.departureWindow }, { "slingshots", &t.slingshots },
-        { "fromOrbitKm", nullptr, &t.fromOrbitKm }, { "fromOrbitHighKm", nullptr, &t.fromOrbitHighKm },
-        { "toOrbitKm", nullptr, &t.toOrbitKm }, { "toOrbitHighKm", nullptr, &t.toOrbitHighKm },
-        { "maxTotalKms", nullptr, &t.maxTotalKms },
-        { "lowestPassKm", nullptr, &t.lowestPassKm }, { "maxFlightYears", nullptr, &t.maxFlightYears }, { "effort", nullptr, &t.effort },
-        { "minSlingshots", nullptr, nullptr, &t.minSlingshots }, { "maxSlingshots", nullptr, nullptr, &t.maxSlingshots }, { "solve", nullptr, nullptr, &t.solve },
-    };
-    for (auto& l : lines) if (name == l.name) {
+    for (const Line& l : lines) if (name == l.name) {
         if (l.text) *l.text = value; else if (l.number) *l.number = atof(value.c_str()); else *l.count = atoi(value.c_str());
         return true;
     }
     return false;
+}
+}  // namespace
+
+bool setTripLine(TripSettings& t, const std::string& line) {
+    return setLine({
+        { "from", &t.from }, { "to", &t.to }, { "departureWindow", &t.departureWindow }, { "slingshots", &t.slingshots },
+        { "fromOrbitKm", nullptr, &t.fromOrbitKm }, { "fromOrbitHighKm", nullptr, &t.fromOrbitHighKm },
+        { "toOrbitKm", nullptr, &t.toOrbitKm }, { "toOrbitHighKm", nullptr, &t.toOrbitHighKm },
+        { "lowestPassKm", nullptr, &t.lowestPassKm }, { "maxFlightYears", nullptr, &t.maxFlightYears }, { "effort", nullptr, &t.effort },
+        { "minSlingshots", nullptr, nullptr, &t.minSlingshots }, { "maxSlingshots", nullptr, nullptr, &t.maxSlingshots }, { "solve", nullptr, nullptr, &t.solve },
+    }, line);
+}
+
+bool setShipLine(ShipSettings& ship, const std::string& line) {
+    return setLine({
+        { "startTons", nullptr, &ship.startTons }, { "fuelPercent", nullptr, &ship.fuelPercent }, { "ispSeconds", nullptr, &ship.ispSeconds },
+        { "thrustMN", nullptr, &ship.thrustMN }, { "maxG", nullptr, &ship.maxG },
+    }, line);
 }
 
 TripRequest readTrip(const RunSettings& s, const BodySet& start) {
@@ -146,15 +162,24 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     t.centre = centreOf(t.from, t.to);
 
     // Limits
-    if (!(T.maxTotalKms > 0 && T.maxTotalKms <= 200)) problem("trip.maxTotalKms must be above 0 and at most 200 km/s");
-    if (!(s.engineAccelMs2 >= 1 && s.engineAccelMs2 <= 100)) problem("engineAccelMs2 must be 1 to 100 m/s^2");
+    const ShipSettings& S = s.ship;
+    const double startAccel = S.thrustMN * 1e3 / S.startTons;   // m/s^2
+    if (!(S.startTons > 0)) problem("ship.startTons must be above 0");
+    else if (!(startAccel >= 1 && startAccel <= 100)) problem(fmt("ship.thrustMN %g: that gives a ship of %g t %.3g m/s^2 at the start; it must be 1 to 100", S.thrustMN, S.startTons, startAccel));
+    if (!(S.fuelPercent > 0 && S.fuelPercent <= kMostFuelPercent)) problem(fmt("ship.fuelPercent must be above 0 and at most %g", kMostFuelPercent));
+    if (!(S.ispSeconds >= 100 && S.ispSeconds <= 1e6)) problem("ship.ispSeconds must be 100 to 1000000");
+    if (!(S.maxG == 0 || S.maxG >= 0.1)) problem("ship.maxG must be 0 (no limit) or at least 0.1");
     if (!(T.lowestPassKm >= 10)) problem("trip.lowestPassKm must be at least 10 km");
     if (!(T.maxFlightYears >= 0 && T.maxFlightYears <= 60)) problem("trip.maxFlightYears must be 0 (automatic) to 60");
     if (!(T.effort >= 0.1 && T.effort <= 100)) problem("trip.effort must be 0.1 to 100");
     if (T.solve < 1 || T.solve > 50) problem("trip.solve must be 1 to 50");
     if (!(s.viewParkedDays >= 0 && s.viewParkedDays <= 60)) problem("viewParkedDays must be 0 to 60");
-    t.maxTotal = T.maxTotalKms * 1e-3;
-    t.acc = s.engineAccelMs2 * 1e-6;
+    t.startTons = S.startTons; t.fuelTons = S.startTons * S.fuelPercent / 100;
+    t.ship.first = startAccel * 1e-6;
+    t.ship.exhaust = S.ispSeconds * kStandardG;
+    t.ship.most = S.maxG > 0 ? S.maxG * kStandardG : 1e300;
+    t.maxTotal = kmsOfFuel(t.ship, S.fuelPercent) * 1e-3;
+    if (t.maxTotal > 0.2) problem(fmt("the ship's fuel would give it %.0f km/s in all; at most 200 can be flown here (ship.fuelPercent, ship.ispSeconds)", t.maxTotal * 1e3));
     t.passAltitude = T.lowestPassKm * 1e-3;
 
     // Slingshots
@@ -259,7 +284,7 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
         return sqrt(v * v + 2 * mu / low);
     };
     auto burn = [&](const Trip& o, int k, double speed) {  // from the orbit to that speed or back
-        return route::timedPush(o.gm(ownBody[k]), k ? o.toLow : o.fromLow, fmax(0.0, speed - (k ? o.targetSpeed() : o.startSpeed())), o.acc);
+        return o.timed(k == 1, fmax(0.0, speed - (k ? o.targetSpeed() : o.startSpeed())));
     };
     std::vector<std::function<double(const Trip&)>> ways;
     auto addWay = [&](double leave, double arrive) {
@@ -289,7 +314,7 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
         all += needs;
         least += fmt("%s %s %s an orbit of %s takes at least %.1f km/s", k ? " and to stop at" : "to leave", kBodyNames[body], k ? "in" : "from", orbit.c_str(), needs * 1e3);
     }
-    if (all > t.maxTotal) problem(fmt("trip.maxTotalKms %g is too small: ", T.maxTotalKms) + least + (highKm(0) > 0 || highKm(1) > 0 ? " (a more stretched orbit needs less: trip.fromOrbitHighKm, trip.toOrbitHighKm)" : ""));
+    if (all > t.maxTotal) problem(fmt("ship.fuelPercent %g is too small, it gives the ship %.2f km/s in all: ", S.fuelPercent, t.maxTotal * 1e3) + least + (highKm(0) > 0 || highKm(1) > 0 ? " (a more stretched orbit needs less: trip.fromOrbitHighKm, trip.toOrbitHighKm)" : ""));
 
     // A name for these settings
     auto add = [&](const char* key, const std::string& v) { q.settings += std::string(key) + " " + v + "\n"; };
@@ -297,7 +322,7 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     add("from", kBodyNames[t.from]); add("to", kBodyNames[t.to]);
     num("fromLowKm", (t.fromLow - t.radius(t.from)) * 1e3); num("fromHighKm", (t.fromHigh - t.radius(t.from)) * 1e3);
     num("toLowKm", (t.toLow - t.radius(t.to)) * 1e3); num("toHighKm", (t.toHigh - t.radius(t.to)) * 1e3);
-    num("maxTotalKms", T.maxTotalKms); num("engineAccelMs2", s.engineAccelMs2);
+    num("startTons", S.startTons); num("fuelPercent", S.fuelPercent); num("ispSeconds", S.ispSeconds); num("thrustMN", S.thrustMN); num("maxG", S.maxG);
     add("departureWindow", T.departureWindow); num("maxFlightYears", years);
     std::string passes; for (int p : t.passBodies) passes += (passes.empty() ? "" : ",") + std::string(kBodyNames[p]);
     add("slingshots", passes.empty() ? "none" : passes); num("minSlingshots", t.minPasses); num("maxSlingshots", t.maxPasses); num("lowestPassKm", T.lowestPassKm);
@@ -305,6 +330,6 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     unsigned h = 2166136261u;
     for (unsigned char c : q.settings) { h ^= c; h *= 16777619u; }
     std::string window = T.departureWindow; std::replace(window.begin(), window.end(), ',', '_');
-    q.folder = fmt("trip_%s%g_%s%g_total%g_%s_%08x", kBodyNames[t.from], T.fromOrbitKm, kBodyNames[t.to], T.toOrbitKm, T.maxTotalKms, window.c_str(), h);
+    q.folder = fmt("trip_%s%g_%s%g_fuel%g_%s_%08x", kBodyNames[t.from], T.fromOrbitKm, kBodyNames[t.to], T.toOrbitKm, S.fuelPercent, window.c_str(), h);
     return q;
 }

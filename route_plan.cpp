@@ -140,11 +140,12 @@ struct TripEnd {
 };
 
 // The timed burn that an instant push from an orbit takes, and back (route::timedPush, from a table). From the low point of
-// an elliptic orbit the loss is a little smaller than from a circular one: taken as the same.
+// an elliptic orbit the loss is a little smaller than from a circular one: taken as the same. A brake ends with empty tanks
+// (Trip::timed).
 class BurnTable {
 public:
-    BurnTable(double mu, double low, double most, double acc) : h(most / kSize), inst(kSize + 1, 0.0) {
-        for (int i = 1; i <= kSize; i++) inst[i] = fmax(inst[i - 1] + 1e-3 * h, route::instantPush(mu, low, i * h, acc));
+    BurnTable(double mu, double low, double most, const Trip& t, bool brake) : h(most / kSize), inst(kSize + 1, 0.0) {
+        for (int i = 1; i <= kSize; i++) inst[i] = fmax(inst[i - 1] + 1e-3 * h, route::instantPush(mu, low, i * h, t.ship, brake ? t.maxTotal : 0, brake));
     }
     double timed(double push) const {
         if (!(push < inst[kSize])) return kSize * h + (push - inst[kSize]);
@@ -184,7 +185,7 @@ double3 squareTo(double3 v, double3 up) {
 }  // namespace
 
 double totalOf(const Trip& t, const Plan& p) {
-    return route::timedPush(t.gm(t.from), t.fromLow, p.push, t.acc) + p.middleSum + route::timedPush(t.gm(t.to), t.toLow, p.brake, t.acc);
+    return t.timed(false, p.push) + p.middleSum + t.timed(true, p.brake);
 }
 
 std::string Plan::name() const {
@@ -222,7 +223,7 @@ struct RoutePlanner::Impl {
     Impl(const World& w, const Trip& t, bool leastFuel)
         : w(w), backward(t.aroundPlanet() && t.to == t.centre), trip(backward ? backwards(t) : t), fromCentre(trip.from == trip.centre), planets(w, trip, backward),
           weight(leastFuel ? 0.1 : 1),
-          burns{ { trip.gm(trip.from), trip.fromLow, trip.maxTotal + kOpenRoom, trip.acc }, { trip.gm(trip.to), trip.toLow, trip.maxTotal + kOpenRoom, trip.acc } },
+          burns{ { trip.gm(trip.from), trip.fromLow, trip.maxTotal + kOpenRoom, trip, backward }, { trip.gm(trip.to), trip.toLow, trip.maxTotal + kOpenRoom, trip, !backward } },
           muSun(trip.gm(trip.centre)) {
         if (backward) mustEnd = -t.leaveTo;
         if (trip.aroundPlanet()) {
