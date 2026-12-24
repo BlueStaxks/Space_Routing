@@ -10,6 +10,7 @@
 #include <vector>
 
 constexpr int kSunId = 0, kFirstPlanet = 1, kLastPlanet = 8;
+constexpr int kMostPasses = 5;                // slingshots that s.trip.maxSlingshots may allow
 extern const char* const kBodyNames[NUM_BODIES];
 int bodyByName(const std::string& name);      // any case; -1 if there is none
 int parentOf(int body);                       // a moon's planet, a planet's Sun

@@ -159,7 +159,7 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
 
     // Slingshots
     t.minPasses = T.minSlingshots; t.maxPasses = T.maxSlingshots;
-    if (T.maxSlingshots < 0 || T.maxSlingshots > 5) problem("trip.maxSlingshots must be 0 to 5");
+    if (T.maxSlingshots < 0 || T.maxSlingshots > kMostPasses) problem(fmt("trip.maxSlingshots must be 0 to %d", kMostPasses));
     if (T.slingshots == "none") {
         if (T.minSlingshots > 0) problem(fmt("trip.minSlingshots %d asks for a slingshot, but trip.slingshots is \"none\"", T.minSlingshots));
         t.minPasses = t.maxPasses = 0;
