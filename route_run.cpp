@@ -50,9 +50,15 @@ std::string orbitText(double lowKm, double highKm) { return highKm - lowKm < 0.5
 // What the trip takes in km/s of timed burns if it goes by this plan: push, pushes on the way, brake.
 struct Fuel { double part[3], total; };
 Fuel fuelOf(const Trip& t, const Plan& p) {
-    Fuel f{ { route::timedPush(t.gm(t.from), t.fromLow, p.push, t.acc) * 1e3, p.middleSum * 1e3, route::timedPush(t.gm(t.to), t.toLow, p.brake, t.acc) * 1e3 }, 0 };
+    Fuel f{ { t.timed(false, p.push) * 1e3, p.middleSum * 1e3, t.timed(true, p.brake) * 1e3 }, 0 };
     f.total = f.part[0] + f.part[1] + f.part[2];
     return f;
+}
+// The line that gives the ship that many km/s in all (rounded up to 0.1% of fuel), or why there is none.
+std::string fuelLine(const Trip& t, double kms, const std::string& route) {
+    const double percent = ceil(10 * fuelOfKms(t.ship, kms) - 1e-9) / 10, now = 100 * t.fuelTons / t.startTons;
+    if (percent > kMostFuelPercent) return fmt("    It takes %.1f km/s: this engine cannot give that much to any ship (s.ship.ispSeconds).\n", kms);
+    return fmt("    s.ship.fuelPercent = %.1f   (now %g)%s: %.2f km/s instead of %.2f\n  should be enough", percent, now, route.c_str(), kmsOfFuel(t.ship, percent), t.maxTotal * 1e3);
 }
 
 // Which plans to solve: the best one of every order of slingshots, then other dates of them. None that is far over a limit.
@@ -76,6 +82,7 @@ struct Checked {
     double pushesDiffer = 0;                               // the most a push on the way differs between them, Mm/s
     std::vector<std::string> wrong;
     bool orbitFails = false;                               // the target orbit does not hold
+    double over = 0;                                       // what it takes over the limit if nothing else is wrong, Mm/s
 };
 
 constexpr double kPushesMayDiffer = 10e-9;                 // 1 cm/s
@@ -101,6 +108,7 @@ Checked checkRoute(const RouteChain& C) {
         c.orbitFails = f->ok && !c.wrong.empty() && (f->lo <= 0 || c.wrong[0].rfind("the orbit", 0) == 0);
     }
     need(c.pushesDiffer < kPushesMayDiffer, "half the time steps give other pushes");
+    if (c.wrong.size() == 1) c.over = fmax(0.0, r.total() - t.maxTotal);
     return c;
 }
 
@@ -128,7 +136,10 @@ public:
         say("  %-11s %s around %s: %.1f to %.1f km up on the first orbit (asked for: %s); %.1f to %.1f km over %.1f orbits of %.2f h\n", "in orbit", kst(w, r.cut.t).c_str(),
             kBodyNames[t.to], r.lo1 * 1e3, r.hi1 * 1e3, orbitText(altitude(t.to, t.toLow), altitude(t.to, t.toHigh)).c_str(), r.lo * 1e3, r.hi * 1e3, r.orbits, r.period / 3600);
         more(tilt(t.to, r.cut));
-        say("  %-11s %.2f of %g m/s: push %.2f + on the way %.2f + brake %.2f", "fuel used", r.total() * 1e6, t.maxTotal * 1e6, r.push * 1e6, r.middle * 1e6, r.brake * 1e6);
+        double tons[3] = { 0, 0, 0 };                      // push, on the way, brake
+        for (const RouteBurn& b : r.burns) tons[&b == &r.burns.front() ? 0 : &b == &r.burns.back() ? 2 : 1] += burned(b);
+        say("  %-11s %.1f of %g t: push %.1f + on the way %.1f + brake %.1f\n", "fuel used", tons[0] + tons[1] + tons[2], t.fuelTons, tons[0], tons[1], tons[2]);
+        say("  %-11s that gave %.2f of %.2f m/s: push %.2f + on the way %.2f + brake %.2f", "", r.total() * 1e6, t.maxTotal * 1e6, r.push * 1e6, r.middle * 1e6, r.brake * 1e6);
         if (corrections) say("; %d more under 5 mm/s only correct the aim", corrections);
         say("\n");
         if (r.nearest >= 0) say("  lowest flight over any other body: %s, %.0f km\n", kBodyNames[r.nearest], r.nearestAlt * 1e3);
@@ -144,8 +155,17 @@ private:
     const FlownRoute& r;
     struct Seen { double3 r, v; };                         // the ship as seen from a body
 
-    // "618.60 s at 1.07 G, 6495.25 m/s". The crew feels the engine alone: gravity pulls ship and crew alike.
-    std::string burn(const RouteBurn& b) const { return fmt("%.2f s at %.2f G, %.2f m/s", b.t1 - b.t0, t.acc * 1e6 / 9.80665, b.dv * 1e6); }
+    // "447.02 s at 1.07 to 2.23 G, 6495.25 m/s". The crew feels the engine alone: gravity pulls ship and crew alike.
+    std::string burn(const RouteBurn& b) const {
+        const std::string first = fmt("%.2f", t.ship.accAt(b.given) / kStandardG), last = fmt("%.2f", t.ship.accAt(b.given + b.dv) / kStandardG);
+        return fmt("%.2f s at %s G, %.2f m/s", b.t1 - b.t0, (first == last ? first : first + " to " + last).c_str(), b.dv * 1e6);
+    }
+    double burned(const RouteBurn& b) const { return t.tonsLeft(b.given) - t.tonsLeft(b.given + b.dv); }
+    // "fuel: 2604.7 t burned, 1395.3 t left; the ship weighs 5000.0 t before and 2395.3 t after"
+    std::string fuel(const RouteBurn& b) const {
+        const double before = t.tonsLeft(b.given), after = t.tonsLeft(b.given + b.dv);
+        return fmt("fuel: %.1f t burned, %.1f t left; the ship weighs %.1f t before and %.1f t after", before - after, after - (t.startTons - t.fuelTons), before, after);
+    }
     void more(const std::string& line) { say("  %-11s %s\n", "", line.c_str()); }
     double altitude(int body, double radius) const { return (radius - t.radius(body)) * 1e3; }
     static std::string nameOf(int body) { return body == kSunId ? "the Sun" : kBodyNames[body]; }
@@ -220,6 +240,7 @@ private:
         more("from " + place(b.body, begin) + ", " + heading(b.body, begin) + ", to " + place(b.body, end));
         more(fmt("direction: straight %s the flight all the time, speed around %s %.2f to %.2f km/s", b.sgn < 0 ? "against" : "ahead along", name, norm(from(b.body, begin).v) * 1e3,
                  norm(from(b.body, end).v) * 1e3));
+        more(fuel(b));
         if (push) more(farAway(b.body, end, true));
     }
     void onTheWay(const RouteBurn& b) {
@@ -232,6 +253,7 @@ private:
         if (ra < 0) ra += 360;
         more(fmt("direction: %.1f degrees off straight ahead: %s, in m/s", acos(fmax(-1.0, fmin(1.0, dot(b.dir, unit(o.v))))) * kDeg, split(o, b.dv * b.dir, 1e6, 1, t.centre).c_str()));
         more(fmt("fixed in the sky: right ascension %.1f, declination %.1f degrees (J2000)", ra, asin(dot(b.dir, sky.z)) * kDeg));
+        more(fuel(b));
     }
     void pass(const RoutePass& p) {
         say("  %-11s %s closest to %s, %.1f km up at %.2f km/s (floor %.0f km)\n", "slingshot", kst(w, p.t).c_str(), kBodyNames[p.body], p.altitude * 1e3, p.speed * 1e3,
@@ -372,7 +394,7 @@ bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, con
 // ---------------------------------------------------------------------------------------------
 // How far a plan got in full physics (out here because Visual Studio does not find a local enum in a local struct's defaults).
 enum Stage { kNo, kRough, kFine, kFailed, kKept };
-struct Solved { const Plan* plan = nullptr; std::unique_ptr<RouteChain> C; Stage stage = kNo; double days = 0; std::string note; bool orbitFails = false; };
+struct Solved { const Plan* plan = nullptr; std::unique_ptr<RouteChain> C; Stage stage = kNo; double days = 0; std::string note; bool orbitFails = false; int again = 0; };
 
 // What keeps a route from fitting in full physics, where the solver gave up.
 std::string whyNot(const RouteChain& C) {
@@ -429,6 +451,15 @@ int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<S
             if (!quiet) printf("  Straight flight and check: %s...\n", S.plan->name().c_str());
             check = checkRoute(*S.C);
             if (check.wrong.empty()) { S.stage = kKept; S.note = "PASS, kept"; return k; }
+            // Only a little too much fuel: again with that much to spare, unless another one is the shorter one then.
+            if (check.over > 0 && S.again < 3 && S.C->spareFuel(check.over + 0.05e-6)) {
+                S.again++;
+                S.days = S.C->now.flight / kDay;
+                if (!quiet) printf("  It takes %.3f m/s too much as flown; solved again with that to spare: %.2f days\n", 1e6 * check.over, S.days);
+                std::stable_sort(solved.begin() + k, solved.begin() + to, shorter);
+                k--;
+                continue;
+            }
             S.stage = kFailed; S.note = "FAIL: " + check.wrong[0]; S.orbitFails = check.orbitFails;
         }
     }
@@ -521,11 +552,10 @@ void explainFailure(const World& w, const TripRequest& request, const Trip& t, c
             const double all = fuelOf(t, q).total;
             if (q.over - 0.1 * fmax(0.0, all - most) < 0.005 && all < least) { best = &q; least = all; }
         }
-        if (best) printf("    s.trip.maxTotalKms = %.1f   (now %g)  %s, %.*f days\n  should be enough. It is an estimate: if it just fails, add 0.1.\n", ceil(10 * (1.01 * least + 0.02)) / 10, most,
-                         best->name().c_str(), decimals(t), best->flight / kDay);
+        if (best) printf("%s. It is an estimate: if it just fails, add 0.2.\n", fuelLine(t, 1.01 * least + 0.02, fmt("  %s, %.*f days", best->name().c_str(), decimals(t), best->flight / kDay)).c_str());
         else printf("    More fuel alone does not help (tried up to %.1f km/s).\n", most + 1e3 * kOpenRoom);
     } else if (lacks > 0 && lacks < 1) {
-        printf("  Why: with all bodies and timed burns the best one takes %.3f km/s too much.\n    s.trip.maxTotalKms = %.1f   (now %g)  should be enough.\n", lacks, ceil(10 * (most + lacks + 0.02)) / 10, most);
+        printf("  Why: with all bodies and timed burns the best one takes %.3f km/s too much.\n%s.\n", lacks, fuelLine(t, most + lacks + 0.02, "").c_str());
     }
     if (late > -tight) printf("  The longest flight is used up too: s.trip.maxFlightYears = %g would allow slower routes.\n",
                               t.aroundPlanet() ? ceil(200 * t.maxFlight / (365.25 * kDay)) / 100 : ceil(t.maxFlight / (365.25 * kDay) + 1));

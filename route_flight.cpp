@@ -17,17 +17,20 @@ void lowHigh(double3 r, double3 v, double mu, double& low, double& high) {
     low = p / (1 + ecc); high = ecc < 1 ? p / (1 - ecc) : -1;
 }
 
-// From where the ship coasts after one body to the next: the push on the way, then on.
+// From where the ship coasts after one body to the next: the push on the way, then on. The push is burned around its middle
+// (ShipEngine::middleOf): the ship then comes to the same place as by an instant push there.
 struct Leg {
     const RouteChain& C;
     FlightStep step;
     ShipState from;                            // coasting, some minutes before the push
     double centre;                             // the middle of the push
+    double given;                              // by the burns before it
+    double begin(double size) const { return centre - C.trip.ship.middleOf(given, size); }
     ShipState fly(double3 push, double until, Track* track = nullptr) const {
-        const double size = norm(push), time = size / C.trip.acc;
+        const double size = norm(push), at = begin(size);
         Flight f(*C.force, from, step.eta, step.hMax);
-        f.coast(centre - 0.5 * time, track);
-        if (size > 0) { Engine e; e.acc = C.trip.acc; e.dir = (1 / size) * push; f.burn(e, time, step.burn, track); }
+        f.coast(at, track);
+        if (size > 0) { Engine e = C.trip.ship.burnFrom(given, at); e.dir = (1 / size) * push; f.burn(e, C.trip.ship.timeFor(given, size), step.burn, track); }
         f.coast(until, track);
         return f.state();
     }
@@ -72,6 +75,7 @@ double solveFor(std::vector<double>& x, int m, const std::vector<double>& h, con
 
 FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const FlownRoute* near, Log& log) {
     const Trip& trip = C.trip;
+    const ShipEngine& ship = trip.ship;
     const std::vector<double>& y = C.now.y;
     const int n = C.legs();
     FlownRoute o;
@@ -79,15 +83,15 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
 
     // The push out of the start orbit, as the chain has it.
     const double* own = &y[C.at(0)];
-    Engine e;
-    const double pushTime = C.burnAt(0, own, e);
+    const RouteChain::Burn first = C.burnAt(0, own);
     o.start = C.shipAt(0, own);
     if (track) track->push_back(o.start);
     Flight f(*C.force, o.start, step.eta, step.hMax);
-    f.burn(e, pushTime, step.burn, track);
+    f.burn(first.e, first.after, step.burn, track);
     o.push = y[RouteChain::kPush];
-    o.burns.push_back({ C.body[0], o.start.t, o.start.t + pushTime, o.push, {}, e.sgn });
+    o.burns.push_back({ C.body[0], o.start.t, o.start.t + first.after, o.push, {}, first.e.sgn });
     ShipState s = f.state();
+    double given = o.push;                                 // by the burns so far: the ship's mass is that of this flight
 
     o.ok = true;
     // The orbit that the brake has to end on: the chain's (its low and high point as an ellipse around the target alone).
@@ -105,12 +109,13 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
         const double* next = &y[C.at(k + 1)];
         const double3 planned = near ? near->pushes[k] : C.middlePush(C.now, k);
         // The leg starts from a point shortly before its push.
-        Leg leg{ C, step, s, C.pushTime(y, k) };
-        const double ahead = leg.centre - 0.5 * norm(planned) / trip.acc - s.t;
+        Leg leg{ C, step, s, C.pushTime(y, k), given };
+        const double ahead = leg.begin(norm(planned)) - s.t;
         leg.from = route::fly(*C.force, s, s.t + ahead - fmin(600.0, 0.1 * ahead), step.eta, step.hMax, track);
         // It ends where the next body's burn begins (a slingshot without one: at the closest point).
-        Engine there;
-        const double burn = C.burnAt(k + 1, next, there), begin = next[0] - (last ? burn : 0.5 * burn);
+        const RouteChain::Burn there = C.burnAt(k + 1, next);
+        const double burn = there.time(), begin = next[0] - there.before;
+        auto engineAt = [&](double before, double t) { Engine e = ship.burnFrom(before, t); e.body = there.e.body; e.sgn = there.e.sgn; return e; };
         const ShipState goal = C.arc(k + 1, next, false, begin);
         std::vector<double> x{ planned.x, planned.y, planned.z };
         const double reach = begin - leg.centre, size = last ? rl : next[RouteChain::kLow];
@@ -128,8 +133,9 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
             const double w = 0.01 / reach, t = near ? 1 : 100, ht = 1e-4 * size / norm(goal.v - C.force->body(trip.to, begin).v);
             const double miss = solveFor(x, round ? 3 : 2, { h, h, h, ht, ht }, { w, w, w, t, t }, 1e-6, 40, [&](const std::vector<double>& p, double* r) {
                 if (!(p[4] > 0)) return false;
-                Flight g(*C.force, leg.fly({ p[0], p[1], p[2] }, p[3]), step.eta, step.hMax);
-                g.burn(there, p[4], step.burn);
+                const double3 push{ p[0], p[1], p[2] };
+                Flight g(*C.force, leg.fly(push, p[3]), step.eta, step.hMax);
+                g.burn(engineAt(given + norm(push), p[3]), p[4], step.burn);
                 const ShipState B = C.force->body(trip.to, g.state().t);
                 const double3 d = g.state().r - B.r, v = g.state().v - B.v;
                 if (round) { r[0] = norm(d) - rl; r[1] = 1e3 * dot(d, v) / norm(d); r[2] = 1e3 * (norm(v) - vEnd); return true; }
@@ -145,13 +151,17 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
         // The leg again, as part of the one flight.
         const double3 push{ x[0], x[1], x[2] };
         o.pushes.push_back(push); o.middle += norm(push);
-        const double half = 0.5 * norm(push) / trip.acc;
-        o.burns.push_back({ -1, leg.centre - half, leg.centre + half, norm(push), unit(push) });
+        const double pushAt = leg.begin(norm(push));
+        o.burns.push_back({ -1, pushAt, pushAt + ship.timeFor(given, norm(push)), norm(push), unit(push), 1, given });
         s = leg.fly(push, at, track);
+        given += norm(push);
         const int b = C.body[k + 1];
+        const Engine engine = engineAt(given, at);
+        const double dv = last ? ship.givenIn(given, time) : fabs(next[RouteChain::kExtra]);
+        if (!last) time = ship.timeFor(given, dv);         // (the push on the way may differ by a mm/s from the chain's)
         if (!last) {                                       // the closest point, in the middle of a burn there
             Flight g(*C.force, s, step.eta, step.hMax);
-            if (time > 0) g.burn(there, 0.5 * time, step.burn);
+            if (time > 0) g.burn(engine, ship.timeFor(given, 0.5 * dv), step.burn);
             const ShipState c = g.state(), B = C.force->body(b, c.t);
             const double3 d = c.r - B.r, v = c.v - B.v;
             double lo, hi;
@@ -160,11 +170,11 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
         }
         if (time > 0) {
             Flight g(*C.force, s, step.eta, step.hMax);
-            g.burn(there, time, step.burn, track);
+            g.burn(engine, time, step.burn, track);
             s = g.state();
-            const double dv = time * trip.acc;
-            o.burns.push_back({ b, at, at + time, dv, {}, there.sgn });
+            o.burns.push_back({ b, at, at + time, dv, {}, engine.sgn, given });
             (last ? o.brake : o.middle) += dv;
+            given += dv;
         }
     }
     o.cut = s;

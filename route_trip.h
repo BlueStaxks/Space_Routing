@@ -3,6 +3,7 @@
 // with slingshots on the way. Between two planets (or their moons) it goes around the Sun, between bodies of one planet
 // around that planet. Units Mm, s, Mm/s.
 #include "settings.h"
+#include "ship_engine.h"
 #include "solar_system_data.h"
 #include <cmath>
 #include <functional>
@@ -11,6 +12,11 @@
 
 constexpr int kSunId = 0, kFirstPlanet = 1, kLastPlanet = 8;
 constexpr int kMostPasses = 5;                // slingshots that s.trip.maxSlingshots may allow
+constexpr double kStandardG = 9.80665e-6;     // Mm/s^2: 1 G
+constexpr double kMostFuelPercent = 99;
+// What a ship can give in all with so much fuel on board (in % of its mass at the start), km/s, and the other way round.
+inline double kmsOfFuel(const ShipEngine& e, double percent) { return -1e3 * e.exhaust * log1p(-percent / 100); }
+inline double fuelOfKms(const ShipEngine& e, double kms) { return -100 * expm1(-kms * 1e-3 / e.exhaust); }
 extern const char* const kBodyNames[NUM_BODIES];
 int bodyByName(const std::string& name);      // any case; -1 if there is none
 int parentOf(int body);                       // a moon's planet, a planet's Sun
@@ -23,8 +29,9 @@ struct Trip {
     int from = 3, to = 4;                     // body ids
     double fromLow = 0, fromHigh = 0;         // the start orbit's low and high point (radius)
     double toLow = 0, toHigh = 0;             // the target orbit's
-    double maxTotal = 0;                      // push, all pushes on the way and brake together, as timed burns
-    double acc = 1.05e-5;                     // engine
+    double maxTotal = 0;                      // push, all pushes on the way and brake together, as timed burns: all the fuel
+    ShipEngine ship;
+    double startTons = 0, fuelTons = 0;       // the ship with full tanks, and the fuel in it
     double leaveFrom = 0, leaveTo = 0;        // departure window, s since frame 0
     double maxFlight = 0;                     // from the push to the orbit
     double latest = 0;                        // the last arrival the bodies file allows
@@ -44,6 +51,10 @@ struct Trip {
     double orbitSpeed(int body, double low, double high) const { return sqrt(gm(body) * 2 * high / (low * (low + high))); }
     double startSpeed() const { return orbitSpeed(from, fromLow, fromHigh); }
     double targetSpeed() const { return orbitSpeed(to, toLow, toHigh); }
+    // The burn that does what an instant push out of the start orbit (a brake into the target orbit) would do. The brake is
+    // the last burn: it ends with empty tanks.
+    double timed(bool target, double push) const;
+    double tonsLeft(double given) const { return startTons * ship.massLeft(given); }   // the whole ship
     bool isRound(bool target) const { const double a = target ? toLow : fromLow, b = target ? toHigh : fromHigh; return b - a < 1e-3 * (b + a); }
 };
 

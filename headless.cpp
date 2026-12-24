@@ -32,7 +32,7 @@ static void printUsage() {
            "  --out-dir DIR           where outputs go (default out/)\n"
            "  --run-settings          run the SETTINGS block in main.cpp (what a run with no arguments does);\n"
            "                          with --mode sim|view and --trip NAME=VALUE (a line of s.trip, for example\n"
-           "                          --trip from=Mars) overriding it\n"
+           "                          --trip from=Mars) or --ship NAME=VALUE (of s.ship) overriding it\n"
            "  --frame-step S          stored ephemeris frame step for --generate-ephemeris (default 10 s)\n"
            "  --saturn-j2             --generate-ephemeris with Saturn's flattening (J2)\n");
 }
@@ -65,6 +65,7 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
             if (o.focus < 0) { fprintf(stderr, "--focus must be a body's name or ship\n"); return false; }
         }
         else if (a == "--trip") { if (!next(v)) return false; o.trip.push_back(v); }
+        else if (a == "--ship") { if (!next(v)) return false; o.ship.push_back(v); }
         else if (a == "--run-settings") o.runSettings = true;
         else if (a == "--viewer") {}
         else if (a == "--mode") { if (!next(o.mode)) return false; }

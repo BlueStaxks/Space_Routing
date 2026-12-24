@@ -7,8 +7,8 @@
 
 class LongFlight {
 public:
-    // The steps of a burn and the coast after it; the coast's as parts of its whole time.
-    struct Steps { int burn = 0; std::vector<double> coast; };
+    // The steps of a burn (of its two parts, Engine::parts) and the coast after it; the coast's as parts of its whole time.
+    struct Steps { int burn[2] = { 0, 0 }; std::vector<double> coast; };
 
     // tolerance: about a million times the error of a step's speed (Mm/s); 1e-7 brings a ship through years in
     // deep space to within some 10 m.
@@ -29,10 +29,10 @@ private:
     ShipState s;
     double tolerance;
     BodiesAt bodies;           // at the ship's time
-    // The longest step that keeps the tolerance here. thrust: of the engine, Mm/s^2.
-    double ruleStep(double thrust) const;
-    int burnSteps(const Engine& e, double dur) const;
-    void burn(const Engine& e, double dur, int n);
+    // The longest step that keeps the tolerance here. thrust: of the engine, Mm/s^2; growth: Engine::growth.
+    double ruleStep(double thrust, double growth) const;
+    void burnSteps(const Engine& e, double dur, int (&n)[2]) const;
+    void burn(const Engine& e, double dur, const int (&n)[2]);
     void step(double h, const Engine* e);
     void arriveAt(double t);                   // takes the rounding off the time
 };

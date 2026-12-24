@@ -12,7 +12,6 @@ struct TripSettings {
     std::string from = "Moon", to = "Jupiter";
     double fromOrbitKm = 100, fromOrbitHighKm = 0;   // the start orbit's lowest and highest altitude. Highest 0: a round
     double toOrbitKm = 5000, toOrbitHighKm = 0;      // orbit, or if the fuel is not enough for that one, stretched as needed
-    double maxTotalKms = 12.25;         // the fuel: push out of the start orbit, all pushes on the way and the brake together
     std::string departureWindow = "2027-01-01,2027-12-31";   // UTC dates
     std::string slingshots = "auto";    // "auto", "none", or the planets that may be used: "Venus,Earth"
     int minSlingshots = 0, maxSlingshots = 3;
@@ -22,10 +21,20 @@ struct TripSettings {
     int solve = 6;                      // so many of its best plans are solved in full physics
 };
 
+// The ship. It gets lighter as it burns its fuel, so the same thrust speeds it up more and more. Its fuel is the one limit on
+// everything the engine does: the push out of the start orbit, all pushes on the way and the brake.
+struct ShipSettings {
+    double startTons = 5000;            // with full tanks
+    double fuelPercent = 80;            // of that; the rest is the empty ship and its cargo
+    double ispSeconds = 900;            // how far the engine gets with its fuel: nuclear thermal 900, the best chemical ones 450
+    double thrustMN = 52.5;             // on 5000 t: 10.5 m/s^2
+    double maxG = 4;                    // the engine is throttled where the crew would feel more than this; 0: never
+};
+
 struct RunSettings {
     RunMode mode = RunMode::SIM;
     TripSettings trip;
-    double engineAccelMs2 = 10.5;
+    ShipSettings ship;
     bool rebuildBodies = false;           // simulate the bodies again even if a saved file covers the span
 
     // Viewer at start
@@ -42,8 +51,9 @@ struct RunSettings {
     int viewWindowWidth = 1600, viewWindowHeight = 1200;   // for "window"
 };
 
-// Sets one line of the trip's settings from "name=value" (the command line). False if there is no such line.
+// Sets one line of the trip's or the ship's settings from "name=value" (the command line). False if there is no such line.
 bool setTripLine(TripSettings& t, const std::string& line);
+bool setShipLine(ShipSettings& ship, const std::string& line);
 // SIM or VIEW. Returns the process exit code. extra: --run-settings passes the viewer options of the command line
 // through (nullptr: started without any).
 int runFromSettings(const RunSettings& s, const CliOptions* extra);

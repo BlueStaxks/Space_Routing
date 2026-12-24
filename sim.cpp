@@ -144,8 +144,8 @@ int runFromSettings(const RunSettings& s, const CliOptions* extra) {
     for (const std::string& p : viewProblems(s)) problems.push_back(p);
     if (!problems.empty()) return stopForProblems(extra, problems);
     const TripSettings& T = s.trip;
-    printf("%s %s | leave %s UTC | push, pushes on the way and brake <= %g km/s together, engine %g m/s^2 | %s\n", s.mode == RunMode::SIM ? "SIM" : "VIEW", q.name.c_str(),
-           T.departureWindow.c_str(), T.maxTotalKms, s.engineAccelMs2,
+    printf("%s %s | leave %s UTC | ship %g t, %g t of it fuel: %.2f km/s for push, pushes on the way and brake together | %s\n", s.mode == RunMode::SIM ? "SIM" : "VIEW", q.name.c_str(),
+           T.departureWindow.c_str(), q.trip.startTons, q.trip.fuelTons, q.trip.maxTotal * 1e3,
            q.trip.maxPasses == 0 ? "no slingshots" : fmt("%d to %d slingshots (%s)", q.trip.minPasses, q.trip.maxPasses, T.slingshots.c_str()).c_str());
     for (const std::string& n : q.notes) printf("  %s\n", n.c_str());
 
