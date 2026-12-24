@@ -630,6 +630,7 @@ std::vector<Plan> RoutePlanner::search(int keep, double effort, route::Log& log)
     struct Entry { Impl::Order order; std::vector<Found> best; };   // the best first, each at another time
     std::vector<Entry> all;
     for (auto& o : P.orders()) all.push_back({ o, { Found{} } });
+    if (all.empty()) return {};
     auto better = [](const Entry& a, const Entry& b) { return a.best[0].value < b.best[0].value; };
     constexpr int kEach = 3;
     const double other = P.trip.aroundPlanet() ? 0.4 * P.shortest : 20 * kDay;   // plans this far apart are two
