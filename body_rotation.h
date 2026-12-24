@@ -7,3 +7,5 @@
 // 90 degrees east, z the IAU north pole.
 struct BodyAxes { double3 x, y, z; };
 BodyAxes bodyAxes(int body, double jdTdb);
+// The celestial (ICRF) axes, which right ascension and declination are counted from.
+BodyAxes celestialAxes();

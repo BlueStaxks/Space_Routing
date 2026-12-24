@@ -23,8 +23,8 @@ static BodyAxes aboutY(const BodyAxes& a, double angle) {
     return { c * a.x - s * a.z, a.y, c * a.z + s * a.x };
 }
 
-// The celestial (ICRF) axes in simulator axes: tilted by the obliquity of the J2000 ecliptic.
-static BodyAxes celestial() {
+// Tilted by the obliquity of the J2000 ecliptic.
+BodyAxes celestialAxes() {
     const double e = 84381.448 / 3600 / kDeg, c = cos(e), s = sin(e);
     return { make_double3(1, 0, 0), make_double3(0, -s, -c), make_double3(0, c, -s) };
 }
@@ -37,7 +37,7 @@ static BodyAxes earthAxes(double jdTdb) {
     const double days = jdTdb - tdbMinusUtc(jdTdb) / 86400 - 2451545.0;
     const double turns = 0.7790572732640 + 0.00273781191135448 * days + fmod(days, 1.0);
     const double sidereal = 2 * kPi * turns + (0.014506 + T * (4612.156534 + T * 1.3915817)) * arcsec;
-    return aboutZ(aboutZ(aboutY(aboutZ(celestial(), -zeta * arcsec), theta * arcsec), -z * arcsec), sidereal);
+    return aboutZ(aboutZ(aboutY(aboutZ(celestialAxes(), -zeta * arcsec), theta * arcsec), -z * arcsec), sidereal);
 }
 
 BodyAxes bodyAxes(int body, double jdTdb) {
@@ -52,5 +52,5 @@ BodyAxes bodyAxes(int body, double jdTdb) {
         dec += t.dec * cos(phase);
         w += t.pm * sin(phase);
     }
-    return aboutZ(aboutX(aboutZ(celestial(), (90 + ra) / kDeg), (90 - dec) / kDeg), fmod(w, 360.0) / kDeg);
+    return aboutZ(aboutX(aboutZ(celestialAxes(), (90 + ra) / kDeg), (90 - dec) / kDeg), fmod(w, 360.0) / kDeg);
 }

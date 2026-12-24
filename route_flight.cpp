@@ -86,7 +86,7 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
     Flight f(*C.force, o.start, step.eta, step.hMax);
     f.burn(e, pushTime, step.burn, track);
     o.push = y[RouteChain::kPush];
-    o.burns.push_back({ C.body[0], o.start.t, o.start.t + pushTime, o.push, {} });
+    o.burns.push_back({ C.body[0], o.start.t, o.start.t + pushTime, o.push, {}, e.sgn });
     ShipState s = f.state();
 
     o.ok = true;
@@ -163,7 +163,7 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
             g.burn(there, time, step.burn, track);
             s = g.state();
             const double dv = time * trip.acc;
-            o.burns.push_back({ b, at, at + time, dv, {} });
+            o.burns.push_back({ b, at, at + time, dv, {}, there.sgn });
             (last ? o.brake : o.middle) += dv;
         }
     }

@@ -7,7 +7,8 @@
 #include <vector>
 
 struct FlightStep { double eta, hMax, burn; };   // step rule (eta sqrt(r^3 / GM)), longest coasting step (s), burn step (s)
-struct RouteBurn { int body = -1; double t0 = 0, t1 = 0, dv = 0; double3 dir{}; };   // body -1: on the way, along dir
+// body -1: on the way, along dir; else at a body, along the flight around it (sgn 1) or against it (-1).
+struct RouteBurn { int body = -1; double t0 = 0, t1 = 0, dv = 0; double3 dir{}; double sgn = 1; };
 struct RoutePass { int body = 0; double t = 0, altitude = 0, speed = 0; };           // the closest point, Mm above the ground
 struct FlownRoute {
     bool ok = false;                       // every aim was met

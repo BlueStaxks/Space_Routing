@@ -42,6 +42,16 @@ inline bool keplerStep(double3 r, double3 v, double dt, double mu, double3& r2, 
     return false;
 }
 
+// The speed far from a body that a flight at (r, v) from it goes to (after) or came from. Zero if it is bound.
+inline double3 farSpeed(double3 r, double3 v, double mu, bool after) {
+    const double w2 = dot(v, v) - 2 * mu / norm(r);
+    if (!(w2 > 0)) return { 0, 0, 0 };
+    const double3 h = cross(r, v), ev = (1 / mu) * cross(v, h) - unit(r);
+    const double e = norm(ev);
+    const double3 p = (1 / e) * ev, q = cross(unit(h), p);
+    return sqrt(w2) * ((after ? -1 / e : 1 / e) * p + sqrt(fmax(0.0, 1 - 1 / (e * e))) * q);
+}
+
 // Lambert's problem after Izzo (2015), less than one turn, moving with the reference normal `up` (the way the planets
 // go round): the velocities v1 and v2 at the ends of the arc from r1 to r2 that takes dt. False without a solution.
 class LambertArc {
