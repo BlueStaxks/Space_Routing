@@ -97,6 +97,7 @@ Checked checkRoute(const RouteChain& C) {
     for (size_t k = 0; k < r.pushes.size(); k++) c.pushesDiffer = fmax(c.pushesDiffer, norm(r.pushes[k] - c.rough.pushes[k]));
     auto need = [&](bool ok, const std::string& what) { if (!ok) c.wrong.push_back(what); };
     need(r.ok && c.rough.ok, "a burn misses its goal");
+    need(r.inOrder && c.rough.inOrder, "two burns are at the same time, or out of order");
     need(r.total() <= t.maxTotal, fmt("push, pushes on the way and brake are together %.3f m/s over the limit", 1e6 * (r.total() - t.maxTotal)));
     for (const RoutePass& p : r.passes) need(p.altitude >= t.lowestPass(p.body) - t.radius(p.body), std::string("the flight passes ") + kBodyNames[p.body] + " too low");
     need(r.nearestAlt > 0, r.nearest >= 0 ? std::string("the flight hits ") + kBodyNames[r.nearest] : "");

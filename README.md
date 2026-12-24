@@ -39,8 +39,9 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 4. **Check** (`route_flight`). The route is flown again as one straight flight, from the start orbit through every burn and
    slingshot into the target orbit and 10 times around it, and once more with half the time steps. The second flight is the
    more accurate one: it is the one you see. The route counts only if the fuel, every pass and the orbit are within what was
-   asked for in both, and if both need the same pushes on the way (to 10 mm/s). If only the fuel is over, mostly by a little,
-   the route is solved again with that much to spare. Else the next plan is tried.
+   asked for in both, if no burn begins before the one before it is over, and if both need the same pushes on the way (to
+   10 mm/s). If only the fuel is over, mostly by a little, the route is solved again with that much to spare. Else the next
+   plan is tried.
    If no route is left, SIM says so and why: what the closest plan takes at every burn, then what would be enough. It
    searches first with more slingshots (up to 5) and the same fuel, and names them only if a route with them passes this
    check. Then it estimates how much fuel would be enough with the slingshots you set. It never changes your settings.

@@ -151,8 +151,9 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
         // The leg again, as part of the one flight.
         const double3 push{ x[0], x[1], x[2] };
         o.pushes.push_back(push); o.middle += norm(push);
-        const double pushAt = leg.begin(norm(push));
-        o.burns.push_back({ -1, pushAt, pushAt + ship.timeFor(given, norm(push)), norm(push), unit(push), 1, given });
+        const double pushAt = leg.begin(norm(push)), pushTo = pushAt + ship.timeFor(given, norm(push));
+        o.inOrder = o.inOrder && pushAt >= s.t && pushTo <= at;
+        o.burns.push_back({ -1, pushAt, pushTo, norm(push), unit(push), 1, given });
         s = leg.fly(push, at, track);
         given += norm(push);
         const int b = C.body[k + 1];

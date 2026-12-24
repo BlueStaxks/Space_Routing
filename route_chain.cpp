@@ -17,6 +17,7 @@ constexpr double kDiff = 0.01;                 // steps of the differences, in u
 constexpr double kClosed = 0.05, kNearly = 5;  // km: closed; and close enough where no step brings it down (the check flight takes it from there)
 constexpr double kFunnel = 30;                 // the shortest flight is looked for no further than this over the limits (m/s, km, h)
 constexpr double kFirstPart = 0.02;            // a deep-space push keeps this part of the leg away from its ends
+constexpr double kBetweenBurns = 60;           // and at least so long, s, between it and the burns there
 constexpr double kBigMoon = 1e-6;              // GM, Mm^3/s^2 (the Moon 4.9e-6, Triton 1.4e-6, Rhea 0.15e-6)
 constexpr double kKept = 0.1;                  // limits are kept: together no more than this over them (they have `margin` to spare)
 constexpr double kWidest = 60;                 // the widest trust radius, in usual changes
@@ -294,6 +295,11 @@ void RouteChain::sum(State& s) const {
                  (trip.leaveFrom - y[0]) / 3600, (y[0] - trip.leaveTo) / 3600, (y[at(n)] - trip.latest) / 3600, -1e6 * s.push, -1e6 * s.brake };
     for (int k = 1; k < n; k++) s.limits.push_back(1e3 * (trip.lowestPass(body[k]) - y[at(k) + kLow]) + margin);
     for (int k = 0; k < n; k++) { s.limits.push_back(100 * (kFirstPart - y[partAt(k)])); s.limits.push_back(100 * (y[partAt(k)] - 1 + kFirstPart)); }
+    // One burn after the other (minutes). Without this a leg could go back in time, and the flight would seem the shorter for it.
+    for (int k = 0; k < n; k++) {
+        const double push = pushTime(y, k);
+        s.limits.push_back((y[at(k)] + busy[k].atBegin - push) / 60); s.limits.push_back((push + busy[k].atEnd - y[at(k + 1)]) / 60);
+    }
 }
 
 // Where in the joints the pushes that are held at 0 stand (-1: not held).
@@ -327,6 +333,7 @@ RouteChain::RouteChain(const World& w, const Trip& trip, const Plan& plan, const
     offset.push_back(n);
     noPush.assign(2 * legs() - 1, 0);
     given.assign(N, 0.0);
+    busy.assign(legs(), {});
     Vec y(size(), 0.0);
     for (int k = 0; k < N; k++) {
         const PlanNode& p = plan.nodes[k];
@@ -400,6 +407,13 @@ double RouteChain::weigh() {
         const double3 far = farOut(n, &now.y[at(n)]);
         given[n] = is;
         if (dot(far, far) > 0) aimEnd(n, far);
+    }
+    double burned = now.y[kPush];
+    for (int k = 0; k < n; k++) {
+        const double push = norm(middlePush(now, k)), half = trip.ship.middleOf(burned, push);
+        busy[k].atBegin = burnAt(k, &now.y[at(k)]).after + half + kBetweenBurns;
+        busy[k].atEnd = burnAt(k + 1, &now.y[at(k + 1)]).before + trip.ship.timeFor(burned, push) - half + kBetweenBurns;
+        burned += push + (k + 1 < n ? fabs(now.y[at(k + 1) + kExtra]) : 0);
     }
     return most;
 }
@@ -649,12 +663,17 @@ RouteChain::Shape RouteChain::shapeOf(const State& s, bool second) const {
     int row = NJ + 6;
     for (int k = 1; k < n; k++) J(row++, at(k) + kLow) = -1e3 * sizes[at(k) + kLow];
     for (int k = 0; k < n; k++) { J(row++, partAt(k)) = -100 * sizes[partAt(k)]; J(row++, partAt(k)) = 100 * sizes[partAt(k)]; }
+    for (int k = 0; k < n; k++, row += 2) {
+        const double onA = d.tau[k][kTime] / 60, onB = d.tau[k][own(k) + kTime] / 60, onPart = d.tau[k].back() / 60;
+        J(row, at(k)) = sizes[at(k)] / 60 - onA; J(row, at(k + 1)) = -onB; J(row, partAt(k)) = -onPart;
+        J(row + 1, at(k)) = onA; J(row + 1, at(k + 1)) = onB - sizes[at(k + 1)] / 60; J(row + 1, partAt(k)) = onPart;
+    }
     return d;
 }
 
-// The second derivatives (NY x NY) of the joints, weighted with lam, plus those of the sum of the pushes on the way
-// (m/s), weighted with onMiddle. Everything else is linear.
-Vec RouteChain::curvature(const State& s, const Shape& d, const Vec& lam, double onMiddle) const {
+// The second derivatives (NY x NY) of the joints, weighted with lam, of the limits on the time between burns, weighted with
+// mu, and of the sum of the pushes on the way (m/s), weighted with onMiddle. Everything else is linear.
+Vec RouteChain::curvature(const State& s, const Shape& d, const Vec& lam, const Vec& mu, double onMiddle) const {
     const Vec& y = s.y;
     const int n = legs(), NY = size();
     const std::vector<int> held = heldRows();
@@ -666,6 +685,7 @@ Vec RouteChain::curvature(const State& s, const Shape& d, const Vec& lam, double
         auto weights = [&](int row, double unit) { return row < 0 ? double3{ 0, 0, 0 } : unit * make_double3(lam[row], lam[row + 1], lam[row + 2]); };
         const double3 W = middlePush(s, k), L = weights(3 * k, 1e3), V = weights(held[k], 1e7);
         const double onPush = held[k] < 0 ? 1e6 * onMiddle : 0;
+        const double onTime = (mu[mu.size() - 2 * (n - k) + 1] - mu[mu.size() - 2 * (n - k)]) / 60;
         const Rounded push(dot(W, W), smooth);
         std::vector<double3> dW(nz);
         for (int z = 0; z < nz; z++) {
@@ -684,7 +704,7 @@ Vec RouteChain::curvature(const State& s, const Shape& d, const Vec& lam, double
             if (i < ma) { r += A.r2[i * ma + j]; v -= A.v2[i * ma + j]; }
             else if (i < ma + mb && j >= ma) { r -= B.r2[(i - ma) * mb + j - ma]; v += B.v2[(i - ma) * mb + j - ma]; }
             const double bend = push.slope * (dot(dW[i], dW[j]) + dot(W, v)) + push.bend * dot(W, dW[i]) * dot(W, dW[j]);
-            const double h = dot(L, r) + dot(V, v) + onPush * bend;
+            const double h = dot(L, r) + dot(V, v) + onPush * bend + onTime * tt;
             H[(size_t)col(i) * NY + col(j)] += h;
             if (i != j) H[(size_t)col(j) * NY + col(i)] += h;
         }
@@ -836,13 +856,14 @@ bool RouteChain::spareFuel(double more, Log* log) {
     const std::vector<Axes> wasAxes = axes;
     const State was = now;
     const std::vector<double> wasGiven = given;
+    const std::vector<Busy> wasBusy = busy;
     const OrbitFit wasFit[2] = { fit[0], fit[1] };
     spare += more;
     sum(now);
     tolerance = 1e-7;
     if (close(log) && shorten(grain(), 30, log) && finish(log)) return true;
     spare -= more;
-    axes = wasAxes; now = was; given = wasGiven; fit[0] = wasFit[0]; fit[1] = wasFit[1];
+    axes = wasAxes; now = was; given = wasGiven; busy = wasBusy; fit[0] = wasFit[0]; fit[1] = wasFit[1];
     setSizes();
     return false;
 }
@@ -953,7 +974,7 @@ bool RouteChain::improve(bool leastFuel, double enough, int maxSteps, Log* log) 
         Vec g0 = c;
         for (int i = 0; i < NH; i++) if (mu[i] != 0) for (int j = 0; j < NY; j++) g0[j] += mu[i] * J[(size_t)(NJ + i) * NY + j];
         const Vec lam = dir.balance(g0);
-        const Vec full = curvature(p, d, lam, mu[kTotal] + (leastFuel ? 1 : 0));
+        const Vec full = curvature(p, d, lam, mu, mu[kTotal] + (leastFuel ? 1 : 0));
         for (int a = 0; a < NT; a++) {
             Vec Hz(NY, 0.0);
             for (int i = 0; i < NY; i++) for (int j = 0; j < NY; j++) Hz[i] += full[(size_t)i * NY + j] * Z[a * NY + j];
