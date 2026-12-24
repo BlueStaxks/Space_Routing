@@ -46,7 +46,7 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 ```
   start orbit 100 km up around Earth, 1.44 h a round
               tilted 25.4 degrees to Earth's equator, going round the way Earth turns
-  push        2027-01-03 09:00:00 KST, 618.60 s, 6495.25 m/s at Earth
+  push        2027-01-03 09:00:00 KST, 618.60 s at 1.07 G, 6495.25 m/s at Earth
               from 100 km above 22.1 S 103.0 W, flying east (compass 77), to 1339 km above 2.5 S 52.4 W
               direction: straight ahead along the flight all the time, speed around Earth 7.85 to 13.52 km/s
               leaves Earth at 8.92 km/s. Along Earth's path around the Sun that is 3.42 ahead, 8.19 away from the Sun, 0.84 to the north
@@ -57,6 +57,8 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 - The push at the start always follows the flight and the brake always goes against it, so both turn with the orbit. A push on
   the way keeps one direction in the sky: it is given against the ship's own path (ahead or back, toward or away from the
   Sun, north or south) and as right ascension and declination.
+- The G force is what the crew feels: the engine's acceleration (`s.engineAccelMs2`; 9.81 m/s^2 is 1 G). It is the same at
+  every burn, as the ship's mass stays the same. Between the burns, slingshots too, the crew is weightless.
 - `leaves` and `comes to` are the speed far away from the body, split up along that body's own path. North is the north side
   of the planets' plane.
 - `fuel used` is the push, all pushes on the way and the brake added up, against `s.trip.maxTotalKms`.
