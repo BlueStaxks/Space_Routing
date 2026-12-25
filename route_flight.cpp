@@ -133,7 +133,7 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
             x.push_back(begin); x.push_back(burn);
             const double w = 0.01 / reach, t = near ? 1 : 100, ht = 1e-4 * size / norm(goal.v - C.force->body(trip.to, begin).v);
             const double miss = solveFor(x, round ? 3 : 2, { h, h, h, ht, ht }, { w, w, w, t, t }, 1e-6, 40, [&](const std::vector<double>& p, double* r) {
-                if (!(p[4] > 0)) return false;
+                if (!(p[4] > 0 && p[4] < 3 * burn && fabs(p[3] - begin) < 0.1 * reach)) return false;     // (flying on for years would take minutes)
                 const double3 push{ p[0], p[1], p[2] };
                 Flight g(*C.force, leg.fly(push, p[3]), step.eta, step.hMax);
                 g.burn(engineAt(given + norm(push), p[3]), p[4], step.burn);

@@ -51,29 +51,59 @@ void LongFlight::arriveAt(double t) {
     F.sample(t, bodies);
 }
 
-void LongFlight::burnSteps(const Engine& e, double dur, int (&n)[2]) const {
-    double part[2];
-    e.parts(s.t, dur, part);
-    const double thrust = fmax(e.accAt(s.t), e.accAt(s.t + dur)), growth = e.growth > 0 ? e.growth * thrust / e.acc : 0, h = ruleStep(thrust, growth);
-    for (int k = 0; k < 2; k++) n[k] = std::max(4, (int)ceil(fabs(part[k]) / h));   // (one that is 0 here may not be in a flight close by)
+double LongFlight::burnStep(const Engine& e, double left) {
+    const double acc = e.accAt(s.t), growth = s.t < e.tMost ? e.growth * acc / e.acc : 0;
+    double h = fmin(fabs(left), ruleStep(acc, growth));
+    if (e.body < 0) return h;
+    // The thrust turns with the flight around the body: by its pull, and in the time that the engine takes for the speed the
+    // ship has there. On an orbit around a small moon that is a few seconds.
+    const double3 d = s.r - bodies.pos(e.body), w = s.v - bodies.vel(e.body);
+    const double fast = norm(w), time = fast / acc, part = pow(tolerance * dot(d, d) / (F.c.gm[e.body] * time), 1.0 / 9);
+    if (!(time > 0)) return h;
+    const bool faster = (e.sgn > 0) == (left > 0);
+    h = fmin(h, time * (faster ? part : part / (1 + part)));
+    if (!faster) return h;
+    const double3 now = s.v;                               // the rule with the speed at the end of the step
+    s.v += (acc * h / fast) * w;
+    h = fmin(h, ruleStep(acc, growth));
+    s.v = now;
+    return h;
 }
 
-void LongFlight::burn(const Engine& e, double dur, const int (&n)[2]) {
+void LongFlight::burn(const Engine& e, double dur, Steps& taken) {
+    double part[2];
+    e.parts(s.t, dur, part);
+    const double end = s.t + dur;
+    for (int k = 0; k < 2; k++) {
+        taken.burn[k].clear();
+        if (part[k] == 0) { taken.burn[k].push_back(1); continue; }       // (one that is 0 here may not be in a flight close by)
+        const double to = k == 0 && part[1] != 0 ? s.t + part[0] : end;
+        for (bool last = false; !last;) {
+            const double left = to - s.t, h = fmax(burnStep(e, left), 1e-3 * fabs(part[k]));   // (a try may slow down to nothing)
+            last = !(fabs(left) > h);
+            const double now = last ? left : copysign(h, left);
+            taken.burn[k].push_back(now / part[k]);
+            step(now, &e);
+        }
+        arriveAt(to);
+    }
+}
+
+void LongFlight::burnAs(const Engine& e, double dur, const Steps& same) {
     double part[2];
     e.parts(s.t, dur, part);
     const double end = s.t + dur;
     for (int k = 0; k < 2; k++) {
         if (part[k] == 0) continue;
         const double to = k == 0 && part[1] != 0 ? s.t + part[0] : end;
-        for (int i = 0; i < n[k]; i++) step(part[k] / n[k], &e);
+        for (double a : same.burn[k]) step(a * part[k], &e);
         arriveAt(to);
     }
 }
 
 void LongFlight::burn(const Engine& e, double dur) {
-    int n[2];
-    burnSteps(e, dur, n);
-    burn(e, dur, n);
+    Steps taken;
+    burn(e, dur, taken);
 }
 
 bool LongFlight::coast(double tEnd, int maxSteps) {
@@ -82,9 +112,8 @@ bool LongFlight::coast(double tEnd, int maxSteps) {
 }
 
 bool LongFlight::burnAndCoast(const Engine& e, double dur, double tEnd, int maxSteps, Steps& taken) {
-    burnSteps(e, dur, taken.burn);
+    burn(e, dur, taken);
     taken.coast.clear();
-    burn(e, dur, taken.burn);
     const double whole = tEnd - s.t;
     while (s.t != tEnd) {
         if ((int)taken.coast.size() == maxSteps) return false;
@@ -99,7 +128,7 @@ bool LongFlight::burnAndCoast(const Engine& e, double dur, double tEnd, int maxS
 }
 
 void LongFlight::burnAndCoast(const Engine& e, double dur, double tEnd, const Steps& same) {
-    burn(e, dur, same.burn);
+    burnAs(e, dur, same);
     const double whole = tEnd - s.t;
     for (double part : same.coast) step(part * whole, nullptr);
     arriveAt(tEnd);

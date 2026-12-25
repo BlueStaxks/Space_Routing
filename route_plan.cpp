@@ -4,6 +4,7 @@
 #include "text.h"
 #include "two_body.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -16,6 +17,7 @@ namespace {
 constexpr double kDay = 86400, kYear = 365.25 * kDay, kKms = 1e3;   // Mm/s times kKms: km/s
 constexpr double kSpare = 30e-6;                                     // Mm/s (Plan::instead)
 constexpr double kAnyTime = std::numeric_limits<double>::infinity(); // no limit for an arrival
+constexpr double kLongestLoop = 120 * kDay;                          // of a wide loop around a moon's planet
 const double3 kNorth = { 0, 1, 0 };                                  // of the ecliptic
 
 // The planets around the Sun, one state a day; or the moons of the trip around their planet, 48 states or more a month.
@@ -71,6 +73,12 @@ Trip backwards(Trip t) {
     return t;
 }
 
+// How a moon's trip gets from the moon to its planet's far field: straight; first down to the planet's lowest pass, for a push
+// there; or the same by a wide loop: out from the moon to several times its distance, there a push that lets the ship fall
+// to that pass in the plane it needs, which takes weeks, but far less fuel. (An arrival is a departure flown backwards: the
+// push at the pass only catches the ship into a long ellipse, the one at its far end lifts and turns it onto the moon's orbit.)
+enum Way : unsigned char { kStraight, kVia, kWide };
+
 // The start or the target, seen from its planet. Both are worked out as a departure; an arrival is one flown
 // backwards. The push from the orbit is along the flight at the orbit's low point.
 struct TripEnd {
@@ -79,6 +87,7 @@ struct TripEnd {
     double mu, low, orbitSpeed;            // the orbit's body, its low point and the speed there
     double muP = 0, lowP = 0;              // a moon's planet and the lowest pass of it
     double R = 0, V = 0;                   // the moon's distance and speed around the planet
+    double nearest = 0, farthest = 0;      // how far a wide loop goes (0: there is no room for one)
     static constexpr int kSpeeds = 100, kTilts = 25;
     static constexpr double kMaxSpeed = 25e-3;
     std::vector<double> table;             // a moon: least v-inf from the moon, by v-inf from the planet and |sin(tilt)|
@@ -144,6 +153,142 @@ struct TripEnd {
         const double cp = cd > 0 ? fmin(1.0, ct / cd) : 1, ci = sn > 1e-9 ? fmin(1.0, sqrt(1 - cp * cp) * cd / sn) : 1;
         return sqrt(fmax(0.0, v2 + V * V - 2 * V * vt * ci));
     }
+
+    // How a wide loop lies.
+    enum LoopNumber {
+        kHigher,                           // how much higher than the lowest pass it passes the planet (the logarithm)
+        kFar,                              // how far the ellipse to that pass goes (the logarithm, seen from the moon's distance)
+        kBeyond,                           // where on it the far push comes: 0 where it crosses the moon's orbit plane, 1 at its far end
+        kTilted,                           // how much the flight between there and the moon goes up from that plane at the push (the sine)
+        kAside,                            // the angle from the moon to the low point of that flight
+        kShape
+    };
+    using LoopShape = std::array<double, kShape>;
+    // The moon's orbit: its distance is size / (1 + dot(e, d)) in the direction d from the planet (e points at its lowest place), its
+    // velocity speed * up x (e + d).
+    struct Track {
+        double size = 0, speed = 0;
+        double3 e{};
+        Track(double r, double v) : size(r), speed(v) {}           // a circle
+        Track(double3 r, double3 v, double mu) {
+            const double3 h = cross(r, v);
+            size = dot(h, h) / mu; speed = mu / norm(h); e = (1 / mu) * cross(v, h) - unit(r);
+        }
+    };
+    // A wide loop: along the moon's orbit out to the far push, then down to the pass and away with v-inf w; st as in straight(),
+    // 0 or more. The directions are seen with the moon's orbit as x and y, w above x.
+    // Flat, the push at the far end only slows the ship down. Where w is so steep that the far end lies high above the moon's
+    // orbit plane, the flight crosses that plane close to the planet, and the best push comes farther out, with the flight from the
+    // moon a little tilted, and with a higher pass.
+    struct Loop {
+        double moon = 0;                   // v-inf from the moon
+        double extra = 0, push = 0;        // the pushes at the pass and far out
+        double lacks = 0;                  // how far it is from a loop that makes sense, where w is tilted too much (0 or below: it is one)
+        double first = 0, second = 0;      // the times from the moon to the far push and from there to the pass
+        double low = 0, in = 0, out = 0;   // the pass: its distance, the speeds before and after its push
+        double3 place{}, flight{};         // the pass: its place, and the flight there
+        double3 at{}, before{}, after{};   // the far push: where, and the speeds before and after it
+        double3 start{}, leave{};          // the moon's place when the ship leaves it, and the speed there, seen from the planet
+        double time() const { return first + second; }
+    };
+    Loop wide(double w, double st, const Track& track, const LoopShape& shape) const {
+        Loop o;
+        const double low = o.low = lowP * exp(shape[kHigher]), far = R * exp(shape[kFar]);
+        o.out = sqrt(w * w + 2 * muP / low); o.in = sqrt(2 * muP / (low * (1 + low / far))); o.extra = o.out - o.in;
+        // The plane of the flight past the planet can lie any way around w. Best is the one that has its far end in the moon's
+        // orbit plane; where there is none, nearly the one that comes closest to that.
+        const double eo = low * o.out * o.out / muP - 1, cn = -1 / eo, sn = sqrt(1 - cn * cn), ct = sqrt(fmax(1e-12, 1 - st * st));
+        const double need = -st * cn / (ct * sn), n8 = pow(need, 8), q4 = sqrt(n8 / (1 + n8)), q2 = sqrt(q4), cp = copysign(sqrt(q2), need);
+        const double sp = -sqrt(1 / ((1 + n8) * (1 + q4) * (1 + q2)));                       // (the sine; cp is the cosine)
+        const double3 s = { ct, 0, st }, p = { cn * ct - sn * cp * st, sn * sp, cn * st + sn * cp * ct }, f = (1 / sn) * (s - cn * p);
+        const double3 n = cross(p, f), z = { 0, 0, 1 };
+        const double node = kPi + atan2(p.z, f.z + 1e-30), at = node + shape[kBeyond] * (kPi - node);
+        const double e = (far - low) / (far + low), P = low * (1 + e), d = P / (1 + e * cos(at));
+        const double3 to = cos(at) * p - sin(at) * f;
+        const double up = -sqrt(muP / P) * e * sin(at), v1 = sqrt(muP * P) / d;
+        // The flight from the moon: its direction there; how far around the planet it has come from the moon, a little more than
+        // half a turn, because it crosses the moon's orbit plane there and half a turn later; and of all such flights the one that
+        // passes the moon at that angle from its low point.
+        const double flat = fmax(1e-12, sqrt(to.x * to.x + to.y * to.y)), tilted = shape[kTilted];
+        const double3 side = (1 / flat) * cross(z, to), on = sqrt(1 - tilted * tilted) * side + tilted * cross(to, side);
+        const double round = kPi + (fabs(to.z) < 1e-12 ? 0 : atan2(to.z, tilted * flat)), a0 = -shape[kAside], ca = cos(a0), c2 = cos(a0 + round), s2 = sin(a0 + round);
+        const double3 m = cos(round) * to - sin(round) * on;
+        const double r = track.size / (1 + dot(track.e, m)), e2 = fmax(1e-9, (d - r) / fmax(0.1 * r, r * ca - d * c2)), p2 = r * (1 + e2 * ca), h2 = sqrt(muP / p2);
+        o.place = p; o.flight = f;
+        o.at = d * to; o.after = up * to + v1 * cross(n, to); o.before = h2 * e2 * s2 * to + (h2 * p2 / d) * on;
+        o.start = r * m; o.leave = h2 * (e2 * sin(a0) * m + (1 + e2 * ca) * cross(cross(to, on), m));
+        o.push = norm(o.after - o.before); o.moon = norm(o.leave - track.speed * cross(z, track.e + m));
+        auto since = [&](double p, double e, double c, double s) {   // the lowest point, from the cosine and sine of the anomaly (-pi to pi)
+            const double half = 0.5 * atan2(s, c), E = 2 * atan2(sqrt(1 - e) * sin(half), sqrt(1 + e) * cos(half)), a = p / (1 - e * e);
+            return sqrt(a * a * a / muP) * (E - e * sin(E));
+        };
+        const double a1 = 0.5 * (far + low), a2 = p2 / fmax(1e-3, 1 - e2 * e2), turn1 = 2 * kPi * sqrt(a1 * a1 * a1 / muP), turn2 = 2 * kPi * sqrt(a2 * a2 * a2 / muP);
+        const double t1 = since(P, e, cos(at), sin(at)), t2 = e2 < 0.9995 ? since(p2, e2, c2, s2) : 0.5 * turn2;
+        o.second = t1 < 0 ? t1 + turn1 : t1; o.first = (t2 < 0 ? t2 + turn2 : t2) - (e2 < 0.9995 ? since(p2, e2, ca, sin(a0)) : 0);
+        o.lacks = fmax(fmax(1.2 - d / r, o.time() / (2 * kLongestLoop) - 1), 10 * (e2 - 0.99));
+        return o;
+    }
+    // The best loops for every v-inf from the planet and tilt, from a quick one to one that takes little fuel: each is the best one
+    // where a day counts half as much as for the one before.
+    static constexpr int kLoopSpeeds = 50, kPrices = 9;
+    static constexpr double kDearest = 30e-6 / kDay;       // (Mm/s for a unit of time)
+    std::vector<LoopShape> loops;
+    // burn: the timed burn of a push from the orbit; together: the most that the pushes on the way may take.
+    template <class Burn> void makeLoops(const Burn& burn, double together) {
+        constexpr int S = kLoopSpeeds, T = kTilts, J = kPrices;
+        loops.assign((size_t)S * T * J, {});
+        const double lo = log(nearest / R), hi = log(farthest / R);
+        parallelFor(S, [&](int i) {
+            const double w = fmax(1e-6, kMaxSpeed * i / (S - 1));
+            if (sqrt(w * w + 2 * muP / lowP) - toReach(farthest) > together + 1e-3) return;
+            for (int j = 0; j < T; j++) for (int m = 0; m < J; m++) {
+                const double st = sin(0.5 * kPi * j / (T - 1)), price = kDearest * pow(0.5, m);
+                LoopShape best{};
+                double least = 1e300;
+                auto look = [&](const LoopShape& q) {
+                    if (q[kFar] < lo || q[kFar] > hi || q[kHigher] < 0 || q[kHigher] > 3 || fabs(q[kBeyond] - 0.5) > 0.5 || fabs(q[kTilted] - 0.45) > 0.45 || fabs(q[kAside] - 0.5) > 0.5) return false;
+                    const Loop l = wide(w, st, { R, V }, q);
+                    const double t = l.time(), late = t / kLongestLoop, odd = q[kHigher] + q[kBeyond] + q[kTilted] + q[kAside];   // (odd: where it does not matter, the plain one)
+                    const double c = burn(push(l.moon)) + l.extra + l.push + price * t * (1 + late * late * late * late) + fmax(0.0, l.lacks) + 1e-7 * odd;
+                    if (!(c < least - 1e-9)) return false;
+                    least = c; best = q;
+                    return true;
+                };
+                // Down from one shape: along each number in turn, and on where that led.
+                LoopShape& own = loops[((size_t)i * T + j) * J + m];
+                double most = 1e300;
+                auto down = [&](const LoopShape& from) {
+                    least = 1e300; look(from);
+                    for (double d = 0.1; d > 2e-3;) {
+                        LoopShape was = best;
+                        for (int n = 0; n < kShape; n++) for (double h : { d, -d }) { LoopShape q = best; q[n] += h; if (look(q)) break; }
+                        if (best == was) { d *= 0.5; continue; }
+                        for (;;) { LoopShape q; for (int n = 0; n < kShape; n++) q[n] = 2 * best[n] - was[n]; was = best; if (!look(q)) break; }
+                    }
+                    if (least < most) { most = least; own = best; }
+                };
+                // From the neighbours in the table; and from one with a tilt, because from a flat one the search does not find these.
+                if (m == 0) { for (int n = 0; n <= 40; n++) look({ 0, lo + (hi - lo) * n / 40, 0, 0, 0 }); down(best); }
+                if (m > 0) down((&own)[-1]);
+                if (j > 0) down((&own)[-J]);
+                down({ own[kHigher], own[kFar], 0.1, 0.1, 0 });
+            }
+        });
+    }
+    // The loop there for a flight with v-inf w; own: its place in that row, between 0 and kPrices - 1.
+    LoopShape loopFor(double w, double st, double own) const {
+        constexpr int S = kLoopSpeeds, T = kTilts, J = kPrices;
+        const double x = fmin(w / kMaxSpeed * (S - 1), S - 1.001), y = asin(fmin(fabs(st), 1.0)) / (0.5 * kPi) * (T - 1), z = fmin(fmax(own, 0.0), J - 1.0);
+        const int i = (int)x, j = std::min((int)y, T - 2), m = std::min((int)z, J - 2);
+        const LoopShape* a = &loops[((size_t)i * T + j) * J + m];
+        const double u = x - i, v = y - j, t = z - m;
+        LoopShape q;
+        for (int n = 0; n < kShape; n++) {
+            auto row = [&](const LoopShape* b) { return (1 - v) * ((1 - t) * b[0][n] + t * b[1][n]) + v * ((1 - t) * b[J][n] + t * b[J + 1][n]); };
+            q[n] = (1 - u) * row(a) + u * row(a + T * J);
+        }
+        return q;
+    }
 };
 
 // The timed burn that an instant push from an orbit takes, and back (route::timedPush, from a table). From the low point of
@@ -176,9 +321,13 @@ struct EndPoint {
     double push = 1, lacks = 1;            // from the orbit; how far the geometry is from possible (0 or below: possible)
     double bad() const { return fmax(0.0, lacks); }
     double3 leave{};                       // v-inf from the body itself
-    // On the way over the moon's own planet: the pass, and the time between the moon and it.
+    double on = 0;                         // the pushes on the way over the moon's own planet: at its pass, and far out on a wide loop
+    // On that way: the pass, and the time between the moon and it.
     double fall = 0, in = 0, out = 0;      // speeds at the pass, before and after the push there
     double3 place{}, flight{};
+    double3 at{}, before{}, after{};       // a wide loop's far push: where, seen from the planet, and the speeds before and after it
+    double lasts = 0, low = 0;             // and the time between that push and the pass; that one's distance
+    double own = 0;                        // the loop's place in the row (TripEnd::loopFor)
 };
 
 // The least of 1/2 x'Mx + g'x (M positive definite) where lo <= x <= hi and every row a'x <= b holds, after Goldfarb and
@@ -335,7 +484,8 @@ double totalOf(const Trip& t, const Plan& p) {
 
 std::string Plan::name() const {
     std::string s;
-    for (const PlanNode& n : nodes) s += (s.empty() ? "" : ", ") + std::string(kBodyNames[n.body]);
+    const int n = (int)nodes.size();
+    for (int k = 0; k < n; k++) s += (k ? ", " : "") + std::string(kBodyNames[nodes[k].body]) + ((k == 1 && wide[0]) || (k == n - 2 && wide[1]) ? kWideLoop : "");
     return s;
 }
 
@@ -404,6 +554,9 @@ struct RoutePlanner::Impl {
             const double r = norm(m.r - p.r), v2 = dot(m.v - p.v, m.v - p.v);
             e.R = 1 / (2 / r - v2 / (e.muP + e.mu)); e.V = sqrt((e.muP + e.mu) / e.R);   // as if on a circle
             e.makeTable();
+            // A wide loop stays well inside the space where the planet's gravity rules.
+            const double far = 0.25 * t.hill(e.planet, norm(p.r - w.force->body(trip.centre, t.leaveFrom).r));
+            if (far > 2 * e.R) { e.nearest = 1.5 * e.R; e.farthest = far; }
         }
         // What the other burns leave of the fuel at most: every end takes at least what brings the ship free of it.
         const double all = trip.maxTotal + (leastFuel ? kOpenRoom : 0);
@@ -411,7 +564,7 @@ struct RoutePlanner::Impl {
         for (int k = 0; k < 2; k++) if (ends[k].body != trip.centre) least[k] = burns[k].timed(ends[k].push(0));
         mostPush = burns[0].instant(fmax(0.2 * all, all - least[1]));
         mostMiddle = fmax(0.2 * all, all - least[0] - least[1]);
-        for (int k = 0; k < 2; k++) if (ends[k].moon) makePassTable(k);
+        for (int k = 0; k < 2; k++) if (ends[k].moon) { makePassTable(k); if (ends[k].farthest > 0) ends[k].makeLoops([&](double push) { return burns[k].timed(push); }, mostMiddle); }
     }
 
     // The push at a moon's own planet that costs the least fuel together with the one at the moon, by v-inf from the planet
@@ -433,6 +586,24 @@ struct RoutePlanner::Impl {
             for (double d = 0.5 * h; d > 1e-7; d *= 0.5) for (double e : { at - d, at + d }) if (e >= 0) { const double c = viaCost(k, w, st, e); if (c < best) { best = c; at = e; } }
             bestExtra[k][i] = at;
         });
+    }
+    // The unknown of the way from the moon by its planet, about the best one, for a flight that leaves the planet with v-inf w
+    // at time t: the push at the pass, or the place of the wide loop in its row (TripEnd::loopFor). The later the arrival, the less
+    // fuel a day less takes: about 7 km/s divided by the time. At the start a day more mostly does not matter, but there has to
+    // be time for the loop.
+    double ownFor(int k, Way way, double t, double3 w) const {
+        const double wn = norm(w), st = tilt(k, t, w);
+        if (way != kWide) return way ? extraFor(k, wn, st) : 0;
+        const TripEnd& e = ends[k];
+        const Range r = ownRange(k, kWide);
+        if (k) return fmin(r.hi, fmax(r.lo, log2(TripEnd::kDearest * fmax(t - trip.leaveFrom, kDay) / 7e-3)));
+        double own = 5;
+        for (int n = 0; n < 6; n++) {
+            const double takes = e.wide(wn, fabs(st), { e.R, e.V }, e.loopFor(wn, st, own)).time(), there = t - trip.leaveFrom;
+            if (takes <= there) break;
+            own = fmax(r.lo, own + log2(fmax(0.01, there / takes)) / 0.6 - 0.02);
+        }
+        return own;
     }
     double extraFor(int k, double w, double st) const {
         constexpr int S = TripEnd::kSpeeds, T = TripEnd::kTilts;
@@ -457,10 +628,18 @@ struct RoutePlanner::Impl {
         return dot(w, unit(cross(m.r - p.r, m.v - p.v))) / fmax(norm(w), 1e-12);
     }
 
+    // The ways between the moon of end k and its planet, up to this one. (Its planet has to be among the bodies that may give a
+    // slingshot.)
+    Way mostWay(int k) const {
+        const TripEnd& e = ends[k];
+        if (!e.moon || std::find(trip.passBodies.begin(), trip.passBodies.end(), e.planet) == trip.passBodies.end()) return kStraight;
+        return e.farthest > 0 ? kWide : kVia;
+    }
+
     // ---- One order of slingshots
     struct Order {
         std::vector<int> planets;
-        bool viaStart = false, viaEnd = false;   // a moon's trip that first (last) swings by its own planet and pushes there
+        Way viaStart = kStraight, viaEnd = kStraight;   // a moon's trip that first (last) swings by its own planet and pushes there
         int legs() const { return (int)planets.size() - 1; }
         bool same(const Order& o) const { return planets == o.planets && viaStart == o.viaStart && viaEnd == o.viaEnd; }
     };
@@ -471,8 +650,9 @@ struct RoutePlanner::Impl {
         if (o.viaEnd) b.push_back(o.planets.back());
         b.push_back(trip.to);
         if (backward) std::reverse(b.begin(), b.end());
+        const int n = (int)b.size();
         std::string s;
-        for (int k : b) s += (s.empty() ? "" : ", ") + std::string(kBodyNames[k]);
+        for (int k = 0; k < n; k++) s += (k ? ", " : "") + std::string(kBodyNames[b[k]]) + ((k == 1 && o.viaStart == kWide) || (k == n - 2 && o.viaEnd == kWide) ? kWideLoop : "");
         return s;
     }
     // Unknowns: departure time, v-inf (size, two angles), the push at the start's own planet (viaStart), then per leg its
@@ -485,7 +665,7 @@ struct RoutePlanner::Impl {
     // looks at a few months of the moons, 0: the first ones. within: for arrivals no later than this (Value::arrival).
     std::vector<Range> ranges(const Order& o, double part, double within = 1e300) const {
         std::vector<Range> r;
-        const double whole = trip.leaveTo - trip.leaveFrom, some = trip.aroundPlanet() ? fmin(whole, 2 * longest) : whole;
+        const double whole = lastStart(o) - trip.leaveFrom, some = trip.aroundPlanet() ? fmin(whole, 2 * longest) : whole;
         const double first = part * (whole - some), last = fmax(first + 0.1 * some, fmin(first + some, fmin(within, soonest)));
         if (backward) r.push_back({ trip.leaveTo - last, trip.leaveTo - first }); else r.push_back({ trip.leaveFrom + first, trip.leaveFrom + last });
         if (fromCentre) {
@@ -502,9 +682,14 @@ struct RoutePlanner::Impl {
         r.push_back({ 0.02 * most, most });
         r.push_back({ -kPi, kPi, true });
         r.push_back({ -0.6, 0.6 });
-        if (o.viaStart) r.push_back({ 0, mostMiddle });
+        if (o.viaStart) r.push_back(ownRange(0, o.viaStart));
         addLegs(r, o, within);
         return r;
+    }
+    // The last date for x[0] of fly(): with a wide loop the ship leaves the moon long before its planet.
+    double lastStart(const Order& o) const { return trip.leaveTo + (o.viaStart == kWide ? kLongestLoop : 0); }
+    Range ownRange(int k, Way way) const {
+        return way == kWide ? Range{ 0, TripEnd::kPrices - 1.0 } : Range{ 0, way ? mostMiddle : 0 };
     }
     // How long a leg from one body to another may take. No time at all (hi < lo) if there is none of this kind.
     Range legTimes(int from, int to, LegKind kind = kArc) const {
@@ -530,12 +715,12 @@ struct RoutePlanner::Impl {
             r.push_back({ -kPi, kPi, true });
             r.push_back({ -1, 1 });
         }
-        if (o.viaEnd) r.push_back({ 0, mostMiddle });
+        if (o.viaEnd) r.push_back(ownRange(1, o.viaEnd));
     }
     // The same around one set of unknowns: wide enough to bring a moon to any place on its orbit.
     std::vector<Range> rangesAround(const Order& o, const std::vector<double>& x) const {
         std::vector<Range> r = ranges(o, 0);
-        r[0] = { trip.leaveFrom, trip.leaveTo };
+        r[0] = { trip.leaveFrom, lastStart(o) };
         size_t j = 0;
         auto near = [&](double half, bool keepEnds = true) {
             Range& a = r[j]; const double c = x[j++];
@@ -585,6 +770,7 @@ struct RoutePlanner::Impl {
     struct Sums {
         double3 leave[kMostPasses + 1];                    // the speed at the begin of every leg, seen from its body
         double3 far[2];                                    // v-inf from the planet at the start and (reversed) at the target
+        double loop[2] = { 0, 0 };                         // the places of the wide loops there in their rows, as flown
     };
     // From an orbit around the centre itself: where the ship pushes and which way it goes from there.
     void fromOrbit(const Order& o, double t, double lon, double sl, double turn, double3& place, double3& way) const {
@@ -601,21 +787,23 @@ struct RoutePlanner::Impl {
         const double* g = x;
         double t = *g++, wn = *g++, lon = *g++, sl = *g++;
         const double turn0 = fromCentre ? *g++ : 0;
-        const double extra0 = o.viaStart ? *g++ : 0;
+        const double own0 = o.viaStart ? *g++ : 0;
         const double *leg = g, *pass = g + 2 * legs;
-        const double extraN = o.viaEnd ? pass[3 * (legs - 1)] : 0;
+        const double ownN = o.viaEnd ? pass[3 * (legs - 1)] : 0;
         double3 r, v, V{};
-        double middle = fabs(extra0) + fabs(extraN), total = 0;   // total: of the timed burns at both ends, then of all
+        double middle = (o.viaStart == kVia ? fabs(own0) : 0) + (o.viaEnd == kVia ? fabs(ownN) : 0), total = 0;   // total: of the timed burns at both ends, then of all
         double fall[2] = { 0, 0 };                         // the time between a moon and its own planet
         Value val;
         auto count = [&](int k, double3 w) {
-            const EndPoint e = endPoint(k, fmin(t, trip.latest), w, k ? o.viaEnd : o.viaStart, k ? extraN : extra0, real);
+            const Way way = k ? o.viaEnd : o.viaStart;
+            const EndPoint e = endPoint(k, fmin(t, trip.latest), w, way, k ? ownN : own0, real);
             total += burns[k].timed(e.push);
+            if (way == kWide) middle += e.on;
             fall[k] = e.fall;
-            if (sums) sums->far[k] = w;
+            if (sums) { sums->far[k] = w; sums->loop[k] = e.own; }
             val.over += e.bad();
             if (plan) plan->beside[k] = e.bad();
-            if (plan) addEnd(*plan, k, t, e, k ? o.viaEnd : o.viaStart);
+            if (plan) addEnd(*plan, k, t, e, way);
         };
         if (plan) *plan = Plan{};
         if (fromCentre) {
@@ -813,7 +1001,7 @@ struct RoutePlanner::Impl {
     Value glide(const Order& o, const double* x, const Kinds& kinds, Path* path = nullptr) const {
         const int legs = o.legs();
         const double* g = x + 1;
-        double t = x[0], extra0 = 0, extraN = 0, middle = 0, total = 0;
+        double t = x[0], own0 = 0, fall0 = 0, middle = 0, total = 0;
         const double t0 = t, *way = g + legs;
         Value val;
         double3 r, V, in{};
@@ -842,9 +1030,9 @@ struct RoutePlanner::Impl {
                 out = u1 - V;
             }
             if (k == 0) {
-                if (o.viaStart) middle += extra0 = extraFor(0, norm(out), tilt(0, t, out));
-                const EndPoint e = endPoint(0, t, out, o.viaStart, extra0, false);
-                total += burns[0].timed(e.push); val.over += e.bad();
+                own0 = ownFor(0, o.viaStart, t, out);
+                const EndPoint e = endPoint(0, t, out, o.viaStart, own0, false);
+                total += burns[0].timed(e.push); middle += e.on; val.over += e.bad(); fall0 = e.fall;
             } else {
                 const Swing s = swing(o.planets[k], in, out);
                 middle += fabs(s.extra) + s.missing;
@@ -858,11 +1046,11 @@ struct RoutePlanner::Impl {
             if (o.planets[k] == o.planets[k + 1]) val.over += tooSlow(o.planets[k], r, norm(out)) + tooSlow(o.planets[k], r2, norm(in));
             t += T; r = r2; V = V2;
         }
-        if (o.viaEnd) middle += extraN = extraFor(1, norm(in), tilt(1, fmin(t, trip.latest), in));
-        const EndPoint e = endPoint(1, fmin(t, trip.latest), -in, o.viaEnd, extraN, false);
-        total += burns[1].timed(e.push) + middle; val.over += e.bad();
-        if (path) { path->rest()[1] = extra0; path->rest()[2] = extraN; }
-        judge(val, t0, t, total);
+        const double ownN = ownFor(1, o.viaEnd, fmin(t, trip.latest), -in);
+        const EndPoint e = endPoint(1, fmin(t, trip.latest), -in, o.viaEnd, ownN, false);
+        middle += e.on; total += burns[1].timed(e.push) + middle; val.over += e.bad();
+        if (path) { path->rest()[1] = own0; path->rest()[2] = ownN; }
+        judge(val, t0 - fall0, t + e.fall, total);
         return val;
     }
     // From the unknowns of fly() to a Path and back. (No legs if there is no such flight.)
@@ -950,13 +1138,15 @@ struct RoutePlanner::Impl {
     void judge(Value& val, double t0, double t, double total) const {
         val.arrival = arrival(t0, t);
         val.over += weight * kKms * fmax(0.0, total - fuel);
-        double late[4];
+        double late[kTimeLimits];
         timeLimits(t0, t, late);
         for (double l : late) val.over += fmax(0.0, l);
     }
     // How far a flight is over the limits of time (below 0: within).
+    static constexpr int kTimeLimits = 5;
+    static constexpr int kOtherLimits = 2 + kTimeLimits + 1;   // of a flight, besides kLegLimits for every leg (2: EndPoint::lacks, 1: tooLate)
     void timeLimits(double t0, double t, double* late) const {
-        late[0] = (t - t0 - trip.maxFlight) / lateUnit; late[1] = (trip.leaveFrom - t0) / lateUnit; late[2] = (t - trip.latest) / lateUnit; late[3] = (mustEnd - t) / lateUnit;
+        late[0] = (t - t0 - trip.maxFlight) / lateUnit; late[1] = (trip.leaveFrom - t0) / lateUnit; late[2] = (t - trip.latest) / lateUnit; late[3] = (mustEnd - t) / lateUnit; late[4] = (t0 - trip.leaveTo) / lateUnit;
     }
 
     // How far an arc of time T from (r, v) to (r2, v2) goes below the lowest pass of the centre, in parts of that (below 0: it
@@ -1003,30 +1193,38 @@ struct RoutePlanner::Impl {
     }
 
     // The start (k 0) or the target (1), left with v-inf w from its planet at time t (an arrival: the reversed one).
-    EndPoint endPoint(int k, double t, double3 w, bool via, double extra, bool real) const {
+    // own: the unknown of its way, see ownFor().
+    EndPoint endPoint(int k, double t, double3 w, Way way, double own, bool real) const {
         const TripEnd& e = ends[k];
         EndPoint o;
-        o.lacks = -1;
+        o.lacks = -1; o.own = own;
         if (!e.moon) { o.leave = w; o.push = e.push(norm(w)); return o; }
+        if (way == kVia) o.on = fabs(own);
         if (!real) {
             const double wn = norm(w), st = tilt(k, t, w);
-            o.push = e.push(via ? e.viaPlanet(wn, st, extra, o.lacks) : e.straight(wn, st));
+            if (way == kWide) {
+                const TripEnd::Loop l = e.wide(wn, fabs(st), { e.R, e.V }, e.loopFor(wn, st, own));
+                o.push = e.push(l.moon); o.on = l.extra + l.push; o.fall = fmin(l.time(), 3 * kLongestLoop); o.lacks = l.lacks;
+            } else o.push = e.push(way ? e.viaPlanet(wn, st, own, o.lacks) : e.straight(wn, st));
             return o;
         }
         const double back = k ? -1 : 1;                    // flown backwards, a moon goes round the other way
         double3 m, vm;
-        auto moonAt = [&](double s) {
-            const ShipState M = this->w.force->body(e.body, s), P = this->w.force->body(e.planet, s);
-            m = M.r - P.r; vm = back * (M.v - P.v);
+        auto moonAt = [&](double s) {                      // (outside of the days with bodies as if alone with its planet)
+            const double in = fmax(0.0, fmin(s, this->w.end()));
+            const ShipState M = this->w.force->body(e.body, in), P = this->w.force->body(e.planet, in);
+            m = M.r - P.r; vm = M.v - P.v;
+            if (s != in) { double3 r, v; if (keplerStep(m, vm, s - in, e.muP + e.mu, r, v)) { m = r; vm = v; } }
+            vm = back * vm;
         };
         moonAt(t);
-        if (!via) {
+        if (way == kStraight) {
             double3 v;
             if (!e.straightOut(m, w, v, o.lacks)) { o.lacks = 1; o.push = 1; return o; }
             o.leave = v - vm;
-        } else {
+        } else if (way == kVia) {
             const double wn = norm(w); const double3 s = (1 / wn) * w;
-            o.out = sqrt(wn * wn + 2 * e.muP / e.lowP); o.in = o.out - extra;
+            o.out = sqrt(wn * wn + 2 * e.muP / e.lowP); o.in = o.out - own;
             const double eo = e.lowP * o.out * o.out / e.muP - 1;
             double nu = 0, vt = 0, vr = 0, slow = 0;
             for (int pass = 0; pass < 3; pass++) {         // the moon's distance depends a little on the time of the fall
@@ -1045,6 +1243,45 @@ struct RoutePlanner::Impl {
             o.place = turned(s, n, -acos(-1 / eo)); o.flight = cross(n, o.place);
             const double3 from = turned(o.place, n, -nu);
             o.leave = (-vr) * from + vt * cross(n, from) - vm;
+        } else {
+            // Of the loops in the row that end where the moon is, the one closest to the loop asked for. late: how much later than
+            // the ship the moon is there; it grows along the row, because the loops take longer.
+            const double wn = norm(w), P = 2 * kPi * e.R / e.V; const Range row = ownRange(k, kWide);
+            double x = fmin(row.hi, fmax(row.lo, own)), late = 0, lastX = 0, lastLate = 0, lastTime = 0, slope = 0;
+            Range between{ -1, 1e9 };                      // (an earlier step with the moon too early, and one with it too late)
+            for (int i = 0; i < 24; i++) {
+                const double3 z = unit(cross(m, vm)), s = (1 / wn) * w;
+                const double st = dot(s, z), side = st < 0 ? -1 : 1;
+                const double3 along = squareTo(z, w), beside = cross(z, along);
+                auto there = [&](double3 a) { return a.x * along + a.y * beside + (side * a.z) * z; };
+                TripEnd::Track track(m, vm, e.muP + e.mu);
+                track.e = { dot(track.e, along), dot(track.e, beside), 0 };
+                const TripEnd::Loop l = e.wide(wn, fabs(st), track, e.loopFor(wn, st, x));
+                o.on = l.extra + l.push; o.fall = l.time(); o.lasts = l.second; o.low = l.low; o.in = l.in; o.out = l.out; o.lacks = l.lacks;
+                o.place = there(l.place); o.flight = there(l.flight); o.at = there(l.at); o.before = there(l.before); o.after = there(l.after);
+                moonAt(t - back * l.time());
+                const double3 to = there(l.start);
+                late = atan2(dot(cross(m, to), z), dot(m, to)) * P / (2 * kPi);
+                o.leave = there(l.leave) - vm;
+                // The first look only says about when the ship leaves the moon, whose orbit changes a little until then.
+                if (i > 0) {
+                    late += P * round((lastLate + l.time() - lastTime - late) / P);        // (the same turn of the moon as before)
+                    if (fabs(late) < 1e-5 || (fabs(late) < 1e-2 && fabs(late) > 0.5 * fabs(lastLate))) break;   // (or as close as the digits allow)
+                    slope = fmax(0.005 * l.time(), fmin(l.time(), x != lastX ? (late - lastLate) / (x - lastX) : 0.2 * l.time()));
+                    const double turn = late < 0 && x >= row.hi ? P : late > 0 && x <= row.lo ? -P : 0;   // no longer loop there, or no quicker one
+                    if (turn != 0) { late += turn; between = { -1, 1e9 }; }
+                    (late < 0 ? between.lo : between.hi) = x;
+                }
+                lastX = x; lastLate = late; lastTime = l.time();
+                if (i == 0) continue;
+                x = fmin(row.hi, fmax(row.lo, x - fmax(-2.0, fmin(2.0, late / slope))));
+                if (fabs(late) > 0.01 * P && (x <= between.lo || x >= between.hi)) {
+                    if (between.hi - between.lo > 2e-3) x = 0.5 * (between.lo + between.hi);
+                    else between = { -1, 1e9 };            // (they were about the moon's orbit at another date)
+                }
+            }
+            if (!(fabs(late) < 0.1)) { o.fall = 0; o.lacks = 1; o.push = 1; return o; }
+            o.own = x;                                     // (from there the next search begins)
         }
         o.push = e.push(norm(o.leave));
         return o;
@@ -1058,7 +1295,7 @@ struct RoutePlanner::Impl {
         return sqrt(-a * a * a / mu) * (e * sinh(F) - F);
     }
     // Adds the start or the target to a plan: a node, and with a pass of its own planet that one and the leg between them.
-    void addEnd(Plan& p, int k, double t, const EndPoint& e, bool via) const {
+    void addEnd(Plan& p, int k, double t, const EndPoint& e, Way way) const {
         const TripEnd& E = ends[k];
         // The low point of an orbit that is left along the flight with v-inf `leave`: the orbit closest to the plane the
         // planets move in.
@@ -1068,12 +1305,20 @@ struct RoutePlanner::Impl {
         const double fast = E.orbitSpeed + e.push;
         PlanNode own = k ? PlanNode{ E.body, t, E.low, place, -q, fast, E.orbitSpeed } : PlanNode{ E.body, t, E.low, place, q, E.orbitSpeed, fast };
         (k ? p.brake : p.push) = e.push;
-        if (!via) { p.nodes.push_back(own); return; }
+        if (way == kStraight) { p.nodes.push_back(own); return; }
         own.t += k ? e.fall : -e.fall;
-        const PlanNode pass = k ? PlanNode{ E.planet, t, E.lowP, e.place, -e.flight, e.out, e.in } : PlanNode{ E.planet, t, E.lowP, e.place, e.flight, e.in, e.out };
+        const double low = way == kWide ? e.low : E.lowP;
+        const PlanNode pass = k ? PlanNode{ E.planet, t, low, e.place, -e.flight, e.out, e.in } : PlanNode{ E.planet, t, low, e.place, e.flight, e.in, e.out };
         p.nodes.push_back(k ? pass : own); p.nodes.push_back(k ? own : pass);
-        const double half = 0.5 * (own.t + t);
         double3 at, v, r1, v1;
+        if (way == kWide) {
+            const double push = k ? t + e.lasts : t - e.lasts;
+            planets.at(E.planet, push, at, v);
+            p.wide[k] = true;
+            p.middleT.push_back(push); p.middle.push_back(e.after - e.before); p.middleAt.push_back({ push, at + e.at, v + (k ? -e.after : e.before) });
+            return;
+        }
+        const double half = 0.5 * (own.t + t);
         planets.at(E.planet, half, at, v);
         if (!keplerStep(E.lowP * e.place, (k ? -e.in : e.in) * e.flight, half - t, E.muP, r1, v1)) { r1 = E.lowP * e.place; v1 = { 0, 0, 0 }; }
         p.middleT.push_back(half); p.middle.push_back({ 0, 0, 0 }); p.middleAt.push_back({ half, at + r1, v + v1 });
@@ -1090,22 +1335,22 @@ struct RoutePlanner::Impl {
     std::vector<Draft> drafts(int count, int each) const {
         TimetableTrip T;
         const int a = ends[0].planet, b = ends[1].planet;
-        auto allowed = [&](int p) { return std::find(trip.passBodies.begin(), trip.passBodies.end(), p) != trip.passBodies.end(); };
         T.from = a; T.to = b;
         for (int p : trip.passBodies) if (p <= 4 || (p > std::min(a, b) && p < std::max(a, b))) T.passes.push_back(p);
         T.follows = [&](int p, int q) { return follows(p, q); };
         T.least = trip.minPasses; T.most = trip.maxPasses;
-        T.viaStart = ends[0].moon && allowed(a); T.viaEnd = ends[1].moon && allowed(b);
+        for (int k = 0; k < 2; k++) T.ways[k] = mostWay(k) + 1;
+        T.lateStart = T.ways[0] > kWide ? kLongestLoop : 0;
         T.leaveFrom = trip.leaveFrom; T.leaveTo = trip.leaveTo; T.latest = trip.latest; T.longest = trip.maxFlight;
         T.fuel = fuel; T.muSun = muSun; T.pole = pole;
         T.at = [&](int p, double t, double3& r, double3& v) { planets.at(p, t, r, v); };
         T.gm = [&](int p) { return trip.gm(p); }; T.lowest = [&](int p) { return trip.lowestPass(p); }; T.period = [&](int p) { return periodOf(p); };
         T.times = [&](int p, int q, LegKind kind, double& lo, double& hi) { const Range r = legTimes(p, q, kind); lo = r.lo; hi = r.hi; return lo < hi; };
-        T.burn = [&](bool target, double t, double3 w, bool via) {
+        T.burn = [&](bool target, double t, double3 w, int way, double& time) {
             t = fmin(t, trip.latest);
-            const double extra = via ? extraFor(target, norm(w), tilt(target, t, w)) : 0;
-            const EndPoint e = endPoint(target, t, w, via, extra, false);
-            return burns[target].timed(e.push) + extra + e.bad() / kKms;
+            const EndPoint e = endPoint(target, t, w, (Way)way, ownFor(target, (Way)way, t, w), false);
+            time = e.fall;
+            return burns[target].timed(e.push) + e.on + e.bad() / kKms;
         };
         T.loop = [&](double t, double time, double3& out, double3& in) {
             double3 r, V, r1, v1, r2, V2, u, u2;
@@ -1121,7 +1366,7 @@ struct RoutePlanner::Impl {
         for (double more : { 2.5e-3, 5e-3, kOpenRoom }) if (routes.empty()) { T.leastFuel = true; T.fuel = fuel + more; routes = timetableRoutes(T, count, each); }
         std::vector<Draft> out;
         for (const TimetableRoute& r : routes) {
-            Draft d; d.order.planets = r.planets; d.order.viaStart = r.viaStart; d.order.viaEnd = r.viaEnd; d.kinds = r.kinds;
+            Draft d; d.order.planets = r.planets; d.order.viaStart = (Way)r.ways[0]; d.order.viaEnd = (Way)r.ways[1]; d.kinds = r.kinds;
             d.x.push_back(r.t[0]);
             for (size_t k = 1; k < r.t.size(); k++) d.x.push_back(r.t[k] - r.t[k - 1]);
             for (int k = 1; k < d.order.legs(); k++) if (d.kinds[k] == kLoop) d.x.push_back(0);
@@ -1210,7 +1455,7 @@ struct RoutePlanner::Impl {
     // limit (or under it) without the pushes that follow; then those pushes in km/s: ones along a line, which count with either
     // sign, ones that count only above 0; then how far the flight is over the other limits (below 0: within); then pushes that
     // may go in any direction, three numbers each.
-    static constexpr int kLegs = kMostPasses + 1, kNumbers = 1 + 2 * kMostPasses + (kLegLimits * kLegs + 7) + 3 * kLegs;
+    static constexpr int kLegs = kMostPasses + 1, kNumbers = 1 + 2 * kMostPasses + (kLegLimits * kLegs + kOtherLimits) + 3 * kLegs;
     struct Seen { double arrival = 1e9; double v[kNumbers]; bool ok() const { return arrival < 1e9; } };
     struct Layout {                                        // how many of each, and where they begin
         int lines, aboves, limits, frees;
@@ -1423,7 +1668,7 @@ struct RoutePlanner::Impl {
         const bool real;
         const double dear, within = kAnyTime;
         const int legs = o.legs(), tail = 1 + 5 * legs;
-        Layout layout() const { return { legs - 1, legs - 1, kLegLimits * legs + 7, legs }; }
+        Layout layout() const { return { legs - 1, legs - 1, kLegLimits * legs + kOtherLimits, legs }; }
         struct Flight { double t[kLegs + 1]; LegAt leg[kLegs]; Swing pass[kLegs]; EndPoint end[2]; double burn[2]; } kept{};
         // Only unknown j is not as it was in s (-1: all).
         bool look(const std::vector<double>& y, int j, Flight& s) const {
@@ -1454,12 +1699,13 @@ struct RoutePlanner::Impl {
             const double t0 = s.t[0] - s.end[0].fall, t = s.t[legs] + s.end[1].fall, arrival = I.arrival(t0, t);
             a.arrival = arrival / I.arrivalUnit();
             double* v = a.v;
-            *v++ = kKms * (s.burn[0] + s.burn[1] + fabs(y[tail + 1]) + fabs(y[tail + 2]) - I.fuel);
+            *v++ = kKms * (s.burn[0] + s.burn[1] + s.end[0].on + s.end[1].on - I.fuel);
             for (int k = 1; k < legs; k++) *v++ = kKms * s.pass[k].extra;
             for (int k = 1; k < legs; k++) *v++ = dear * kKms * s.pass[k].missing;
             for (int k = 0; k < legs; k++) for (double l : s.leg[k].limit) *v++ = l;
             *v++ = s.end[0].lacks; *v++ = s.end[1].lacks;
-            I.timeLimits(t0, t, v); v += 4;
+            I.timeLimits(t0, t, v); v += kTimeLimits;
+            if (o.viaStart != kWide) v[-1] = -1;   // (no later than the first planet's date, which is kept within the window)
             *v++ = I.tooLate(arrival, within);
             for (int k = 0; k < legs; k++) { const double3 q = kKms * s.leg[k].deep; *v++ = q.x; *v++ = q.y; *v++ = q.z; }
             return a;
@@ -1475,7 +1721,7 @@ struct RoutePlanner::Impl {
         const std::vector<Range> R = ranges(o, 0);
         const int D = (int)start.y.size(), firstLeg = 4 + (fromCentre ? 1 : 0) + (o.viaStart ? 1 : 0), tail = D - 3;
         std::vector<double> x = start.y, lo(D, -1e9), hi(D, 1e9), unit(D, 2e-4);
-        lo[0] = trip.leaveFrom; hi[0] = trip.leaveTo; unit[0] = trip.aroundPlanet() ? 0.02 * shortest : 5 * kDay;
+        lo[0] = trip.leaveFrom; hi[0] = lastStart(o); unit[0] = trip.aroundPlanet() ? 0.02 * shortest : 5 * kDay;
         for (int k = 0; k < legs; k++) {
             const int j = 1 + 5 * k;
             // A leg back to the same body needs time to get out of its gravity.
@@ -1491,7 +1737,12 @@ struct RoutePlanner::Impl {
             unit[4] = 0.05; lo[5] = R[3].lo; hi[5] = R[3].hi; unit[5] = 0.02;
             lo[tail] = R[4].lo; hi[tail] = R[4].hi; unit[tail] = 0.02;
         }
-        lo[tail + 1] = lo[tail + 2] = 0; hi[tail + 1] = o.viaStart ? mostMiddle : 0; hi[tail + 2] = o.viaEnd ? mostMiddle : 0;
+        for (int k = 0; k < 2; k++) {
+            const Way way = k ? o.viaEnd : o.viaStart;
+            const Range own = ownRange(k, way);
+            lo[tail + 1 + k] = own.lo; hi[tail + 1 + k] = own.hi;
+            if (way == kWide) unit[tail + 1 + k] = 0.3;
+        }
         for (int j = 0; j < D; j++) x[j] = fmin(hi[j], fmax(lo[j], x[j]));
         Path p = start;
         // In the end a push in deep space does what a slingshot cannot turn: there it is cheaper.
@@ -1512,7 +1763,13 @@ struct RoutePlanner::Impl {
         if (p.kinds.empty()) return {};
         Found f;
         f.x = unknownsOf(o, p);
-        if (!f.x.empty()) f.value = fly(o, f.x.data(), real);
+        if (f.x.empty()) return f;
+        Sums s;
+        f.value = fly(o, f.x.data(), real, nullptr, &s);
+        if (real) {                                        // (the next search shall begin with the loops as they are now)
+            if (o.viaStart == kWide) f.x[4] = s.loop[0];
+            if (o.viaEnd == kWide) f.x.back() = s.loop[1];
+        }
         return f;
     }
     Found polish(const Order& o, const std::vector<double>& x, int most, bool real = false, double beat = kAnyTime) const { return polish(o, pathOf(o, x), most, real, beat); }
@@ -1548,7 +1805,7 @@ struct RoutePlanner::Impl {
             const double later = years * periodOf(o.planets[k]) - was;
             // The bodies before it are met earlier, or those after it later, or the next leg makes up for it.
             const double how = uniform();
-            if (how < 0.4) p.y[0] = fmin(trip.leaveTo, fmax(trip.leaveFrom, p.y[0] - later));
+            if (how < 0.4) p.y[0] = fmin(lastStart(o), fmax(trip.leaveFrom, p.y[0] - later));
             else if (how < 0.6 && k + 1 < legs) p.leg(k + 1)[0] = fmax(0.3 * p.leg(k + 1)[0], p.leg(k + 1)[0] - later);
             makeLoop(o, p, k, years, kPi * (2 * uniform() - 1));
             return true;
@@ -1568,7 +1825,7 @@ struct RoutePlanner::Impl {
             }
             const std::vector<Range> R = ranges(o, 0);
             const int firstLeg = 4 + (fromCentre ? 1 : 0) + (o.viaStart ? 1 : 0);
-            p.y[0] = fmin(trip.leaveTo, fmax(trip.leaveFrom, t[0]));
+            p.y[0] = fmin(lastStart(o), fmax(trip.leaveFrom, t[0]));
             for (int k = 0; k < legs; k++) p.leg(k)[0] = fmin(R[firstLeg + 2 * k].hi, fmax(R[firstLeg + 2 * k].lo, t[k + 1] - t[k]));
             return true;
         }
@@ -1593,13 +1850,22 @@ struct RoutePlanner::Impl {
         const double3 far[2] = { legAt(o, 0, p.kinds[0], t[0], p.leg(0), p.rest()[0]).out, -legAt(o, legs - 1, p.kinds[legs - 1], t[legs - 1], p.leg(legs - 1), p.rest()[0]).in };
         for (int k = 0; k < 2; k++) {
             const double P = moonPeriod(k);
+            const Way way = k ? o.viaEnd : o.viaStart;
             if (P == 0) continue;
+            if (way == kWide) { if (uniform() < 0.5) p.rest()[1 + k] = otherLoop(k, far[k], p.rest()[1 + k], floor(5 * uniform()) - 2); continue; }
             double move = 0.05 * P * pow(2 * uniform() - 1, 3);
-            const std::vector<double> good = goodPlaces(k, t[k ? legs : 0], far[k], k ? o.viaEnd : o.viaStart, p.rest()[1 + k]);
+            const std::vector<double> good = goodPlaces(k, t[k ? legs : 0], far[k], way, p.rest()[1 + k]);
             if (!good.empty() && uniform() < 0.7) move += good[(size_t)(uniform() * good.size())] + P * (floor(4 * uniform()) - 2);
             if (k == 0) { move = fmin(trip.leaveTo, fmax(trip.leaveFrom, t[0] + move)) - t[0]; p.y[0] += move; p.leg(0)[0] = fmax(0.3 * p.leg(0)[0], p.leg(0)[0] - move); }
             else p.leg(legs - 1)[0] = fmax(0.3 * p.leg(legs - 1)[0], p.leg(legs - 1)[0] + move);
         }
+    }
+    // The place in the row of a wide loop that takes so many turns of its moon more.
+    double otherLoop(int k, double3 w, double own, double turns) const {
+        const TripEnd& e = ends[k];
+        const Range r = ownRange(k, kWide);
+        const double takes = e.wide(norm(w), 0, { e.R, e.V }, e.loopFor(norm(w), 0, own)).time();
+        return fmin(r.hi, fmax(r.lo, own + log2(fmax(0.1, 1 + turns * moonPeriod(k) / takes)) / 0.6));
     }
     // The same route with the moons where they are, at every good place that they come by within a month or two: the last leg may
     // end some turns of the target earlier. Dates only.
@@ -1607,13 +1873,17 @@ struct RoutePlanner::Impl {
         const int legs = (int)p.kinds.size();
         if (!legs) return {};
         double t = p.y[0], last = 0;
-        std::vector<double> moves[2];
+        std::vector<double> moves[2], loops[2];
         for (int k = 0; k < legs; k++) { last = t; t += p.leg(k)[0]; }
         const double3 far[2] = { legAt(o, 0, p.kinds[0], p.y[0], p.leg(0), p.rest()[0]).out, -legAt(o, legs - 1, p.kinds[legs - 1], last, p.leg(legs - 1), p.rest()[0]).in };
         for (int k = 0; k < 2; k++) {
-            const double P = moonPeriod(k), at = k ? t : p.y[0];
-            if (P == 0) { moves[k].push_back(0); continue; }
-            for (double g : goodPlaces(k, at, far[k], k ? o.viaEnd : o.viaStart, p.rest()[1 + k])) for (int turn = k ? -3 : -2; turn <= 1; turn++) {
+            const double P = moonPeriod(k), at = k ? t : p.y[0], own = p.rest()[1 + k];
+            const Way way = k ? o.viaEnd : o.viaStart;
+            loops[k] = { own };
+            // With a wide loop that takes as long as the moon needs, the dates can stay as they are: a turn more or less then.
+            if (way == kWide) for (int turn : { -2, -1, 1 }) loops[k].push_back(otherLoop(k, far[k], own, turn));
+            if (P == 0 || way == kWide) { moves[k].push_back(0); continue; }
+            for (double g : goodPlaces(k, at, far[k], way, own)) for (int turn = k ? -3 : -2; turn <= 1; turn++) {
                 const double move = g + turn * P;
                 if (k || (at + move >= trip.leaveFrom && at + move <= trip.leaveTo)) moves[k].push_back(move);
             }
@@ -1622,18 +1892,19 @@ struct RoutePlanner::Impl {
         for (double a : moves[0]) for (double b : moves[1]) {
             Path q = p;
             q.y[0] += a; q.leg(0)[0] -= a; q.leg(legs - 1)[0] += b;
-            if (q.leg(0)[0] > 0.3 * p.leg(0)[0] && q.leg(legs - 1)[0] > 0.3 * p.leg(legs - 1)[0]) out.push_back(q);
+            if (!(q.leg(0)[0] > 0.3 * p.leg(0)[0] && q.leg(legs - 1)[0] > 0.3 * p.leg(legs - 1)[0])) continue;
+            for (double c : loops[0]) for (double d : loops[1]) { q.rest()[1] = c; q.rest()[2] = d; out.push_back(q); }
         }
         return out;
     }
     // How much later within a month the moon of end k is at a place that takes little fuel, for a flight that leaves (reversed:
     // comes) with v-inf w about the time t.
-    std::vector<double> goodPlaces(int k, double t, double3 w, bool via, double extra) const {
+    std::vector<double> goodPlaces(int k, double t, double3 w, Way way, double own) const {
         constexpr int n = 30;                              // places in one turn
         const double P = moonPeriod(k);
         double cost[n];
         for (int i = 0; i < n; i++) {
-            const EndPoint e = endPoint(k, fmin(t + P * i / n, trip.latest), w, via, extra, true);
+            const EndPoint e = endPoint(k, fmin(t + P * i / n, trip.latest), w, way, own, true);
             cost[i] = burns[k].timed(e.push) + 0.02 * e.bad();
         }
         std::vector<double> good;
@@ -1672,25 +1943,26 @@ struct RoutePlanner::Impl {
     }
     // One slingshot apart, or a push at the own planet, or both.
     static bool related(const Order& a, const Order& b) { return bodiesApart(a, b) <= 1 && (a.viaStart != b.viaStart) + (a.viaEnd != b.viaEnd) <= 1; }
-    // A route for one order, taken over to the same order with a push at the start's or the target's own planet more or less:
+    // A route for one order, taken over to the same order with another way between the start (or the target) and its own planet:
     // all unknowns of fly(), or none if the orders differ otherwise.
     std::vector<double> withOwnPush(const Order& from, const std::vector<double>& x, const Order& to) const {
         if (from.planets != to.planets || (from.viaStart != to.viaStart) + (from.viaEnd != to.viaEnd) != 1) return {};
         std::vector<double> y = x;
-        if (from.viaStart && !to.viaStart) y.erase(y.begin() + 4);
-        if (from.viaEnd && !to.viaEnd) y.pop_back();
-        const bool more = (to.viaStart && !from.viaStart) || (to.viaEnd && !from.viaEnd);
-        if (!more) return y;
-        const size_t at = to.viaEnd && !from.viaEnd ? y.size() : 4;
-        y.insert(y.begin() + at, 0.0);
+        const int k = from.viaStart == to.viaStart;        // the end that differs
+        const Way was = k ? from.viaEnd : from.viaStart, way = k ? to.viaEnd : to.viaStart;
+        if (was) y.erase(k ? y.end() - 1 : y.begin() + 4);
+        if (!way) return y;
+        const size_t at = k ? y.size() : 4;
+        const Range r = ownRange(k, way);
+        y.insert(y.begin() + at, r.lo);
         Value best{ 1e9, kNever };
-        double push = 0;
+        double own = r.lo;
         for (int i = 0; i <= 40; i++) {
-            y[at] = mostMiddle * i / 40;
+            y[at] = r.lo + (r.hi - r.lo) * i / 40;
             const Value v = fly(to, y.data(), false);
-            if (v < best) { best = v; push = y[at]; }
+            if (v < best) { best = v; own = y[at]; }
         }
-        y[at] = push;
+        y[at] = own;
         return y;
     }
     // A route for one order, taken over to another that has one slingshot more, one less or one at another body (and maybe a push
@@ -1733,7 +2005,7 @@ struct RoutePlanner::Impl {
             const double wide = pow(10, -2 + 1.3 * uniform());
             for (int k = 0; k + 1 < m; k++) y.push_back(fmax(kDay, (s[k + 1] - s[k]) * (1 + wide * (2 * uniform() - 1))));
             while (y.size() < R.size()) y.push_back(kPi * (2 * uniform() - 1));
-            y[0] = fmin(trip.leaveTo, fmax(trip.leaveFrom, y[0]));
+            y[0] = fmin(lastStart(to), fmax(trip.leaveFrom, y[0]));
             for (size_t j = 1; j < y.size(); j++) y[j] = fmin(R[j].hi, fmax(R[j].lo, y[j]));
             out.push_back(y);
         }
@@ -1758,7 +2030,7 @@ struct RoutePlanner::Impl {
                 if (a > b) std::swap(a, b);
                 for (int k = a; k <= b; k++) t[k] += d;
             }
-            std::vector<double> y{ fmin(trip.leaveTo, fmax(trip.leaveFrom, t[0])) };
+            std::vector<double> y{ fmin(lastStart(o), fmax(trip.leaveFrom, t[0])) };
             for (int k = 0; k < legs; k++) y.push_back(fmin(R[k + 1].hi, fmax(R[k + 1].lo, t[k + 1] - t[k])));
             while (y.size() < R.size()) y.push_back(kPi * (2 * uniform() - 1));
             out.push_back(y);
@@ -1794,13 +2066,11 @@ struct RoutePlanner::Impl {
         const int a = ends[0].planet, b = ends[1].planet, nearer = std::min(a, b), farther = std::max(a, b);
         const int kLastInner = trip.aroundPlanet() ? NUM_BODIES : 4;   // (moons come in any order, like the planets inside the asteroid belt)
         std::vector<int> seq;
-        auto allowed = [&](int p) { return std::find(trip.passBodies.begin(), trip.passBodies.end(), p) != trip.passBodies.end(); };
-        const int viaStart = ends[0].moon && allowed(a), viaEnd = ends[1].moon && allowed(b);
         auto close = [&] {
-            for (int s = 0; s <= viaStart; s++) for (int e = 0; e <= viaEnd; e++) {
-                const int passes = (int)seq.size() + s + e;
+            for (int s = 0; s <= mostWay(0); s++) for (int e = 0; e <= mostWay(1); e++) {
+                const int passes = (int)seq.size() + (s > 0) + (e > 0);
                 if (passes < trip.minPasses || passes > trip.maxPasses) continue;
-                Order o; o.planets = seq; o.viaStart = s == 1; o.viaEnd = e == 1;
+                Order o; o.planets = seq; o.viaStart = (Way)s; o.viaEnd = (Way)e;
                 if (a > b) std::reverse(o.planets.begin(), o.planets.end());
                 o.planets.insert(o.planets.begin(), a); o.planets.push_back(b);
                 out.push_back(o);

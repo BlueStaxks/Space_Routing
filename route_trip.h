@@ -48,6 +48,8 @@ struct Trip {
     double gm(int body) const { return G_CONST * bodies->mass[body]; }
     double radius(int body) const { return bodies->radius[body]; }
     double lowestPass(int body) const { return radius(body) + (body >= 5 && body <= kLastPlanet ? fmax(passAltitude, 0.03 * radius(body)) : passAltitude); }
+    // How far around a planet its pull rules, not the Sun's (its Hill radius), where it is `away` from the Sun.
+    double hill(int planet, double away) const { return away * cbrt(gm(planet) / (3 * gm(centre))); }
     // Speed at the low point of the start or target orbit.
     double orbitSpeed(int body, double low, double high) const { return sqrt(gm(body) * 2 * high / (low * (low + high))); }
     double startSpeed() const { return orbitSpeed(from, fromLow, fromHigh); }

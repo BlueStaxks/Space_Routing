@@ -108,7 +108,8 @@ public:
     bool shiftEnd(bool target, int turns);
     double turnOf(int moon, double t) const;   // how long it takes around its planet, s
 
-    std::string name() const;                  // "Moon, Earth, Jupiter", "Earth (two pushes), Saturn"
+    std::string name() const;                  // "Moon, Earth, Jupiter", "Earth (two pushes), Saturn, Titan"
+    bool wideLoop(bool target) const;          // from the start's planet (to the target) by a wide loop, see route_plan.cpp
     int legs() const { return (int)body.size() - 1; }
     int at(int node) const { return offset[node]; }                  // index of a body's first unknown
     int partAt(int leg) const { return offset[body.size()] + leg; }

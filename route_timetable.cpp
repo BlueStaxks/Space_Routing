@@ -10,6 +10,7 @@ constexpr double kDay = 86400;
 constexpr float kFar = 1e9f;
 constexpr int kLoopYears = 3, kSides = 16;                 // the longest loop; the directions tried on the circle of its ways out
 constexpr int kMostTurns = 2;                              // whole turns around the Sun in one leg
+constexpr int kWays = 3;                                   // the most of TimetableTrip::ways
 
 // One planet and its dates. A year of it is a whole number of steps, so that a loop ends on a date as well.
 struct Station {
@@ -32,8 +33,8 @@ struct Pair {
 // The speeds from the planets at both ends, and how far off they can be because the dates are only so good. Mm/s. j: the date
 // at its end.
 struct Arc { float ox, oy, oz, ix, iy, iz, w, u, wOff, uOff; int j; };
-// How the cheapest flight comes onto an arc: the arc before it (or kStart, kVia: from the start), and the loops between them.
-enum { kStart = -1, kVia = -2 };
+// How the cheapest flight comes onto an arc: the arc before it (or from the start: -1 - the way), and the loops between them.
+constexpr int kStart = -1;
 struct Before { int arc = kStart; unsigned char n1 = 0, n2 = 0; };
 // The cheapest flight on an arc, after so many slingshots.
 struct Step { int arc; float cost; Before before; };
@@ -56,17 +57,21 @@ public:
         if (stations[from].pass && stations[from].year) addPair(from, from, kLoop);
         // What the target takes at least is not left for the way there.
         rest = kFar;
-        endCost[0].assign(arcs.size(), kFar); endCost[1].assign(arcs.size(), kFar);
+        for (int way = 0; way < T.ways[1]; way++) { endCost[way].assign(arcs.size(), kFar); endTime[way].assign(arcs.size(), 0); }
         for (const Pair& p : pairs) if (p.b == to && p.kind != kLoop) {
             const size_t begin = p.first.front(), end = p.first.back();
             parallelBlocks(end - begin, 256, [&](size_t i0, size_t i1) {
                 for (size_t k = begin + i0; k < begin + i1; k++) {
                     const Arc& A = arcs[k];
                     const double3 w = { -A.ix, -A.iy, -A.iz };
-                    for (int via = 0; via <= (int)T.viaEnd; via++) endCost[via][k] = fmaxf(0, (float)T.burn(true, date(to, A.j), w, via) - 0.5f * A.uOff);
+                    for (int way = 0; way < T.ways[1]; way++) {
+                        double time = 0;
+                        endCost[way][k] = fmaxf(0, (float)T.burn(true, date(to, A.j), w, way, time) - 0.5f * A.uOff);
+                        endTime[way][k] = (float)time;
+                    }
                 }
             });
-            for (size_t k = begin; k < end; k++) rest = fminf(rest, fminf(endCost[0][k], endCost[1][k]));
+            for (int way = 0; way < T.ways[1]; way++) for (size_t k = begin; k < end; k++) rest = fminf(rest, endCost[way][k]);
         }
         limit = (float)(T.fuel + kOver) - rest;
         search();
@@ -80,7 +85,7 @@ private:
     std::vector<Station> stations;
     std::vector<Pair> pairs;
     std::vector<Arc> arcs;
-    std::vector<float> endCost[2];                         // of the last arcs: straight, by way of the target's own planet
+    std::vector<float> endCost[kWays], endTime[kWays];     // of the last arcs, by the way from the target's planet to the target
     std::vector<std::vector<std::vector<Step>>> came;      // by slingshots so far, then by planet and date: the flights that come there
     std::vector<std::vector<Step>> last;                   // by slingshots so far: the flights that come to the target
     int from = 0, to = 0;
@@ -107,7 +112,7 @@ private:
         double end = most, a, b;
         if (s.planet != T.to && T.times(s.planet, T.to, kArc, a, b)) end -= a;
         if (T.to > 4 && s.planet <= 4) end = fmin(end, T.leaveTo + 7 * 365.25 * kDay);
-        if (!s.pass && s.planet == T.from) end = fmin(end, T.leaveTo);
+        if (!s.pass && s.planet == T.from) end = fmin(end, T.leaveTo + T.lateStart);
         s.count = std::max(1, (int)floor((end - T.leaveFrom) / s.step) + 1);
         s.r.resize(s.count); s.v.resize(s.count);
         for (int i = 0; i < s.count; i++) T.at(s.planet, fmin(T.latest, T.leaveFrom + i * s.step), s.r[i], s.v[i]);
@@ -118,7 +123,7 @@ private:
         if (kind == kLoop) { p.lo = 0.7 * A.year * A.step; p.hi = (kLoopYears + 0.35) * A.year * A.step; }
         else if (!T.times(A.planet, B.planet, kind, p.lo, p.hi)) return;
         const int per = (int)floor((p.hi - p.lo) / B.step) + 1;
-        const int dates = kind == kLoop || !A.pass ? std::min(A.count, (int)floor((T.leaveTo - T.leaveFrom) / A.step) + 1) : A.count;
+        const int dates = kind == kLoop || !A.pass ? std::min(A.count, (int)floor((T.leaveTo + T.lateStart - T.leaveFrom) / A.step) + 1) : A.count;
         auto firstDate = [&](int i) { return (int)ceil((i * A.step + p.lo) / B.step - 1e-9); };
         // First all of them side by side, `per` from each date on.
         std::vector<Arc> all((size_t)dates * per);
@@ -257,14 +262,16 @@ private:
         for (int shots = 0; shots <= T.most; shots++) {
             std::fill(cost.begin(), cost.end(), kFar);
             // From the start.
-            const bool via = shots == 1 && T.viaStart;
-            if (shots == 0 || via) for (const Pair& p : pairs) if (p.a == from) {
-                const int dates = std::min(p.dates(), (int)floor((T.leaveTo - T.leaveFrom) / stations[from].step) + 1);
+            for (int way = shots; way < (shots == 0 ? 1 : shots == 1 ? T.ways[0] : 0); way++) for (const Pair& p : pairs) if (p.a == from) {
+                const int dates = std::min(p.dates(), (int)floor((T.leaveTo + (way > 1 ? T.lateStart : 0) - T.leaveFrom) / stations[from].step) + 1);
                 parallelBlocks(dates, 4, [&](size_t begin, size_t end) {
                     for (size_t i = begin; i < end; i++) for (size_t k = p.first[i]; k < p.first[i + 1]; k++) {
                         const Arc& A = arcs[k];
-                        const float c = (float)T.burn(false, date(from, (int)i), { A.ox, A.oy, A.oz }, via) + (p.kind == kLoop ? A.wOff : -0.5f * kOff * A.wOff);
-                        if (c < limit) { cost[k] = c; before[k] = Before{}; before[k].arc = via ? kVia : kStart; }
+                        const double t = date(from, (int)i);
+                        double time = 0;
+                        const float c = (float)T.burn(false, t, { A.ox, A.oy, A.oz }, way, time) + (p.kind == kLoop ? A.wOff : -0.5f * kOff * A.wOff);
+                        if (time > 0 && (t - time < T.leaveFrom || t - time > T.leaveTo)) continue;
+                        if (c < fminf(limit, cost[k])) { cost[k] = c; before[k] = Before{}; before[k].arc = kStart - way; }
                     }
                 });
             }
@@ -329,12 +336,12 @@ private:
 };
 
 std::vector<TimetableRoute> Table::best(int count, int each) const {
-    struct End { float score, over; const Step* step; short shots; bool via; };
+    struct End { float score, over; const Step* step; short shots, way; };
     std::vector<End> ends;
-    for (int shots = 0; shots <= T.most; shots++) for (const Step& s : last[shots]) for (int via = 0; via <= (int)T.viaEnd; via++) {
-        if (shots + via < T.least || shots + via > T.most) continue;
-        const float all = s.cost + endCost[via][s.arc], over = fmaxf(0, all - (float)T.fuel);
-        if (over < kOver) ends.push_back({ T.leastFuel ? all : (float)(arcs[s.arc].j * stations[to].step * (1 + 300 * over)), over, &s, (short)shots, via == 1 });
+    for (int shots = 0; shots <= T.most; shots++) for (const Step& s : last[shots]) for (int way = 0; way < T.ways[1]; way++) {
+        if (shots + (way > 0) < T.least || shots + (way > 0) > T.most) continue;
+        const float all = s.cost + endCost[way][s.arc], over = fmaxf(0, all - (float)T.fuel);
+        if (over < kOver) ends.push_back({ T.leastFuel ? all : (float)((arcs[s.arc].j * stations[to].step + endTime[way][s.arc]) * (1 + 300 * over)), over, &s, (short)shots, (short)way });
     }
     std::sort(ends.begin(), ends.end(), [](const End& a, const End& b) { return a.score < b.score; });
     auto pairOf = [&](size_t arc) -> const Pair& { size_t q = pairs.size() - 1; while (pairs[q].first.front() > arc) q--; return pairs[q]; };
@@ -345,7 +352,7 @@ std::vector<TimetableRoute> Table::best(int count, int each) const {
         if ((int)out.size() >= count) break;
         // Back from the last arc to the start.
         TimetableRoute r;
-        r.over = E.over; r.viaEnd = E.via;
+        r.over = E.over; r.ways[1] = E.way;
         std::vector<int> planets{ T.to }; std::vector<double> t; std::vector<LegKind> kinds;   // from the target on; kinds: of the leg before each
         Step step = *E.step;
         for (int shots = E.shots;;) {
@@ -356,7 +363,7 @@ std::vector<TimetableRoute> Table::best(int count, int each) const {
             planets.push_back(stations[p.a].planet);
             double at = date(p.a, i);
             const Before b = step.before;
-            if (b.arc < 0) { t.push_back(at); r.viaStart = b.arc == kVia; break; }
+            if (b.arc < 0) { t.push_back(at); r.ways[0] = kStart - b.arc; break; }
             int node = stations[p.a].node + i;
             for (int n : { (int)b.n2, (int)b.n1 }) if (n) {
                 t.push_back(at); kinds.push_back(kLoop); planets.push_back(stations[p.a].planet);
@@ -370,7 +377,7 @@ std::vector<TimetableRoute> Table::best(int count, int each) const {
         if (t.back() - t.front() > T.longest) continue;
         int same = 0; bool near = false;
         for (const std::vector<TimetableRoute>* list : { &out, &more }) for (const TimetableRoute& o : *list) {
-            if (o.planets != planets || o.viaStart != r.viaStart || o.viaEnd != r.viaEnd) continue;
+            if (o.planets != planets || o.ways[0] != r.ways[0] || o.ways[1] != r.ways[1]) continue;
             same++;
             bool all = o.kinds == kinds;
             for (size_t k = 0; all && k < t.size(); k++) all = fabs(t[k] - o.t[k]) < room(planets[k]);
