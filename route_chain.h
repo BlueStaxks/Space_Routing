@@ -89,6 +89,7 @@ public:
     struct MoonPass {
         int moon = -1;
         double time = 0, low = 0;              // of the slingshot; and of the start (arrival), or of its last (first) round, s
+        double next = 0;                       // when the push comes that leads on from there (on the way in: the one before it)
         double costs = 0;                      // more fuel than now, m/s; less than 0 if it saves some; 0 if that is not known
         double more = 0;                       // of that at the planet, Mm/s
         double radius = 0, speed = 0;          // of the closest point at the moon

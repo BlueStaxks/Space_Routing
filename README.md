@@ -162,7 +162,8 @@ are there hardly later. A change is kept if the ship then arrives earlier and th
 - A **slingshot at a big moon of the target planet just before the brake**, as Galileo did at Io before it braked at Jupiter.
   Earth to Jupiter is there 4 days earlier with it.
 - Leaving or arriving **some turns of a moon** earlier or later, if the start or the target is a moon, or if one is passed
-  before the brake. Moon to Io is there 9 days earlier with it.
+  before the brake. Moon to Io is there 9 days earlier with it. Where both ends hang on a moon, also both at once: another
+  start may save just the fuel that one turn less at the arrival takes.
 
 These slingshots at moons come on top of `maxSlingshots`, and only with `slingshots = "auto"`.
 
@@ -187,7 +188,7 @@ enough fuel may be found with one amount and not with a slightly larger one.
 | the same, no slingshots | 46 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 2027-01-01 | 2027-01-06 | 4.40 days |
 | Moon 100 km to Jupiter 5000 km | 80 | Earth, Europa (two pushes) | Jupiter 5000 x 250832 | 2027-01-26 | 2029-02-09 | 745.1 days |
 | the same | 64 | Earth, Io (two pushes) | Jupiter 5000 x 1808910 | 2027-01-26 | 2029-02-25 | 761.5 days |
-| the same | 29 | Earth, Mars, Earth | Jupiter 5000 x 1959201; Moon 100 x 22877 | 2027-03-02 | 2032-09-06 | 2015.1 days |
+| the same | 29 | Earth, Mars, Earth, Io | Jupiter 5000 x 1959201; Moon 100 x 22877 | 2027-02-04 | 2032-05-28 | 1940.0 days |
 | Moon 100 km to Io 100 km | 80 | Earth, Jupiter (wide loop) | round | 2027-01-26 | 2029-03-26 | 790.4 days |
 | Earth 100 km to the Moon 500 km | 80 | none, direct | round | 2027-01-01 | 2027-01-01 | 0.49 days |
 | Earth 185 km to the Moon 100 km | 39 | none, direct | round | 2027-01-01 | 2027-01-03 | 2.25 days |
