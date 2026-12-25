@@ -40,7 +40,7 @@ once.
    two-body arcs with instant pushes. First a timetable: every planet gets a date every few days, and between any two dates
    of two planets there are the arcs that join them, also those with one or two whole turns around the Sun on the way.
    Slingshot by slingshot it works out the least fuel that brings the ship onto each arc, so all orders are searched at all
-   dates at once (Earth to Mars in 2 seconds; Mercury to Triton with up to 5 slingshots, 3328 orders, in half a minute).
+   dates at once (Earth to Mars in 2 seconds; Mercury to Triton with up to 5 slingshots, 3992 orders, in half a minute).
    The best few hundred go to an exact optimizer that lets every date, pass and push free, far out as well, and goes down
    to the earliest arrival nearby. Then the best ones are shaken and worked out again, and so are routes that take a little
    too much but would be there sooner, until nothing better comes. Last the moons at both ends: a moon is at the right place
@@ -128,11 +128,20 @@ them, the outer ones between the two ends, and a moon's own planet for the trip 
 if the trip starts or ends there. `s.trip.minSlingshots = 1` asks for a route with a slingshot even where a direct one is
 there first. A push at a slingshot (at its closest point) counts as a push on the way.
 
-Three tricks save the most time, and the route finder looks for all of them. A **push at the closest point** of a slingshot
+Four tricks save the most time, and the route finder looks for all of them. A **push at the closest point** of a slingshot
 is worth several times one far out, because the ship is fast there; it works for braking as well (Titan to the Moon brakes
 at Earth, Earth to Oberon at Uranus). A **loop** of one or more years back to the same planet, with a small push at its far
 end, comes back much faster than it left, so the slingshot there gives more. And a trip from a moon can **fall to its own
-planet first** and push there.
+planet first** and push there; one to a moon can brake at its planet first.
+
+The fourth one is a **wide loop** at the planet of a moon. The brake low above the planet then only just catches the ship, into
+a loop of some weeks that goes out far past the moon. Far out, where the ship is slow, a small push turns the loop into the
+plane of the moon's orbit and lifts its low end up to that orbit, and there the ship meets the moon slowly. (A trip from a
+moon does the same backward.) At most moons of Saturn, Uranus and Neptune, and at the outer ones of Jupiter, that takes 1 to 3
+km/s less (at Io and Europa some hundred m/s), and the ship uses them to be faster on the way: Earth to Titan is there 73 days
+earlier with it, Ganymede to Titan 329 days. It pays most at Uranus, which lies on its side: a ship that comes in steeply above
+or below the orbits of its moons can still reach one of them, and Earth to Oberon is there three and a half years earlier. The
+result says "Uranus (wide loop)" then.
 
 With very little fuel the best route often uses the pull of a moon near the target as well. If it would hit that moon, it is
 led past it at the lowest height allowed, and the moon is then listed as one more slingshot, on top of `maxSlingshots`.
@@ -153,7 +162,7 @@ are there hardly later. A change is kept if the ship then arrives earlier and th
 - A **slingshot at a big moon of the target planet just before the brake**, as Galileo did at Io before it braked at Jupiter.
   Earth to Jupiter is there 4 days earlier with it.
 - Leaving or arriving **some turns of a moon** earlier or later, if the start or the target is a moon, or if one is passed
-  before the brake. Moon to Io is there 11 days earlier with it.
+  before the brake. Moon to Io is there 9 days earlier with it.
 
 These slingshots at moons come on top of `maxSlingshots`, and only with `slingshots = "auto"`.
 
@@ -175,27 +184,31 @@ enough fuel may be found with one amount and not with a slightly larger one.
 | --- | --- | --- | --- | --- | --- | --- |
 | Callisto 100 km to Io 500 km, as shipped | 80 | Ganymede | round | 2027-01-01 | 2027-01-03 | 2.44 days |
 | the same, at most 2 slingshots | 45 | Ganymede, Ganymede | round | 2027-01-01 | 2027-01-13 | 12.12 days |
-| the same, no slingshots | 46 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 2027-01-01 | 2027-01-06 | 4.42 days |
+| the same, no slingshots | 46 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 2027-01-01 | 2027-01-06 | 4.40 days |
 | Moon 100 km to Jupiter 5000 km | 80 | Earth, Europa (two pushes) | Jupiter 5000 x 250832 | 2027-01-26 | 2029-02-09 | 745.1 days |
 | the same | 64 | Earth, Io (two pushes) | Jupiter 5000 x 1808910 | 2027-01-26 | 2029-02-25 | 761.5 days |
-| the same | 29 | Earth, Mars, Earth, Ganymede | Jupiter 5000 x 1959201; Moon 100 x 22877 | 2027-02-04 | 2032-06-07 | 1950.3 days |
-| Moon 100 km to Io 100 km | 80 | Earth (two pushes) | round | 2027-01-26 | 2029-04-18 | 813.7 days |
+| the same | 29 | Earth, Mars, Earth | Jupiter 5000 x 1959201; Moon 100 x 22877 | 2027-03-02 | 2032-09-06 | 2015.1 days |
+| Moon 100 km to Io 100 km | 80 | Earth, Jupiter (wide loop) | round | 2027-01-26 | 2029-03-26 | 790.4 days |
 | Earth 100 km to the Moon 500 km | 80 | none, direct | round | 2027-01-01 | 2027-01-01 | 0.49 days |
 | Earth 185 km to the Moon 100 km | 39 | none, direct | round | 2027-01-01 | 2027-01-03 | 2.25 days |
 | Moon 100 km to Earth 300 km | 80 | none, direct | round | 2027-01-01 | 2027-01-01 | 0.49 days |
-| Earth 185 km to Mercury 300 km | 80 | none, direct (three pushes) | round | 2027-04-25 | 2028-01-05 | 255.1 days |
+| Earth 185 km to Mercury 300 km | 80 | none, direct (three pushes) | round | 2027-04-25 | 2028-01-05 | 255.0 days |
 | Earth 185 km to Venus 300 km | 80 | none, direct | round | 2027-01-01 | 2027-05-15 | 133.9 days |
 | Earth 185 km to Mars 300 km | 80 | none, direct (two pushes) | round | 2027-01-01 | 2027-04-25 | 114.0 days |
 | Mars 300 km to Earth 300 km | 80 | none, direct | round | 2027-01-01 | 2027-05-04 | 122.6 days |
-| Earth 185 km to Jupiter 5000 km | 80 | Moon, Earth, Io (three pushes) | Jupiter 5000 x 234404 | 2027-09-15 | 2029-06-19 | 643.5 days |
+| Earth 185 km to Jupiter 5000 km | 80 | Moon, Earth, Io (three pushes) | Jupiter 5000 x 234404 | 2027-09-15 | 2029-06-19 | 643.4 days |
 | Earth 185 km to Saturn 5000 km | 80 | Moon, Earth (three pushes) | Saturn 5000 x 121000 | 2027-03-22 | 2030-08-15 | 1241.7 days |
-| Earth 185 km to Titan 1000 km | 80 | Moon, Earth, Saturn (three pushes) | round | 2027-04-19 | 2030-04-05 | 1082.4 days |
-| Earth 500 km to Oberon 500 km, up to 5 slingshots | 80 | Moon, Earth, Jupiter, Uranus (three pushes) | round | 2027-01-27 | 2037-10-07 | 3905.5 days |
-| Mercury 100 km to Triton 500 km, up to 5 slingshots | 80 | Venus, Venus, Earth, Earth, Neptune (two pushes) | round | 2027-07-19 | 2040-04-14 | 4653.4 days |
-| Saturn 5000 km to Earth 300 km | 80 | none, direct | Saturn 5000 x 172923 | 2027-01-01 | 2030-02-20 | 1145.7 days |
+| Earth 185 km to Titan 1000 km | 80 | Moon, Earth, Saturn (wide loop) (three pushes) | round | 2027-04-19 | 2030-01-22 | 1009.8 days |
+| Earth 500 km to Oberon 500 km, up to 5 slingshots | 80 | Moon, Earth, Saturn, Uranus (wide loop) (three pushes) | round | 2027-03-09 | 2034-04-16 | 2595.1 days |
+| Earth 500 km to Umbriel 500 km, up to 5 slingshots | 80 | Moon, Earth, Saturn, Uranus (wide loop) (three pushes) | round | 2027-04-19 | 2034-09-23 | 2714.2 days |
+| Mercury 100 km to Triton 500 km, up to 5 slingshots | 80 | Venus, Venus, Earth, Earth, Neptune (wide loop) | round | 2027-07-20 | 2039-05-30 | 4332.5 days |
+| Triton 200 km to Mars 300 km | 80 | Neptune (wide loop), Jupiter, Earth | round | 2027-01-03 | 2037-08-16 | 3877.2 days |
+| Saturn 5000 km to Earth 300 km | 80 | Earth (two pushes) | Saturn 5000 x 172923 | 2027-01-01 | 2030-02-20 | 1145.6 days |
 | Io 100 km to Earth 300 km | 80 | none, direct | Earth 300 x 4494 | 2027-01-02 | 2029-07-04 | 913.8 days |
-| Ganymede 100 km to Titan 1000 km | 80 | Saturn | round | 2027-01-06 | 2031-04-23 | 1568.7 days |
-| Titan 1000 km to the Moon 100 km | 80 | Saturn, Earth | round | 2027-01-15 | 2030-02-17 | 1129.6 days |
+| Ganymede 100 km to Titan 1000 km | 80 | Jupiter (wide loop), Saturn (wide loop) | round | 2027-01-05 | 2030-05-29 | 1240.2 days |
+| Callisto 100 km to Rhea 100 km | 80 | Jupiter (wide loop), Saturn (wide loop) | round | 2027-01-08 | 2030-06-26 | 1264.4 days |
+| Titan 1000 km to the Moon 100 km | 80 | Saturn (wide loop), Earth | round | 2027-01-23 | 2030-02-05 | 1108.8 days |
+| Miranda 30 km to the Moon 100 km | 80 | Uranus (wide loop), Saturn, Earth | round | 2027-01-06 | 2033-04-14 | 2290.1 days |
 | Io 100 km to Europa 100 km | 45 | none, direct | round | 2027-01-01 | 2027-01-03 | 1.69 days |
 | Io 100 km to Jupiter 5000 km | 80 | none, direct | Jupiter 5000 x 65418 | 2027-01-01 | 2027-01-01 | 0.33 days |
 | Jupiter 5000 km to Io 200 km | 85 | none, direct | Jupiter 5000 x 46780 | 2027-01-01 | 2027-01-01 | 0.30 days |

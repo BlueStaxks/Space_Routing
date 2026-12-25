@@ -25,11 +25,15 @@ struct Plan {
     // Where the flight cannot go that way, at the start and at the target (a moon that is left or reached by its own planet).
     // 0: it can. Below 1: how far beside the moon it goes, rad. From 1 on: it does not come to the moon at all.
     double beside[2] = { 0, 0 };
+    bool wide[2] = { false, false };       // from the start (to the target), a moon, by a wide loop around its planet
     double tooLow = 0;                     // around a planet: by how much of its lowest pass the flight comes too close to it
     // The same order with a little fuel to spare (one plan, or none): for when full physics takes a little more than this plan.
     std::vector<Plan> instead;
     std::string name() const;              // "Moon, Earth, Jupiter"
 };
+
+// What the name of a route has after a planet that the ship swings around in a wide loop from or to its moon.
+constexpr const char* kWideLoop = " (wide loop)";
 
 // What a plan's push, pushes on the way and brake take together as timed burns (Mm/s).
 double totalOf(const Trip& trip, const Plan& plan);

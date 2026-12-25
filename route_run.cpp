@@ -248,10 +248,19 @@ private:
         more(fuel(b));
         if (push) more(farAway(b.body, end, true));
     }
+    // The push far out on a wide loop around the start's or the target's planet: how far that is.
+    std::string onLoop(const ShipState& s) const {
+        for (int moon : { t.from, t.to }) if (isMoon(moon)) {
+            const int planet = parentOf(moon);
+            const double far = norm(from(planet, s).r);
+            if (far < 0.4 * t.hill(planet, norm(from(planet, w.force->body(t.centre, s.t)).r))) return fmt(", %.0f km above %s", altitude(planet, far), kBodyNames[planet]);
+        }
+        return "";
+    }
     void onTheWay(const RouteBurn& b) {
         const ShipState& s = at(0.5 * (b.t0 + b.t1));
         const Seen o = from(t.centre, s);
-        const std::string where = t.aroundPlanet() ? fmt("%.0f km above %s", altitude(t.centre, norm(o.r)), kBodyNames[t.centre]) : fmt("%.2f AU from the Sun", norm(o.r) / kAU);
+        const std::string where = t.aroundPlanet() ? fmt("%.0f km above %s", altitude(t.centre, norm(o.r)), kBodyNames[t.centre]) : fmt("%.2f AU from the Sun", norm(o.r) / kAU) + onLoop(s);
         say("  %-11s %s, %s, %s\n", "on the way", kst(w, b.t0).c_str(), burn(b).c_str(), where.c_str());
         const BodyAxes sky = celestialAxes();
         double ra = atan2(dot(b.dir, sky.y), dot(b.dir, sky.x)) * kDeg;
@@ -445,7 +454,11 @@ public:
         splitPushes();
         passOnTheWayOut();
         passOne(true, calmed());
-        leaveOtherTurns();
+    }
+
+    // The last changes, when the arrival of the earliest one of the other routes is known.
+    void runTurns(double first) {
+        leaveOtherTurns(first);
         arriveTurnsSooner();
     }
 
@@ -483,12 +496,15 @@ private:
         passOne(false, calmed());
     }
 
-    // Leaving a start moon some turns earlier or later.
-    void leaveOtherTurns() {
+    // Leaving a start moon some turns earlier or later. Often each of them brings only minutes more: not worth it where that cannot
+    // make this route the earliest one.
+    void leaveOtherTurns(double first) {
         std::vector<Change> open;
-        if (isMoon(t.from)) open = { { kTurns, false, 1 }, { kTurns, false, -1 } };
+        if (isMoon(t.from) && S.arrival() - first < 2 * S.C->turnOf(t.from, S.C->now.y[0])) open = { { kTurns, false, 1 }, { kTurns, false, -1 } };
         while (!open.empty()) {
+            const double before = S.arrival();
             const int taken = keepBest(open, *S.C);
+            if (S.arrival() - first > 20 * (before - S.arrival())) break;
             for (int i = (int)open.size() - 1; i >= 0; i--) {
                 if (i == taken) open[i].turns *= 2;
                 else if (!good[i] && abs(open[i].turns) > 1) open[i].turns /= 2;
@@ -504,7 +520,7 @@ private:
         while (tooMany > 1) {
             std::vector<Change> turns;
             const double turn = S.C->turnOf(S.C->moonAt(true), S.arrival());
-            for (int n : { 1, 2, 3, 4, 8 }) if (n < tooMany && (n == 1 || n * turn < 0.02 * S.C->now.flight) && (n != 3 || tooMany == 4)) turns.push_back({ kTurns, true, -n });
+            for (int n : { 1, 2, 3, 4, 8, 16 }) if (n < tooMany && (n == 1 || n * turn < 0.02 * S.C->now.flight) && (n != 3 || tooMany == 4)) turns.push_back({ kTurns, true, -n });
             const int taken = keepBest(turns, *S.C), n = taken < 0 ? 0 : -turns[taken].turns;
             for (size_t i = 0; i < turns.size(); i++) if (!good[i] && -turns[i].turns > n) tooMany = std::min(tooMany, -turns[i].turns);
             tooMany -= n;
@@ -692,7 +708,14 @@ int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<S
             }
             S.stage = kFailed; S.note = "FAIL: " + wrong; S.orbitFails = c.orbitFails;
         }
-        if (!quiet) parallelFor(to - from, [&](int i) { if (solved[from + i].stage == kPassed && solved[from + i].days() > 50) Refiner(w, solved[from + i], *w.force, checks[i]).run(); });
+        if (!quiet) {
+            std::unique_ptr<Refiner> refiners[kTogether];
+            for (int i = 0; i < to - from; i++) if (solved[from + i].stage == kPassed && solved[from + i].days() > 50) refiners[i] = std::make_unique<Refiner>(w, solved[from + i], *w.force, checks[i]);
+            parallelFor(to - from, [&](int i) { if (refiners[i]) refiners[i]->run(); });
+            double first = 1e300;
+            for (int k = from; k < to; k++) if (solved[k].stage == kPassed) first = fmin(first, solved[k].arrival());
+            parallelFor(to - from, [&](int i) { if (refiners[i]) refiners[i]->runTurns(first); });
+        }
         for (int k = from; k < to; k++) if (solved[k].stage == kPassed && (kept < 0 || solved[k].arrival() < solved[kept].arrival())) kept = k;
         if (kept >= 0) check = std::move(checks[kept - from]);
     }

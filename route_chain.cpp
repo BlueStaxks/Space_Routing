@@ -356,7 +356,12 @@ RouteChain::RouteChain(const World& w, const Trip& trip, const Plan& plan, const
             if (k > 0) given[k] = trip.maxTotal;
             u[kTime] += k == 0 ? -trip.ship.timeFor(0, half) : trip.ship.timeFor(given[k] - half, half);
         } else {
-            u[kLow] = p.low; u[kSpeed] = 0.5 * (p.before + p.after); u[kExtra] = p.after - p.before;
+            double before = p.before, after = p.after;
+            if ((k == 1 && plan.wide[0]) || (k == N - 2 && plan.wide[1])) {   // (a loop's length hangs on every m/s there)
+                const double more = 2 * trip.gm(p.body) * flattening(force, p.body, p.place) / (p.low * p.low * p.low);
+                before = sqrt(before * before + more); after = sqrt(after * after + more);
+            }
+            u[kLow] = p.low; u[kSpeed] = 0.5 * (before + after); u[kExtra] = after - before;
         }
         if (k > 0 && k < N - 1) given[k] = given[k - 1] + (k == 1 ? y[kPush] : fabs(y[at(k - 1) + kExtra])) + norm(plan.middle[k - 1]);
     }
@@ -378,7 +383,8 @@ RouteChain::RouteChain(const World& w, const Trip& trip, const Plan& plan, const
 
 // The plan's arcs take the planets for points. What that is off grows along a slow leg to millions of km at its push, too far
 // for close(). So first every body on its own: its unknowns change until the flight to it and the one from it go through the
-// places of those pushes.
+// places of those pushes. A wide loop may turn around the planet, only the distance of its push and the height above the moon's
+// orbit count: the moon's flight then goes to where that push is.
 void RouteChain::followPlan(const Plan& plan) {
     const int n = legs();
     Vec y = now.y, when(n);
@@ -390,23 +396,30 @@ void RouteChain::followPlan(const Plan& plan) {
         if (!keplerStep(p.r, when[k] < p.t ? p.v : p.v + plan.middle[k], when[k] - p.t, trip.gm(trip.centre), r, v)) r = p.r;
         where[k] = force->body(trip.centre, when[k]).r + r;
     }
-    parallelFor(n + 1, [&](int k) {
-        const int m = own(k), first = k > 0 ? 0 : 1, last = k < n ? 1 : 0, NR = 3 * (last - first + 1);
+    auto onLoop = [&](int leg) { return plan.wide[leg > 0] && (leg == 0 || leg == n - 1); };
+    auto follow = [&](int k) {
+        const int m = own(k), first = k > 0 ? 0 : 1, last = k < n ? 1 : 0;
         const double* size = &sizes[at(k)];
-        struct Try { Vec u, r; LongFlight::Steps steps[2]; double far = 1e300; };
+        struct Try { Vec u, r; double3 at[2]{}; LongFlight::Steps steps[2]; double far = 1e300; };
         auto flown = [&](Vec u, const LongFlight::Steps* same) {
             Try q;
             for (int side = first; side <= last; side++) {   // 0: the flight to it, 1: the one from it
                 const int leg = k - 1 + side;
                 if (same) q.steps[side] = same[side];
-                const double3 d = 1e3 * (arc(*force, k, u.data(), side == 1, when[leg], q.steps[side]).r - where[leg]);
-                q.r.insert(q.r.end(), { d.x, d.y, d.z });
+                q.at[side] = arc(*force, k, u.data(), side == 1, when[leg], q.steps[side]).r;
+                const double3 d = 1e3 * (q.at[side] - where[leg]);
+                if (onLoop(leg) && !isEnd(k)) {
+                    const int moon = body[leg == 0 ? 0 : n];
+                    const ShipState P = force->body(body[k], when[leg]), M = force->body(moon, when[leg]);
+                    q.r.insert(q.r.end(), { 1e3 * (norm(q.at[side] - P.r) - norm(where[leg] - P.r)), dot(d, unit(cross(M.r - P.r, M.v - P.v))) });
+                } else q.r.insert(q.r.end(), { d.x, d.y, d.z });
             }
-            q.far = rms(q.r.data(), NR);
+            q.far = rms(q.r.data(), (int)q.r.size());
             q.u = std::move(u);
             return q;
         };
         Try best = flown(Vec(&now.y[at(k)], &now.y[at(k)] + m), nullptr);
+        const int NR = (int)best.r.size();
         for (int it = 0; it < 40 && best.far > 100; it++) {
             Vec J((size_t)NR * m), du(m);
             for (int j = 0; j < m; j++) {
@@ -428,7 +441,11 @@ void RouteChain::followPlan(const Plan& plan) {
             best = std::move(next);
         }
         std::copy(best.u.begin(), best.u.end(), &y[at(k)]);
-    });
+        for (int side = first; side <= last; side++) if (onLoop(k - 1 + side) && !isEnd(k)) where[k - 1 + side] = best.at[side];
+    };
+    auto later = [&](int k) { return (k == 0 && plan.wide[0]) || (k == n && plan.wide[1]); };
+    parallelFor(n + 1, [&](int k) { if (!later(k)) follow(k); });
+    for (int k : { 0, n }) if (later(k)) follow(k);
     for (int k = 0; k < n; k++) {
         const double a = y[at(k)], b = y[at(k + 1)];
         y[partAt(k)] = (when[k] - a) / (b - a);
@@ -438,6 +455,17 @@ void RouteChain::followPlan(const Plan& plan) {
     if (s.miss() < now.miss()) now = s;
 }
 
+// The last leg from the moon's planet to the moon (the first one back): its push is far outside the moon's orbit then, but still
+// near the planet. (Else it is a loop around the Sun.)
+bool RouteChain::wideLoop(bool target) const {
+    const int k = target ? legs() - 1 - rounds[1] : rounds[0], moon = body[target ? legs() : 0];
+    if (k < 0 || k >= legs() || !isMoon(moon) || body[target ? k : k + 1] != parentOf(moon) || trip.aroundPlanet()) return false;
+    const double t = pushTime(now.y, k);
+    const double3 P = force->body(parentOf(moon), t).r;
+    const double far = norm(now.ahead[k].r - P);
+    return far > 1.3 * norm(force->body(moon, t).r - P) && far < 0.4 * trip.hill(parentOf(moon), norm(P - force->body(trip.centre, t).r));
+}
+
 std::string RouteChain::name() const {
     std::string s;
     const int n = legs();
@@ -445,6 +473,7 @@ std::string RouteChain::name() const {
     for (int k = 0; k <= n; k++) {
         if ((k > 0 && k <= rounds[0]) || (k < n && k >= n - rounds[1])) continue;
         s += (k > 0 ? ", " : "") + std::string(kBodyNames[body[k]]) + (k == 0 ? times(rounds[0], "pushes") : k == n ? times(rounds[1], "brakes") : "");
+        if ((k == rounds[0] + 1 && wideLoop(false)) || (k == n - rounds[1] - 1 && wideLoop(true))) s += kWideLoop;
     }
     return s;
 }

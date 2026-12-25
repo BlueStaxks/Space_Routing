@@ -24,7 +24,10 @@ struct TimetableTrip {
     std::vector<int> passes;                               // planets that may give a slingshot
     std::function<bool(int planet, int next)> follows;     // may the flight go from this one to that one?
     int least = 0, most = 0;                               // slingshots
-    bool viaStart = false, viaEnd = false;                 // from (to) a moon: its own planet may give one of them as well
+    // How many ways there are from the start (to the target) to the space of its planet (from it): 1, or for a moon more, that go
+    // by way of the planet and count as one of the slingshots.
+    int ways[2] = { 1, 1 };
+    double lateStart = 0;                                  // so much after leaveTo the start's planet may still be left (a way that takes long)
     double leaveFrom = 0, leaveTo = 0, latest = 0, longest = 0;   // departure window, last arrival, longest flight, s
     double fuel = 0;                                       // Mm/s
     bool leastFuel = false;                                // the best is what takes the least, not what arrives first
@@ -34,9 +37,9 @@ struct TimetableTrip {
     std::function<double(int planet)> gm, lowest, period;
     // Of a leg between them: how long it can take, s. False if there is none of this kind.
     std::function<bool(int planet, int next, LegKind kind, double& least, double& most)> times;
-    // The burn at the start or the target for a flight that leaves its planet with w (target: comes to it with -w), Mm/s, with
-    // the push at that planet if a moon is left or reached by way of it.
-    std::function<double(bool target, double t, double3 w, bool via)> burn;
+    // The burn at the start or the target for a flight that leaves its planet with w (target: comes to it with -w) at t, Mm/s, with
+    // the pushes on that way, and how long the way takes.
+    std::function<double(bool target, double t, double3 w, int way, double& time)> burn;
     // From the start's planet out and back to it in the time T, with a push at the far end (its size, or below 0 if there is no
     // such flight): the speeds out and in.
     std::function<double(double t, double T, double3& out, double3& in)> loop;
@@ -45,7 +48,7 @@ struct TimetableRoute {
     std::vector<int> planets;                              // from the start's to the target's, and when it is at each
     std::vector<double> t;
     std::vector<LegKind> kinds;                            // of the legs
-    bool viaStart = false, viaEnd = false;
+    int ways[2] = { 0, 0 };                                // at the start and at the target, 0 being the first one
     double over = 0;                                       // Mm/s over the fuel, as far as the timetable can tell
 };
 // The best drafts, the earliest arrival first (what is over the fuel counts as later): at most `count`, which are some weeks
