@@ -529,7 +529,9 @@ std::string Viewer::clockText() const {
 std::string Viewer::routeTitle() const {
     const ViewerRoute& r = route;
     auto kst = [&](double frame) { const std::string d = dateOf(frame); return d.substr(0, d.find(" (")); };
-    std::string s = std::string("ROUTE ") + kBodyNames[r.from] + " to " + kBodyNames[r.to] + " | departs " + kst(r.startFrame) + fmt(" | flight %.1f d", r.flightHours / 24.0);
+    auto minute = [&](double t) { return dateOf(t / eph.dt).substr(0, 16); };
+    std::string s = std::string("ROUTE ") + kBodyNames[r.from] + " to " + kBodyNames[r.to] +
+                    " | departs " + minute(r.burn1Start) + ", arrives " + minute(r.burn2End) + fmt(" KST | flight %.1f d", r.flightHours / 24.0);
     auto orbit = [](double low, double high) { return high > low + 1 ? fmt("%.0f x %.0f", low, high) : fmt("%.0f", low); };
     s += " | orbits " + orbit(r.startLowKm, r.startHighKm) + " -> " + orbit(r.targetLowKm, r.targetHighKm) + " km";
     s += fmt(" | push %.1f m/s", r.pushMs);

@@ -52,11 +52,14 @@ inline double3 farSpeed(double3 r, double3 v, double mu, bool after) {
     return sqrt(w2) * ((after ? -1 / e : 1 / e) * p + sqrt(fmax(0.0, 1 - 1 / (e * e))) * q);
 }
 
-// Lambert's problem after Izzo (2015), less than one turn, moving with the reference normal `up` (the way the planets
-// go round): the velocities v1 and v2 at the ends of the arc from r1 to r2 that takes dt. False without a solution.
+// Lambert's problem after Izzo (2015), moving with the reference normal `up` (the way the planets go round): the
+// velocities v1 and v2 at the ends of the arc from r1 to r2 that takes dt. False without a solution.
+// kind: 0 for less than one turn. With n whole turns before that there are two such flights, 2 n and 2 n + 1, or none if dt is
+// too short for it.
 class LambertArc {
 public:
-    static bool solve(double3 r1, double3 r2, double dt, double mu, double3 up, double3& v1, double3& v2) {
+    static bool solve(double3 r1, double3 r2, double dt, double mu, double3 up, double3& v1, double3& v2, int kind = 0) {
+        const int turns = kind / 2; const bool second = kind % 2;
         const double3 chord = r2 - r1;
         const double c = norm(chord), R1 = norm(r1), R2 = norm(r2), s = 0.5 * (c + R1 + R2);
         if (!(dt > 0) || !(c > 0)) return false;
@@ -71,10 +74,15 @@ public:
         if (dot(h, up) < 0) { L = -L; t1 = -t1; t2 = -t2; }  // more than half a turn
         const double T = sqrt(2 * mu / (s * s * s)) * dt;
         const double T0 = acos(L) + L * sqrt(1 - L2), T1 = 2.0 / 3 * (1 - L2 * L);   // at x = 0 and on the parabola
-        double x = T >= T0 ? -(T - T0) / (T - T0 + 4) : T <= T1 ? T1 * (T1 - T) / (0.4 * (1 - L2 * L2 * L) * T) + 1
+        double x;
+        if (turns > 0) {
+            const double q = cbrt(second ? 8 * T / (turns * kPi) : (turns + 1) * kPi / (8 * T)), a = q * q;
+            x = (a - 1) / (a + 1);
+        } else x = T >= T0 ? -(T - T0) / (T - T0 + 4) : T <= T1 ? T1 * (T1 - T) / (0.4 * (1 - L2 * L2 * L) * T) + 1
                  : pow(T / T0, 0.69314718055994529 / log(T1 / T0)) - 1;
         for (int it = 0; it < 20; it++) {                    // Householder steps
-            const double t = timeOf(x, L, L2), u = 1 - x * x, y = sqrt(1 - L2 * u);
+            if (turns > 0 && !(fabs(x) < 1)) return false;
+            const double t = timeOf(x, L, L2, turns), u = 1 - x * x, y = sqrt(1 - L2 * u);
             const double d1 = (3 * t * x - 2 + 2 * L2 * L * x / y) / u;
             const double d2 = (3 * t + 5 * x * d1 + 2 * (1 - L2) * L2 * L / (y * y * y)) / u;
             const double d3 = (7 * x * d2 + 8 * d1 - 6 * (1 - L2) * L2 * L2 * L * x / (y * y * y * y * y)) / u;
@@ -82,6 +90,7 @@ public:
             x -= dx;
             if (!(x > -1)) return false;
             if (fabs(dx) < 1e-9) {
+                if (turns > 0 && (!(fabs(x) < 1) || ((3 * t * x - 2 + 2 * L2 * L * x / y) / u > 0) != second)) return false;   // (the other flight)
                 const double g = sqrt(0.5 * mu * s), rho = (R1 - R2) / c, sig = sqrt(fmax(0.0, 1 - rho * rho));
                 const double yy = sqrt(1 - L2 + L2 * x * x);
                 const double a = L * yy - x, b = rho * (L * yy + x), vt = g * sig * (yy + L * x);
@@ -95,16 +104,16 @@ public:
 
 private:
     // Flight time (scaled) for the free parameter x.
-    static double timeOf(double x, double L, double L2) {
+    static double timeOf(double x, double L, double L2, int turns) {
         const double off = fabs(x - 1);
-        if (off < 0.01) {                                    // near the parabola: Battin's series
+        if (off < 0.01 && turns == 0) {                                    // near the parabola: Battin's series
             const double z = sqrt(1 + L2 * (x * x - 1)), eta = z - L * x, S = 0.5 * (1 - L - x * eta);
             double sum = 1, term = 1;                        // hypergeometric function F(3, 1, 5/2, S)
             for (int j = 0; j < 60; j++) { term *= (3.0 + j) * (1.0 + j) / (2.5 + j) * S / (j + 1); sum += term; if (fabs(term) < 1e-14) break; }
             return 0.5 * (eta * eta * eta * 4.0 / 3 * sum + 4 * L * eta);
         }
         const double E = x * x - 1, z = sqrt(1 + L2 * E), y = sqrt(fabs(E)), g = x * z - L * E;
-        const double d = E < 0 ? acos(fmax(-1.0, fmin(1.0, g))) : log(y * (z - L * x) + g);
+        const double d = E < 0 ? acos(fmax(-1.0, fmin(1.0, g))) + turns * kPi : log(y * (z - L * x) + g);
         return (x - L * z - d / y) / E;
     }
 };

@@ -17,8 +17,9 @@ struct PlanNode {
 };
 struct Plan {
     std::vector<PlanNode> nodes;
-    std::vector<double> middleT;           // per leg: the deep-space push
+    std::vector<double> middleT;           // per leg: the deep-space push,
     std::vector<double3> middle;
+    std::vector<ShipState> middleAt;       // and the ship right before it, seen from the centre
     double push = 0, middleSum = 0, brake = 0, flight = 0;   // instant pushes, Mm/s; s
     double over = 0;                       // what is over the limits, km/s (0: the plan fits; days too long and the like count as km/s)
     // Where the flight cannot go that way, at the start and at the target (a moon that is left or reached by its own planet).
@@ -41,7 +42,7 @@ public:
     // limit kept.
     RoutePlanner(const route::World& w, const Trip& trip, bool leastFuel = false);
     ~RoutePlanner();
-    // The best plans, the shortest flight first: at most `keep`, each with another order of slingshots.
+    // The best plans, the earliest arrival first: at most `keep`, each with another order of slingshots.
     // effort: 1 is the normal search.
     std::vector<Plan> search(int keep, double effort, route::Log& log) const;
 

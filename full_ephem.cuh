@@ -13,6 +13,7 @@ struct FullEphem {
     const double3* pos = nullptr;
     int numBodies = 0;
     int numFrames = 0;
+    int before = 0;   // so many of the frames come before time 0
     double dt = 10.0;
     const double* mass = nullptr;
     const double3* spin = nullptr;
@@ -29,10 +30,10 @@ HD inline void hermite(double3 p0, double3 v0, double3 p1, double3 v1, double h,
 }
 
 // Split t into a frame index and a fraction. Frame-aligned times give frac == 0 exactly.
-HD inline void frameOf(double t, double dt, int numFrames, int& i, double& frac) {
+HD inline void frameOf(double t, double dt, int before, int numFrames, int& i, double& frac) {
     double x = t / dt;
     double fl = floor(x);
-    i = (int)fl;
+    i = (int)fl + before;
     frac = x - fl;
     if (i < 0) { i = 0; frac = 0.0; }
     if (i >= numFrames - 1) {
@@ -53,7 +54,7 @@ HD inline void fullFrameState(const FullEphem& E, int j, int i, double3& p, doub
 
 HD inline void fullSample(const FullEphem& E, int j, double t, double3& p, double3& v) {
     int i; double f;
-    frameOf(t, E.dt, E.numFrames, i, f);
+    frameOf(t, E.dt, E.before, E.numFrames, i, f);
     double3 p0, v0;
     fullFrameState(E, j, i, p0, v0);
     if (f == 0.0) { p = p0; v = v0; return; }

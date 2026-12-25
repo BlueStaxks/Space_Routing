@@ -1,4 +1,5 @@
 #include "route_base.h"
+#include "bodies_cpu.h"
 #include "text.h"
 #include <cmath>
 #include <cstdarg>
@@ -8,7 +9,8 @@ namespace route {
 
 std::unique_ptr<const World> loadWorld(const std::string& ephPath, const BodySet& bodies) {
     auto w = std::make_unique<World>();
-    if (!w->eph.load(ephPath, bodies.mass, bodies.spin)) return nullptr;
+    if (!w->eph.load(ephPath, bodies.mass, bodies.spin, 30)) return nullptr;
+    simulateBefore(bodies, w->eph);
     w->force = std::make_unique<BodySum>(w->eph.view(), SATURN_ID, unit(bodies.spin[SATURN_ID]));
     w->jd0 = bodies.epochJD + bodies.frame0OffsetSec / 86400.0;
     return w;

@@ -19,7 +19,8 @@ static RunSettings settings() {
                                                             // VIEW: show the saved result for these settings (no search).
 
     // The trip: from an orbit around one body to an orbit around another. The search finds the dates, the pushes and the
-    // slingshots by itself and keeps the shortest flight it can check.
+    // slingshots by itself and keeps the route that is there first: the earliest arrival date it can check. That is not always
+    // the shortest flight: 200 days from now on arrive before 100 days that can only begin in 110 days.
     //
     // Every body you can write in from and to (capital letters do not matter), with the highest orbit in km that holds there:
     //   "Mercury"  85800
@@ -38,17 +39,17 @@ static RunSettings settings() {
     s.trip.toOrbitKm = 500;                                 // target orbit, lowest altitude, km
     s.trip.fromOrbitHighKm = 0;                             // highest altitude, km. 0 = a round orbit, or if the fuel is not enough for that,
     s.trip.toOrbitHighKm = 0;                               //   stretched as far as needed: the target orbit first, then the start orbit
-    s.trip.departureWindow = "2027-01-01,2027-12-31";       // departure dates searched (UTC), from 2026-01-01 on
+    s.trip.departureWindow = "2027-01-01,2027-12-31";       // departure dates searched (UTC), from 2026-01-01 on; its first minute counts as now
     s.trip.slingshots = "auto";                             // "auto", "none", or the planets that may be used: "Venus,Earth" (at one planet: its moons)
-    s.trip.minSlingshots = 0;                               // 1: only routes with a slingshot, even if a direct flight is shorter
-    s.trip.maxSlingshots = 3;                               // 0 to 5; every one more takes about 3 times as long to search
+    s.trip.minSlingshots = 0;                               // 1: only routes with a slingshot, even if a direct flight arrives earlier
+    s.trip.maxSlingshots = 3;                               // 0 to 5; more take a little longer to search and may find an earlier route
     s.trip.lowestPassKm = 300;                              // lowest slingshot altitude, km (Jupiter to Neptune: 3% of the radius if that is more)
     s.trip.maxFlightYears = 0;                              // longest flight; 0 = worked out from the distance (at most 20)
     s.trip.effort = 1;                                      // 3 = the route finder tries three times as many routes
     s.trip.solve = 6;                                       // so many of its best plans are solved in full physics
 
     // The ship. Its fuel is the limit for everything the engine does: push out of the start orbit + all pushes on the way + brake
-    // into the target orbit. The search decides how to share it for the shortest flight. The ship gets lighter as it burns it.
+    // into the target orbit. The search decides how to share it for the earliest arrival. The ship gets lighter as it burns it.
     // 80% fuel at an Isp of 900 s gives 14.2 km/s in all (70%: 10.6, 85%: 16.7, 90%: 20.3).
     s.ship.startTons = 5000;                                // the whole ship at the start, with full tanks, tons
     s.ship.fuelPercent = 80;                                // so much of that is fuel (at most 99); the rest is the empty ship and its cargo

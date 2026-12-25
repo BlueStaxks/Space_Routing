@@ -25,21 +25,33 @@ s.ship.maxG = 4;                          // but never more than this
 The other lines (highest altitudes, which planets may give a slingshot, how many, the lowest pass, the longest
 flight, how long to search) are explained beside them in `main.cpp`. Wrong values are listed before anything runs.
 
+**The fastest route is the one that is there first**: the earliest arrival date of all departures in the window, not the
+shortest flight. If a flight of 100 days can only leave in 110 days, one of 200 days that leaves now is there 10 days before
+it, and that is the one you get. The first minute of `departureWindow` counts as now, so most trips between moons leave at
+once.
+
 **SIM** does these steps, on the CPU, and then opens the viewer:
 
 1. **Bodies.** It loads a saved bodies file that covers the departure window, the longest flight and 75 days more, or
    simulates the 29 bodies once from the NASA data in `data/` (9 years take about a minute; no download). Files are
-   kept in `out\bodies\` and used again by every later trip.
-2. **Route finder** (`route_plan`). It tries every order of slingshots that the settings allow, with all dates, passes and
-   pushes free, on two-body arcs with instant pushes, in four steps. First only the dates are free: one arc from body to
-   body, and at each of them the push that joins two arcs, so the whole window is searched in seconds. Then pushes far out
-   are allowed too, and an exact optimizer goes down to the shortest flight nearby. Then the best routes are shaken and
-   shortened again, and handed on to the orders that are one slingshot away, until nothing better comes. Last, the dates
-   are moved until the moons at both ends are at the right place. This only picks which routes are worth solving.
+   kept in `out\bodies\` and used again by every later trip. The 30 days before the window, for the start orbit of a
+   ship that leaves in its first minute, are worked out on the spot.
+2. **Route finder** (`route_plan`, `route_timetable`). It searches every order of slingshots that the settings allow, on
+   two-body arcs with instant pushes. First a timetable: every planet gets a date every few days, and between any two dates
+   of two planets there are the arcs that join them, also those with one or two whole turns around the Sun on the way.
+   Slingshot by slingshot it works out the least fuel that brings the ship onto each arc, so all orders are searched at all
+   dates at once (Earth to Mars in 2 seconds; Mercury to Triton with up to 5 slingshots, 3328 orders, in half a minute).
+   The best few hundred go to an exact optimizer that lets every date, pass and push free, far out as well, and goes down
+   to the earliest arrival nearby. Then the best ones are shaken and worked out again, and so are routes that take a little
+   too much but would be there sooner, until nothing better comes. Last the moons at both ends: a moon is at the right place
+   only once in each of its turns, so every turn around those dates is tried. A trip around one planet takes only days:
+   there the search starts from random dates instead of a timetable. All this only picks which routes are worth solving.
 3. **Full physics** (`route_chain`). The best plans (`s.trip.solve`) are solved with all 29 bodies and timed burns, as arcs
-   from the closest point of every body that meet at one push per leg, and then shortened: every date, direction, pass and
-   push may move until the limits stop it. The shortest two are worked out to the end first. The pull of all bodies can take
-   some m/s more than a plan, so the best orders bring a second plan with 30 m/s to spare, for when the first just misses.
+   from the closest point of every body that meet at one push per leg, and then made to arrive sooner: every date, direction,
+   pass and push may move until the limits stop it. The ones that arrive first, two to four, are worked out to the end first.
+   The pull of all bodies can take some m/s more than a plan, so the best orders bring a second plan with 30 m/s to spare,
+   for when the first just misses. Where the target is a moon, a plan that just misses is also tried some turns of the moon
+   later.
 4. **Check** (`route_flight`). The route is flown again as one straight flight, from the start orbit through every burn and
    slingshot into the target orbit and 10 times around it, and once more with half the time steps. The second flight is the
    more accurate one: it is the one you see. The route counts only if the fuel, every pass and the orbit are within what was
@@ -55,13 +67,19 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 **The result text** (also in `route_summary.txt`) lists the flight in order of time:
 
 ```
+Earth to Venus: in orbit on 2027-05-15 06:21:22 KST, 133.889 days after leaving on 2027-01-01 09:01:00 KST
+  Earth, Venus (one straight flight, 29 bodies at 1.5PN, timed burns)
   start orbit 185 km up around Earth, 1.47 h a round
-              tilted 24.7 degrees to Earth's equator, going round the way Earth turns
-  push        2027-01-03 19:14:53 KST, 439.73 s at 1.07 to 2.25 G, 6535.73 m/s at Earth
-              from 185 km above 19.1 S 107.3 E, flying east (compass 74), to 725 km above 5.2 S 143.2 E
-              direction: straight ahead along the flight all the time, speed around Earth 7.80 to 13.95 km/s
-              fuel: 2615.6 t burned, 1384.4 t left; the ship weighs 5000.0 t before and 2384.4 t after
-              leaves Earth at 9.07 km/s. Along Earth's path around the Sun that is 3.53 ahead, 8.31 away from the Sun, 0.85 to the north
+              tilted 26.0 degrees to Earth's equator, going round the way Earth turns
+  push        2027-01-01 09:01:00 KST, 410.03 s at 1.07 to 2.09 G, 5904.92 m/s at Earth
+              from 185 km above 15.3 S 82.4 E, flying east (compass 111), to 611 km above 24.8 S 118.0 E
+              direction: straight ahead along the flight all the time, speed around Earth 7.80 to 13.39 km/s
+              fuel: 2439.0 t burned, 1561.0 t left; the ship weighs 5000.0 t before and 2561.0 t after
+              leaves Earth at 8.06 km/s. Along Earth's path around the Sun that is 5.10 back, 6.06 toward the Sun, 1.48 to the north
+  on the way  2027-04-03 15:32:54 KST, 44.32 s at 2.09 to 2.33 G, 958.83 m/s, 0.52 AU from the Sun
+              direction: 174.6 degrees off straight ahead: 954.6 back, 34.9 toward the Sun, 82.5 to the south, in m/s
+              fixed in the sky: right ascension 167.5, declination 3.4 degrees (J2000)
+              fuel: 263.6 t burned, 1297.4 t left; the ship weighs 2561.0 t before and 2297.4 t after
 ```
 
 - The places are where the burn starts and ends: the height, and the latitude and longitude of the ground below the ship.
@@ -77,7 +95,7 @@ flight, how long to search) are explained beside them in `main.cpp`. Wrong value
 - `fuel used` is the push, all pushes on the way and the brake added up, in tons and in km/s.
 
 **The ship and its fuel.** The fuel on board (`s.ship.fuelPercent` of `s.ship.startTons`) is one limit for everything the engine
-does: the push out of the start orbit, all pushes on the way and the brake. The search shares it out for the shortest flight:
+does: the push out of the start orbit, all pushes on the way and the brake. The search shares it out for the earliest arrival:
 much at a slingshot, or nothing on the way and all of it at the two ends. With the exhaust at a steady speed of
 Isp x 9.80665 m/s, a ship that burns all its fuel changes its speed by
 
@@ -101,14 +119,14 @@ stage: it drops no empty tanks.
 is not: a round orbit 5000 km above Jupiter takes a brake of 17.7 km/s. Then the orbit keeps its low point and is stretched
 as far as needed, the target orbit first, then the start orbit, and SIM says to what. If the best plan still lacks a little,
 it stretches them further and searches again. A rounder orbit takes fuel that the flight could use: a highest altitude that
-you set yourself can make the flight shorter. But the target orbit has to last: the pull of the Sun, or of a moon's planet,
+you set yourself can bring the ship there earlier. But the target orbit has to last: the pull of the Sun, or of a moon's planet,
 moves the low point of a stretched orbit up and down, and that may be at most half of the way to the ground (around the
 Moon, 100 km up, that allows 100 x 4612 km). A highest altitude that you set yourself is taken as it is.
 
 **Slingshots.** `"auto"` uses the planets that lie on the way: those inside the asteroid belt for every trip that touches
 them, the outer ones between the two ends, and a moon's own planet for the trip from or to that moon. Mercury is used only
 if the trip starts or ends there. `s.trip.minSlingshots = 1` asks for a route with a slingshot even where a direct one is
-shorter. A push at a slingshot (at its closest point) counts as a push on the way.
+there first. A push at a slingshot (at its closest point) counts as a push on the way.
 
 Three tricks save the most time, and the route finder looks for all of them. A **push at the closest point** of a slingshot
 is worth several times one far out, because the ship is fast there; it works for braking as well (Titan to the Moon brakes
@@ -119,11 +137,25 @@ planet first** and push there.
 With very little fuel the best route often uses the pull of a moon near the target as well. If it would hit that moon, it is
 led past it at the lowest height allowed, and the moon is then listed as one more slingshot, on top of `maxSlingshots`.
 
-The best route of a trip longer than 50 days gets two more tries once it has passed its check. The **push at the start or the
-brake at the target in two**, with one round of some hours between them: a long burn gives a part of its push far from the low
-point, where it is worth less, and two short ones do not. Earth to Saturn gets 8 days shorter that way, Earth to Titan 5. The
-result says "Earth (two pushes)" and "one round" then; it does not count as a slingshot. And where the start or the target is
-a moon: leaving or arriving **some turns of the moon** earlier or later, as long as that helps (Moon to Io: 5 days).
+The solver moves a route bit by bit, and there may be a better one that it cannot reach that way. So on trips of more than 50
+days the route that is there first gets some bigger changes once it has passed its check, and with it up to three others that
+are there hardly later. A change is kept if the ship then arrives earlier and the check passes again:
+
+- The **push at the start or the brake at the target in two or three**, with a round of some hours between them: a long burn
+  gives a part of its push far from the low point, where it is worth less, and short ones do not. Between them the ship comes
+  back as low as its start orbit, even if `lowestPassKm` is higher. The result says "Earth (two pushes)" and "one round" then;
+  it does not count as a slingshot. A straight flight from Earth to Saturn is there 17 days earlier with it.
+- A **slow loop past the Moon**, or past another big moon of the start planet. Many good routes leave Earth with hardly more
+  speed than it takes to get away, and come back some months later for the main push, low above Earth, where it is worth the
+  most. With a slingshot at the Moon on the way out they can leave with less than it takes to get away, and the pull of the
+  Sun and the Moon brings the ship back all the same. That saves up to 80 m/s: Earth to Saturn is there 14 days earlier. Where
+  such a loop leads changes by thousands of km with every cm/s, so the program finds it by flying backward from the main push.
+- A **slingshot at a big moon of the target planet just before the brake**, as Galileo did at Io before it braked at Jupiter.
+  Earth to Jupiter is there 4 days earlier with it.
+- Leaving or arriving **some turns of a moon** earlier or later, if the start or the target is a moon, or if one is passed
+  before the brake. Moon to Io is there 11 days earlier with it.
+
+These slingshots at moons come on top of `maxSlingshots`, and only with `slingshots = "auto"`.
 
 **Trips at one planet.** Between two moons of a planet (Callisto to Io), or from a planet to its own moon and back (Earth to
 the Moon), the ship flies around that planet instead of the Sun. Everything else is the same: slingshots are then at the
@@ -131,44 +163,45 @@ planet's moons (`"auto"`: the big ones; a list may name any), flights take days,
 moons' months, and the viewer draws every line around the planet. An orbit around the planet itself has to stay inside the
 orbit of the moon at the other end.
 
-**What it is not (yet).** The route it keeps is the shortest one it found, not a proven best. The model has no air, a ship of one
-stage whose engine starts and stops in an instant, no fuel lost on the way (hydrogen boils off over months), and only Saturn's
-flattening.
+**What it is not (yet).** The route it keeps is the one that arrives first of all it found, not a proven best. The model has
+no air, a ship of one stage whose engine starts and stops in an instant, no fuel lost on the way (hydrogen boils off over
+months), and only Saturn's flattening.
 
 **Tested trips.** All with departures in 2027 and the ship above (5000 t, Isp 900 s, 52.5 MN, at most 4 G) with another
 `fuelPercent` where the table says so, and all passed the check. Every route used all of its fuel. Trips that only just have
 enough fuel may be found with one amount and not with a slightly larger one.
 
-| trip | `fuelPercent` | slingshots found | orbit stretched to, km | flight |
-| --- | --- | --- | --- | --- |
-| Callisto 100 km to Io 500 km, as shipped | 80 | none, direct | round | 1.64 days |
-| the same, at most 2 slingshots | 45 | Ganymede, Europa | round | 6.65 days |
-| the same, no slingshots | 46 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 3.41 days |
-| Moon 100 km to Jupiter 5000 km | 80 | Earth | Jupiter 5000 x 250832 | 446.9 days |
-| the same | 64 | Earth | Jupiter 5000 x 1808910 | 465.7 days |
-| the same | 29 | Earth, Mars, Earth | Moon 100 x 22877; Jupiter 5000 x 1968926 | 2004.8 days |
-| Moon 100 km to Io 100 km | 80 | Earth | round | 521.2 days |
-| Earth 185 km to the Moon 100 km | 39 | none, direct | round | 2.00 days |
-| Moon 100 km to Earth 300 km | 80 | none, direct | round | 0.45 days |
-| Earth 185 km to Mercury 300 km | 80 | Venus (two pushes) | round | 169.4 days |
-| Earth 185 km to Venus 300 km | 80 | none, direct | round | 133.7 days |
-| Earth 185 km to Mars 300 km | 80 | none, direct | round | 113.9 days |
-| Mars 300 km to Earth 300 km | 80 | none, direct | round | 125.8 days |
-| Earth 185 km to Jupiter 5000 km | 80 | none, direct (two pushes) | Jupiter 5000 x 234404 | 585.8 days |
-| Earth 185 km to Saturn 5000 km | 80 | none, direct (two pushes) | Saturn 5000 x 121000 | 1169.2 days |
-| Earth 185 km to Titan 1000 km | 80 | Saturn (two pushes, two brakes) | round | 1013.0 days |
-| Earth 500 km to Oberon 500 km, up to 5 slingshots | 80 | Earth, Jupiter, Uranus (two pushes) | round | 3819.4 days |
-| Mercury 100 km to Triton 500 km, up to 5 slingshots | 80 | Venus, Venus, Earth, Earth, Neptune | round | 4663.5 days |
-| Saturn 5000 km to Earth 300 km | 80 | none, direct (two brakes) | Saturn 5000 x 172923 | 1016.9 days |
-| Io 100 km to Earth 300 km | 80 | none, direct | Earth 300 x 4494 | 598.1 days |
-| Ganymede 100 km to Titan 1000 km | 80 | Saturn | round | 1561.6 days |
-| Titan 1000 km to the Moon 100 km | 80 | Saturn, Earth | round | 856.9 days |
-| Io 100 km to Europa 100 km | 45 | none, direct | round | 0.70 days |
-| Io 100 km to Jupiter 5000 km | 80 | none, direct | Jupiter 5000 x 65418 | 0.33 days |
-| Jupiter 5000 km to Io 200 km | 85 | none, direct | Jupiter 5000 x 46780 | 0.30 days |
-| Titan 1000 km to Rhea 100 km | 80 | none, direct | round | 0.93 days |
-| Titania 100 km to Miranda 20 km | 80 | none, direct | round | 0.45 days |
-| Neptune 5000 km to Triton 200 km | 80 | none, direct | round | 0.42 days |
+| trip | `fuelPercent` | slingshots found | orbit stretched to, km | leaves | arrives | flight |
+| --- | --- | --- | --- | --- | --- | --- |
+| Callisto 100 km to Io 500 km, as shipped | 80 | Ganymede | round | 2027-01-01 | 2027-01-03 | 2.44 days |
+| the same, at most 2 slingshots | 45 | Ganymede, Ganymede | round | 2027-01-01 | 2027-01-13 | 12.12 days |
+| the same, no slingshots | 46 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 2027-01-01 | 2027-01-06 | 4.42 days |
+| Moon 100 km to Jupiter 5000 km | 80 | Earth, Europa (two pushes) | Jupiter 5000 x 250832 | 2027-01-26 | 2029-02-09 | 745.1 days |
+| the same | 64 | Earth, Io (two pushes) | Jupiter 5000 x 1808910 | 2027-01-26 | 2029-02-25 | 761.5 days |
+| the same | 29 | Earth, Mars, Earth, Ganymede | Jupiter 5000 x 1959201; Moon 100 x 22877 | 2027-02-04 | 2032-06-07 | 1950.3 days |
+| Moon 100 km to Io 100 km | 80 | Earth (two pushes) | round | 2027-01-26 | 2029-04-18 | 813.7 days |
+| Earth 100 km to the Moon 500 km | 80 | none, direct | round | 2027-01-01 | 2027-01-01 | 0.49 days |
+| Earth 185 km to the Moon 100 km | 39 | none, direct | round | 2027-01-01 | 2027-01-03 | 2.25 days |
+| Moon 100 km to Earth 300 km | 80 | none, direct | round | 2027-01-01 | 2027-01-01 | 0.49 days |
+| Earth 185 km to Mercury 300 km | 80 | none, direct (three pushes) | round | 2027-04-25 | 2028-01-05 | 255.1 days |
+| Earth 185 km to Venus 300 km | 80 | none, direct | round | 2027-01-01 | 2027-05-15 | 133.9 days |
+| Earth 185 km to Mars 300 km | 80 | none, direct (two pushes) | round | 2027-01-01 | 2027-04-25 | 114.0 days |
+| Mars 300 km to Earth 300 km | 80 | none, direct | round | 2027-01-01 | 2027-05-04 | 122.6 days |
+| Earth 185 km to Jupiter 5000 km | 80 | Moon, Earth, Io (three pushes) | Jupiter 5000 x 234404 | 2027-09-15 | 2029-06-19 | 643.5 days |
+| Earth 185 km to Saturn 5000 km | 80 | Moon, Earth (three pushes) | Saturn 5000 x 121000 | 2027-03-22 | 2030-08-15 | 1241.7 days |
+| Earth 185 km to Titan 1000 km | 80 | Moon, Earth, Saturn (three pushes) | round | 2027-04-19 | 2030-04-05 | 1082.4 days |
+| Earth 500 km to Oberon 500 km, up to 5 slingshots | 80 | Moon, Earth, Jupiter, Uranus (three pushes) | round | 2027-01-27 | 2037-10-07 | 3905.5 days |
+| Mercury 100 km to Triton 500 km, up to 5 slingshots | 80 | Venus, Venus, Earth, Earth, Neptune (two pushes) | round | 2027-07-19 | 2040-04-14 | 4653.4 days |
+| Saturn 5000 km to Earth 300 km | 80 | none, direct | Saturn 5000 x 172923 | 2027-01-01 | 2030-02-20 | 1145.7 days |
+| Io 100 km to Earth 300 km | 80 | none, direct | Earth 300 x 4494 | 2027-01-02 | 2029-07-04 | 913.8 days |
+| Ganymede 100 km to Titan 1000 km | 80 | Saturn | round | 2027-01-06 | 2031-04-23 | 1568.7 days |
+| Titan 1000 km to the Moon 100 km | 80 | Saturn, Earth | round | 2027-01-15 | 2030-02-17 | 1129.6 days |
+| Io 100 km to Europa 100 km | 45 | none, direct | round | 2027-01-01 | 2027-01-03 | 1.69 days |
+| Io 100 km to Jupiter 5000 km | 80 | none, direct | Jupiter 5000 x 65418 | 2027-01-01 | 2027-01-01 | 0.33 days |
+| Jupiter 5000 km to Io 200 km | 85 | none, direct | Jupiter 5000 x 46780 | 2027-01-01 | 2027-01-01 | 0.30 days |
+| Titan 1000 km to Rhea 100 km | 80 | none, direct | round | 2027-01-01 | 2027-01-03 | 1.84 days |
+| Titania 100 km to Miranda 20 km | 80 | none, direct | round | 2027-01-01 | 2027-01-02 | 0.75 days |
+| Neptune 5000 km to Triton 200 km | 80 | none, direct | round | 2027-01-01 | 2027-01-01 | 0.42 days |
 
 To try trips without editing `main.cpp`, every `s.trip` line also works on the command line with `--trip`, every `s.ship` line with `--ship`:
 
@@ -182,7 +215,7 @@ To try trips without editing `main.cpp`, every `s.trip` line also works on the c
 | --- | --- |
 | `main.cpp`, `settings.h` | the SETTINGS block |
 | `sim.cpp` | SIM and VIEW: the bodies file, the search, the saved folders, the viewer |
-| `route_trip.*`, `route_plan.*`, `route_chain.*`, `route_flight.*`, `route_run.*` | the search: its settings, the route finder, the full-physics solver, the straight check flight, and the run from one to the other |
+| `route_trip.*`, `route_plan.*`, `route_timetable.*`, `route_chain.*`, `route_moons.cpp`, `route_flight.*`, `route_run.*` | the search: its settings, the route finder and its timetable, the full-physics solver, its slingshots at the moons of both ends, the straight check flight, and the run from one to the other |
 | `route_base.*`, `long_flight.*`, `dop853.h`, `solve.h`, `two_body.h` | what these share: flights and timed burns, 8th-order flights with long steps, the linear solver, two-body arcs |
 | `bodies_cpu.*` | the bodies files simulated on the CPU |
 | `force_model.cuh`, `full_ephem.cuh` | the pull on the ship, and where the bodies are at a time |
@@ -348,8 +381,8 @@ the whole flight takes about a minute.
 | F11 | full screen on the monitor the window is on, and back (`s.viewWindow`: "maximized" by default, "fullscreen" or "window" with `s.viewWindowWidth` x `s.viewWindowHeight`) |
 | Esc | quit |
 
-The title bar shows the trip, its pushes and slingshots, the time at the camera in KST, the clock of the camera's target, the
-speed as a multiple of real time, how late the ship is seen and the body everything is drawn around.
+The title bar shows the trip, when it leaves and arrives, its pushes and slingshots, the time at the camera in KST, the clock
+of the camera's target, the speed as a multiple of real time, how late the ship is seen and the body everything is drawn around.
 
 **Drawing frame.** By default (`s.viewFrame = "sun"`) every line of a trip between planets is drawn around the Sun, and every
 line of a trip at one planet around that planet: each point is the ship's position at that point's own time minus the body's
@@ -374,13 +407,13 @@ heliocentric positions would only resolve about 16 km).
 target or zooming is a jump to another place at rest there, not a speed.
 
 - **Light delay** (on by default, L toggles, `s.viewLightDelay`): every object is seen where it was when the light that reaches
-  the camera now left it. With the camera at Earth, the ship's brake at Mars is seen 8.7 minutes after it happened (trip of
+  the camera now left it. With the camera at Earth, the ship's brake at Mars is seen 8.5 minutes after it happened (trip of
   April 2027); with the camera at the ship it is seen at once, and Earth is the late one. The burn and orbit messages in the
   title follow what is seen, and the title shows how late the ship is. Off: everything as it is now.
 - **The target's clock:** next to KST the title shows how far the clock of the camera's target is ahead of (+) or behind (-) the
   clocks on Earth, both set to the same time at the departure. A clock runs slower the faster it moves and the deeper it is
   in the pull of the bodies, by (v^2 / 2 + sum of GM / r) / c^2. A body's clock stands on its ground, the ship's is on board:
-  +0.036 s after 114 days to Mars, +5.4 s after 16 years to Triton. The Moon's gains 56 microseconds a day on
+  +0.035 s after 114 days to Mars, +4.2 s after 13 years to Triton. The Moon's gains 56 microseconds a day on
   average, Mars's 488 (340 to 610).
 - **The lines stay fixed** to the body they are drawn around, whatever the target is. An object is drawn at the place it had
   from that body when its light left, so bodies and the ship are always on their lines. Left out: the target's own speed v

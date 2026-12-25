@@ -140,6 +140,7 @@
     <ClInclude Include="long_flight.h" />
     <ClInclude Include="dop853.h" />
     <ClInclude Include="route_plan.h" />
+    <ClInclude Include="route_timetable.h" />
     <ClInclude Include="route_run.h" />
     <ClInclude Include="route_trip.h" />
     <ClInclude Include="two_body.h" />
@@ -158,9 +159,11 @@
     <ClCompile Include="route_files.cpp" />
     <ClCompile Include="bodies_cpu.cpp" />
     <ClCompile Include="route_chain.cpp" />
+    <ClCompile Include="route_moons.cpp" />
     <ClCompile Include="route_flight.cpp" />
     <ClCompile Include="long_flight.cpp" />
     <ClCompile Include="route_plan.cpp" />
+    <ClCompile Include="route_timetable.cpp" />
     <ClCompile Include="route_run.cpp" />
     <ClCompile Include="route_trip.cpp" />
     <ClCompile Include="surface_maps.cpp" />

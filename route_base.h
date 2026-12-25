@@ -13,11 +13,14 @@ namespace route {
 
 using Track = std::vector<ShipState>;
 
-// The loaded bodies file and the bodies' pull.
+// The loaded bodies file and the bodies' pull. The bodies are known for 30 days before the file begins as well: a trip that
+// leaves in its first minute is on its start orbit before that.
 struct World {
     Ephemeris eph;
     std::unique_ptr<BodySum> force;
-    double jd0 = 0;   // TDB Julian date of frame 0
+    double jd0 = 0;   // TDB Julian date of the file's first frame, time 0
+    int frames() const { return eph.numFrames - eph.before; }          // in the file
+    double end() const { return (frames() - 1) * eph.dt; }             // time of its last one
     double timeOf(double jdUtc) const { return (jdUtc + tdbMinusUtc(jdUtc) / 86400.0 - jd0) * 86400.0; }
     std::string dateOf(double t) const { return calendarAll(jd0 + t / 86400.0); }
 };

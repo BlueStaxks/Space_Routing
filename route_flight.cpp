@@ -97,12 +97,13 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
     // The orbit that the brake has to end on: the chain's (its low and high point as an ellipse around the target alone).
     const double muT = trip.gm(trip.to);
     const bool round = trip.isRound(true);
-    double rl, rh, vEnd;
+    double rl, rh, vEnd, vUp;                              // a round one: its height, the speed there, and upwards
     {
         const ShipState planned = C.shipAt(n, &y[C.at(n)]), B = C.force->body(trip.to, planned.t);
         lowHigh(planned.r - B.r, planned.v - B.v, muT, rl, rh);
         vEnd = norm(planned.v - B.v);
         if (round) rl = rh = norm(planned.r - B.r);
+        vUp = dot(planned.r - B.r, planned.v - B.v) / norm(planned.r - B.r);
     }
     for (int k = 0; k < n; k++) {
         const bool last = k == n - 1;
@@ -138,7 +139,7 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
                 g.burn(engineAt(given + norm(push), p[3]), p[4], step.burn);
                 const ShipState B = C.force->body(trip.to, g.state().t);
                 const double3 d = g.state().r - B.r, v = g.state().v - B.v;
-                if (round) { r[0] = norm(d) - rl; r[1] = 1e3 * dot(d, v) / norm(d); r[2] = 1e3 * (norm(v) - vEnd); return true; }
+                if (round) { r[0] = norm(d) - rl; r[1] = 1e3 * (dot(d, v) / norm(d) - vUp); r[2] = 1e3 * (norm(v) - vEnd); return true; }
                 double lo, hi;
                 lowHigh(d, v, muT, lo, hi);
                 r[0] = lo - rl; r[1] = (hi - rh) * rl / rh;
@@ -167,7 +168,7 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
             const double3 d = c.r - B.r, v = c.v - B.v;
             double lo, hi;
             lowHigh(d, v, trip.gm(b), lo, hi);
-            o.passes.push_back({ b, next[0], lo - trip.radius(b), sqrt(dot(v, v) + 2 * trip.gm(b) * (1 / lo - 1 / norm(d))) });
+            o.passes.push_back({ b, next[0], lo - trip.radius(b), sqrt(dot(v, v) + 2 * trip.gm(b) * (1 / lo - 1 / norm(d))), C.lowest(k + 1) - trip.radius(b) });
         }
         if (time > 0) {
             Flight g(*C.force, s, step.eta, step.hMax);
@@ -181,19 +182,30 @@ FlownRoute flyRoute(const RouteChain& C, FlightStep step, bool keepTrack, const 
     o.cut = s;
 
     // Orbits around the target.
-    const double a = 0.5 * (trip.toLow + trip.toHigh), end = (C.w.eph.numFrames - 1) * C.w.eph.dt;
+    const double a = 0.5 * (trip.toLow + trip.toHigh), end = C.w.end();
     o.period = 2 * kPi * sqrt(a * a * a / muT);
-    const double until = fmin(end, s.t + fmax(o.period, fmin(10 * o.period, 30 * 86400.0)));
+    const double until = fmin(end, s.t + fmax(1.5 * o.period, fmin(10 * o.period, 30 * 86400.0)));
     o.orbits = (until - s.t) / o.period;
     o.lo1 = o.lo = 1e300; o.hi1 = o.hi = 0;
     Flight g(*C.force, s, step.eta, step.hMax);
+    // The first orbit: a round one for one period; of a stretched one the first high point and the low point after it, which are
+    // what the chain shaped it by (RouteChain::fitOrbits). A planet close by can move the low point by 100 km a round.
+    double last = 1e300;
+    int points = 0;                                        // so many of the two are behind it
+    bool up = false;
     while (g.stepToward(until)) {
         const double height = norm(g.state().r - g.bodyPos(trip.to)) - trip.radius(trip.to);
         o.lo = fmin(o.lo, height); o.hi = fmax(o.hi, height);
-        if (g.state().t <= s.t + o.period) { o.lo1 = fmin(o.lo1, height); o.hi1 = fmax(o.hi1, height); }
+        if (round) { if (g.state().t <= s.t + o.period) { o.lo1 = fmin(o.lo1, height); o.hi1 = fmax(o.hi1, height); } }
+        else if (points < 2) {
+            if (points == 0 && up && height < last) { o.hi1 = last; points = 1; }
+            else if (points == 1 && height > last) { o.lo1 = last; points = 2; }
+            up = height > last; last = height;
+        }
         if (track) track->push_back(g.state());
         if (height < 0) break;                             // on the ground
     }
+    if (!round && points < 2) { o.lo1 = o.lo; o.hi1 = o.hi; }
     if (track) {
         // The lowest flight over anything that is not part of the trip.
         std::vector<double> low(NUM_BODIES, 1e300);

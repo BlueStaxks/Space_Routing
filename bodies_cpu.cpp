@@ -126,3 +126,11 @@ bool simulateBodies(const BodySet& b, double startDay, double days, const std::s
     printf("  bodies: %.1f days from %s, %.0f s -> %s\n", days, calendarAll(first.epochJD).c_str(), since(t0), outPath.c_str());
     return true;
 }
+
+void simulateBefore(const BodySet& b, Ephemeris& e) {
+    Simulation sim(b, e.physicsFlags);
+    for (int f = e.before - 1; f >= 0; f--) {
+        sim.step(-e.dt);
+        for (int i = 0; i < NUM_BODIES; i++) e.pos[(size_t)i * e.numFrames + f] = sim.pos(i);
+    }
+}

@@ -85,7 +85,7 @@ template <class W> struct FrameRows {
 // fullSample for every body.
 template <class W> void sampleAll(const BodySum& B, double t, BodiesAt& out) {
     int i; double f;
-    frameOf(t, B.dt, B.numFrames, i, f);
+    frameOf(t, B.dt, B.full.before, B.numFrames, i, f);
     const int slots = B.slots;
     double* P[3] = { out.px, out.py, out.pz };
     double* V[3] = { out.vx, out.vy, out.vz };
