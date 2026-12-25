@@ -34,13 +34,16 @@ class Ephemeris {
 public:
     int numBodies = 0;
     int numFrames = 0;
+    int before = 0;                // so many of them come before the file's first frame (time 0)
     double dt = 10.0;
+    int physicsFlags = 0;          // EphKey
     std::vector<double3> pos;      // body-major, numBodies * numFrames
     std::vector<double> mass;
     std::vector<double3> spin;
 
     // Reads the bodies' positions. mass/spin: NUM_BODIES entries. False, with a message, if the file cannot be read.
-    bool load(const std::string& path, const double* h_mass, const double3* h_spin);
+    // daysBefore: leaves room for the frames of so many days before the file's first one (simulateBefore fills them).
+    bool load(const std::string& path, const double* h_mass, const double3* h_spin, double daysBefore = 0);
     // The view that the flights use; this object must outlive it.
     FullEphem view() const;
     double3 bodyPos(int body, int frame) const { return pos[(size_t)body * numFrames + frame]; }

@@ -38,6 +38,7 @@ struct Trip {
     int centre = kSunId;                      // what the flight goes around (centreOf)
     std::vector<int> passBodies;              // planets that may be used for slingshots (a moon's own planet as well); around a planet: its moons
     int minPasses = 0, maxPasses = 3;         // slingshots, a moon's own planet included
+    std::vector<int> nearMoons;               // the big moons of the start and the target: one of each may be passed as well, on top of maxPasses
     double passAltitude = 0.3;                // lowest slingshot above a rocky planet; giants: 3% of their radius if that is more
     const BodySet* bodies = nullptr;
 

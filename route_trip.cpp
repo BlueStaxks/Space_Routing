@@ -194,6 +194,7 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     } else if (T.slingshots == "auto") {
         // So does Mercury.
         for (int p = kFirstPlanet; p <= kLastPlanet; p++) if (onTheWay(t, p) && (p > 1 || planetOf(t.from) == 1 || planetOf(t.to) == 1)) t.passBodies.push_back(p);
+        if (t.maxPasses > 0) for (int p = kLastPlanet + 1; p < NUM_BODIES; p++) if ((parentOf(p) == t.from || parentOf(p) == t.to) && t.gm(p) > kBigMoon) t.nearMoons.push_back(p);
     } else {
         std::stringstream list(T.slingshots);
         for (std::string name; std::getline(list, name, ',');) {
@@ -319,12 +320,13 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
     // A name for these settings
     auto add = [&](const char* key, const std::string& v) { q.settings += std::string(key) + " " + v + "\n"; };
     auto num = [&](const char* key, double v) { add(key, fmt("%.10g", v)); };
+    add("goal", "earliest arrival");                        // (routes saved before 2026-12-25 are the shortest flights)
     add("from", kBodyNames[t.from]); add("to", kBodyNames[t.to]);
     num("fromLowKm", (t.fromLow - t.radius(t.from)) * 1e3); num("fromHighKm", (t.fromHigh - t.radius(t.from)) * 1e3);
     num("toLowKm", (t.toLow - t.radius(t.to)) * 1e3); num("toHighKm", (t.toHigh - t.radius(t.to)) * 1e3);
     num("startTons", S.startTons); num("fuelPercent", S.fuelPercent); num("ispSeconds", S.ispSeconds); num("thrustMN", S.thrustMN); num("maxG", S.maxG);
     add("departureWindow", T.departureWindow); num("maxFlightYears", years);
-    std::string passes; for (int p : t.passBodies) passes += (passes.empty() ? "" : ",") + std::string(kBodyNames[p]);
+    std::string passes; for (const auto& some : { t.passBodies, t.nearMoons }) for (int p : some) passes += (passes.empty() ? "" : ",") + std::string(kBodyNames[p]);
     add("slingshots", passes.empty() ? "none" : passes); num("minSlingshots", t.minPasses); num("maxSlingshots", t.maxPasses); num("lowestPassKm", T.lowestPassKm);
     num("effort", T.effort); num("solve", T.solve); num("parkedDays", s.viewParkedDays);
     unsigned h = 2166136261u;

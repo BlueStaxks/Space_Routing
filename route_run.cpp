@@ -1,7 +1,7 @@
 // The general search, step by step:
 //   route finder    every order of slingshots with two-body arcs, all dates and pushes free (route_plan.h)
-//   full physics    its best plans in the 29-body model with timed burns, each made as short as the limits allow (route_chain.h)
-//   check           the shortest of them as one straight flight and some orbits, then again at half the steps: that one is kept (route_flight.h)
+//   full physics    its best plans in the 29-body model with timed burns, each arriving as early as the limits allow (route_chain.h)
+//   check           the earliest of them as one straight flight and some orbits, then again at half the steps: that one is kept (route_flight.h)
 //   files           for the viewer; the other routes go along as dim lines
 #include "route_run.h"
 #include "body_rotation.h"
@@ -62,6 +62,8 @@ std::string fuelLine(const Trip& t, double kms, const std::string& route) {
 }
 
 // Which plans to solve: the best one of every order of slingshots, then other dates of them. None that is far over a limit.
+// On top of `most` come the other dates that arrive before the third order: if the first plan only works with two-body arcs,
+// the same order some months later is often better than any other one.
 std::vector<int> chooseBest(const std::vector<Plan>& plans, int most) {
     constexpr double kFarOver = 0.5;                       // km/s: full physics cannot save that much
     std::vector<int> best;
@@ -71,6 +73,8 @@ std::vector<int> chooseBest(const std::vector<Plan>& plans, int most) {
         for (int b : best) same += plans[b].name() == plans[i].name();
         if (same == round) best.push_back(i);
     }
+    if (best.size() > 2) for (int i = 0; i < best[2]; i++) if (plans[i].over <= 0 && std::find(best.begin(), best.end(), i) == best.end()) best.push_back(i);
+    std::sort(best.begin(), best.end());                   // (the plans come with the earliest arrival first)
     return best;
 }
 
@@ -99,7 +103,7 @@ Checked checkRoute(const RouteChain& C) {
     need(r.ok && c.rough.ok, "a burn misses its goal");
     need(r.inOrder && c.rough.inOrder, "two burns are at the same time, or out of order");
     need(r.total() <= t.maxTotal, fmt("push, pushes on the way and brake are together %.3f m/s over the limit", 1e6 * (r.total() - t.maxTotal)));
-    for (const RoutePass& p : r.passes) need(p.altitude >= t.lowestPass(p.body) - t.radius(p.body), std::string("the flight passes ") + kBodyNames[p.body] + " too low");
+    for (const RoutePass& p : r.passes) need(p.altitude >= p.floor, std::string("the flight passes ") + kBodyNames[p.body] + " too low");
     need(r.nearestAlt > 0, r.nearest >= 0 ? std::string("the flight hits ") + kBodyNames[r.nearest] : "");
     // The first orbit within 20 km or 2% of the one asked for, and no crash on the later ones.
     for (const FlownRoute* f : { &c.one, &c.rough }) {
@@ -264,12 +268,13 @@ private:
         const bool comes = norm(v0) > 0, leaves = norm(v1) > 0;   // else it is bound to the body: a trip from or to its moon, or a push in two
         const bool round = (p.body == t.from && !comes) || (p.body == t.to && !leaves);
         say("  %-11s %s closest to %s, %.1f km up at %.2f km/s (floor %.0f km)\n", round ? "one round" : "slingshot", kst(w, p.t).c_str(), kBodyNames[p.body], p.altitude * 1e3, p.speed * 1e3,
-            altitude(p.body, t.lowestPass(p.body)));
+            p.floor * 1e3);
         if (p.body == t.centre) return;
         if (comes != leaves) more(farAway(p.body, at(leaves ? after : before), leaves));
         if (!comes || !leaves) return;
-        const double3 V = from(t.centre, w.force->body(p.body, p.t)).v;
-        more(fmt("turns the flight by %.1f degrees, speed around %s %.2f to %.2f km/s", acos(fmax(-1.0, fmin(1.0, dot(unit(v0), unit(v1))))) * kDeg, nameOf(t.centre).c_str(), norm(V + v0) * 1e3,
+        const int centre = isMoon(p.body) ? parentOf(p.body) : t.centre;
+        const double3 V = from(centre, w.force->body(p.body, p.t)).v;
+        more(fmt("turns the flight by %.1f degrees, speed around %s %.2f to %.2f km/s", acos(fmax(-1.0, fmin(1.0, dot(unit(v0), unit(v1))))) * kDeg, nameOf(centre).c_str(), norm(V + v0) * 1e3,
                  norm(V + v1) * 1e3));
     }
 };
@@ -294,7 +299,7 @@ ShownFlight showFlight(const World& w, const Trip& t, const FlownRoute& r, doubl
 
     // Before ignition on the start orbit, after the shown days on the target orbit: ellipses. Between: the flight's steps.
     const double dt = w.eph.dt;
-    o.frames.resize(w.eph.numFrames);
+    o.frames.resize(w.frames());
     auto onOrbit = [&](int body, const ShipState& at, double time) {
         const ShipState B = w.force->body(body, at.t);
         double3 p, v;
@@ -347,7 +352,7 @@ std::vector<DrawnPath> lineOf(const World& w, int kind, const Track& u, double c
 // Saves the route for the viewer. others: the other routes that were solved.
 bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, const std::vector<const RouteChain*>& others, double parkedDays, const std::string& dir) {
     const FlownRoute& r = c.one;
-    const double end = (w.eph.numFrames - 1) * w.eph.dt, wanted = fmin(end, r.cut.t + fmax(parkedDays * kDay, fmin(r.period, 10 * kDay)));
+    const double wanted = fmin(w.end(), r.cut.t + fmax(parkedDays * kDay, fmin(r.period, 10 * kDay)));
     const ShownFlight shown = showFlight(w, t, r, wanted);
     const double playEnd = shown.steps.back().t;
     if (playEnd < wanted - 1)
@@ -380,7 +385,7 @@ bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, con
     auto altitude = [&](int body, double radius) { return (radius - t.radius(body)) * 1e3; };
     const RouteBurn &push = r.burns.front(), &brake = r.burns.back();
     fprintf(f, "from %d\nto %d\nstartFrame %d\nflightHours %.6f\npushMs %.4f\nbrakeMs %.4f\nmiddleMs %.4f\nverified %d\n", t.from, t.to,
-            (int)floor(r.start.t / w.eph.dt), r.flight() / 3600, r.push * 1e6, r.brake * 1e6, r.middle * 1e6, c.wrong.empty() ? 1 : 0);
+            std::max(0, (int)floor(r.start.t / w.eph.dt)), r.flight() / 3600, r.push * 1e6, r.brake * 1e6, r.middle * 1e6, c.wrong.empty() ? 1 : 0);
     fprintf(f, "parkingAltKm %.3f\nparkingHighKm %.3f\nlunarAltKm %.3f\ntargetHighKm %.3f\n", altitude(t.from, t.fromLow), altitude(t.from, t.fromHigh), altitude(t.to, t.toLow),
             altitude(t.to, t.toHigh));
     fprintf(f, "burn1Start %.6f\nburn1End %.6f\nburn2Start %.6f\nburn2End %.6f\ninOrbitT %.3f\nplayEndT %.3f\nparkedDays %.4f\n", push.t0, push.t1, brake.t0, brake.t1, r.cut.t,
@@ -395,8 +400,20 @@ bool saveRoute(Report& say, const World& w, const Trip& t, const Checked& c, con
 // The steps
 // ---------------------------------------------------------------------------------------------
 // How far a plan got in full physics (out here because Visual Studio does not find a local enum in a local struct's defaults).
-enum Stage { kNo, kRough, kFine, kFailed, kKept };
-struct Solved { const Plan* plan = nullptr; std::unique_ptr<RouteChain> C; Stage stage = kNo; double days = 0; std::string note; bool orbitFails = false, second = false; int again = 0; };
+enum Stage { kNo, kRough, kFine, kFailed, kPassed };
+struct Solved {
+    const Plan* plan = nullptr;
+    std::unique_ptr<RouteChain> C;
+    Stage stage = kNo;
+    std::string note;
+    bool orbitFails = false, second = false;
+    int again = 0;
+    double days() const { return C->now.flight / kDay; }
+    double arrival() const { return C->now.arrival; }
+};
+
+// "arrives 2038-06-06, 3819.44 days"
+std::string arrivalOf(const World& w, const Solved& S) { return (S.stage == kRough ? "arrives about " : "arrives ") + when(w, S.C->trip, S.arrival()) + fmt(", %.2f days", S.days()); }
 
 // What keeps a route from fitting in full physics, where the solver gave up.
 std::string whyNot(const RouteChain& C) {
@@ -405,73 +422,181 @@ std::string whyNot(const RouteChain& C) {
     if (!(s.miss() < 0.1)) return "does not fit: its arcs do not join in full physics";
     std::string o;
     auto add = [&](const std::string& a) { o += (o.empty() ? "" : ", ") + a; };
-    if (s.total() > t.maxTotal + 1e-7) add(fmt("takes %.3f km/s too much", (s.total() - t.maxTotal) * 1e3));
-    const double leaves = s.y[0], arrives = leaves + s.flight;
+    const double over = 1e6 * (s.total() - t.maxTotal);    // m/s
+    if (over > 0.1) add(over < 10 ? fmt("takes %.1f m/s too much", over) : fmt("takes %.3f km/s too much", 1e-3 * over));
+    const double leaves = s.y[0], arrives = s.arrival;
     if (leaves < t.leaveFrom - 60 || leaves > t.leaveTo + 60) add("leaves outside the departure window");
     if (arrives > t.latest + 60) add(fmt("arrives %.0f days too late", (arrives - t.latest) / kDay));
     for (int k = 1; k < C.legs(); k++) {
-        const double low = t.lowestPass(C.body[k]) - s.y[C.at(k) + RouteChain::kLow];
+        const double low = C.lowest(k) - s.y[C.at(k) + RouteChain::kLow];
         if (low > 1e-4) add(fmt("passes %s %.0f km too low", kBodyNames[C.body[k]], low * 1e3));
     }
     return "does not fit: " + (o.empty() ? std::string("the solver found no route that keeps every limit") : o);
 }
 
-// A route that passes may have a shorter one next to it that no change bit by bit leads to: with the push at the start or the
-// brake at the target in two (splitPush), or with a start or target moon some turns earlier or later: twice as many as long as
-// that helps, then fewer again. Not on trips of days, where a round more takes too long.
-void refine(Solved& S, const BodySum& all, Checked& check) {
-    const Trip& t = S.C->trip;
-    if (S.days < 50) return;
-    struct Way { bool target; int turns; bool open = true; };   // turns 0: in two
-    std::vector<Way> ways = { { false, 0 }, { true, 0 } };
-    for (bool target : { false, true }) if (isMoon(target ? t.to : t.from)) for (int turns : { 1, -1 }) ways.push_back({ target, turns });
-    for (int round = 0; round < 20; round++) {
-        std::vector<std::unique_ptr<RouteChain>> tries(ways.size());
-        std::vector<int> order;
-        parallelFor((int)ways.size(), [&](int i) {
-            if (!ways[i].open) return;
-            auto C = std::make_unique<RouteChain>(*S.C);
-            const bool fits = (ways[i].turns ? C->shiftEnd(ways[i].target, ways[i].turns) : C->splitPush(ways[i].target, 0.4)) && C->solveFinely(all);
-            if (fits && C->now.flight < (1 - 1e-5) * S.C->now.flight) tries[i] = std::move(C);
+// A route that passes may have one next to it that arrives earlier, but that no change bit by bit leads to. So such changes are
+// tried, one kind after the other. First what saves fuel, because whole turns of a target moon pay with that.
+// (Not for trips of days, where a round more takes too long.)
+class Refiner {
+public:
+    Refiner(const World& w, Solved& S, const BodySum& all, Checked& check) : w(w), t(S.C->trip), S(S), all(all), check(check) {}
+
+    void run() {
+        splitPushes();
+        passOnTheWayOut();
+        passOne(true, calmed());
+        leaveOtherTurns();
+        arriveTurnsSooner();
+    }
+
+private:
+    enum What { kPushes, kMoon, kTurns };
+    struct Change { What what; bool target; int turns = 0; RouteChain::MoonPass pass = {}; };
+
+    // The push at the start, or the brake at the target, in two and then in three. (A fourth brings next to nothing.)
+    void splitPushes() {
+        std::vector<Change> open = { { kPushes, false }, { kPushes, true } };
+        while (!open.empty()) {
+            keepBest(open, *S.C);
+            for (int i = (int)open.size() - 1; i >= 0; i--) if (!good[i] || S.C->rounds[open[i].target] > 1) open.erase(open.begin() + i);
+        }
+    }
+
+    // A slingshot at a big moon of the start planet. It saves up to 80 m/s. A target moon is in the right place only once in each of
+    // its turns, and that may not pay for one turn less, but nearly. So first for the route that arrives a turn earlier and lacks
+    // fuel.
+    void passOnTheWayOut() {
+        if (std::none_of(t.nearMoons.begin(), t.nearMoons.end(), [&](int m) { return parentOf(m) == t.from; })) return;
+        if (isMoon(t.to)) {
+            arriveTurnsSooner();
+            const RouteChain bare = *S.C;
+            for (;;) {
+                RouteChain next = bare;
+                next.latest = S.arrival();
+                next.shiftEnd(true, (int)lround((S.arrival() - bare.now.arrival) / bare.turnOf(t.to, S.arrival())) - 1);
+                next.solveChange(all);
+                if (next.now.total() - t.maxTotal > 100e-6 || !next.calmDown() || !passOne(false, next)) break;
+                arriveTurnsSooner();
+            }
+            if (S.C->legs() > bare.legs()) return;
+        }
+        passOne(false, calmed());
+    }
+
+    // Leaving a start moon some turns earlier or later.
+    void leaveOtherTurns() {
+        std::vector<Change> open;
+        if (isMoon(t.from)) open = { { kTurns, false, 1 }, { kTurns, false, -1 } };
+        while (!open.empty()) {
+            const int taken = keepBest(open, *S.C);
+            for (int i = (int)open.size() - 1; i >= 0; i--) {
+                if (i == taken) open[i].turns *= 2;
+                else if (!good[i] && abs(open[i].turns) > 1) open[i].turns /= 2;
+                else if (!good[i]) open.erase(open.begin() + i);
+            }
+        }
+    }
+
+    // Arriving some turns earlier of the target moon, or of the moon that is passed before the brake: several numbers at once,
+    // but not more than 2% of the flight.
+    void arriveTurnsSooner() {
+        int tooMany = S.C->moonAt(true) >= 0 && S.arrival() != noSooner ? 1000 : 0;   // so many are known not to fit
+        while (tooMany > 1) {
+            std::vector<Change> turns;
+            const double turn = S.C->turnOf(S.C->moonAt(true), S.arrival());
+            for (int n : { 1, 2, 3, 4, 8 }) if (n < tooMany && (n == 1 || n * turn < 0.02 * S.C->now.flight) && (n != 3 || tooMany == 4)) turns.push_back({ kTurns, true, -n });
+            const int taken = keepBest(turns, *S.C), n = taken < 0 ? 0 : -turns[taken].turns;
+            for (size_t i = 0; i < turns.size(); i++) if (!good[i] && -turns[i].turns > n) tooMany = std::min(tooMany, -turns[i].turns);
+            tooMany -= n;
+        }
+        noSooner = S.arrival();
+    }
+
+    // The route now, but closed in the pull that its changes are solved in first.
+    RouteChain calmed() const {
+        RouteChain C = *S.C;
+        return C.calmDown() ? C : *S.C;
+    }
+
+    // A slingshot at a big moon of the start planet on the way out, or of the target planet on the way in, at one of the dates that
+    // hardly take more fuel than there is. (Those guesses are up to 50 m/s too high.)
+    bool passOne(bool target, const RouteChain& from) {
+        const double lacks = fmax(0.0, 1e6 * (from.now.total() - t.maxTotal));
+        std::vector<Change> dates;
+        for (int m : t.nearMoons) if (parentOf(m) == (target ? t.to : t.from))
+            for (const auto& p : from.moonPasses(target, m)) if (p.costs + lacks < 60) dates.push_back({ kMoon, target, 0, p });
+        std::sort(dates.begin(), dates.end(), [&](const Change& a, const Change& b) { return target ? a.pass.low < b.pass.low : a.pass.costs < b.pass.costs; });
+        for (size_t i = 0, atOnce = target ? 6 : 12; i < dates.size(); i += atOnce) {
+            const std::vector<Change> some(dates.begin() + i, dates.begin() + std::min(i + atOnce, dates.size()));
+            if (keepBest(some, from) >= 0) return true;
+            if (!target) break;                            // (on the way out, later ones take more fuel)
+        }
+        return false;
+    }
+
+    // Tries all these changes of a route at once and keeps the one that arrives first, if that is earlier than now and it passes
+    // its check. Returns which one, or -1.
+    int keepBest(const std::vector<Change>& changes, const RouteChain& from) {
+        const int n = (int)changes.size();
+        // Where a target moon has to be there, the date hardly moves, and the fuel that a change saves shows only as minutes.
+        const double least = (S.C->moonAt(true) >= 0 ? 1e-6 : 1e-5) * S.C->now.flight;
+        std::vector<std::unique_ptr<RouteChain>> tries(n);
+        parallelFor(n, [&](int i) {
+            const Change& c = changes[i];
+            auto C = std::make_unique<RouteChain>(from);
+            C->latest = S.arrival() - (c.what == kTurns && c.target ? 0.3 * C->turnOf(C->moonAt(true), S.arrival()) : 0);   // (a later one is of no use)
+            if (c.what == kPushes && !C->splitPush(c.target, 0.4)) return;
+            if (c.what == kMoon) C->passMoon(c.target, c.pass);
+            if (c.what == kTurns) C->shiftEnd(c.target, c.turns);
+            if (C->solveChange(all) && C->now.arrival < S.arrival() - least) tries[i] = std::move(C);
         });
-        for (int i = 0; i < (int)ways.size(); i++) if (tries[i]) order.push_back(i);
-        std::sort(order.begin(), order.end(), [&](int a, int b) { return tries[a]->now.flight < tries[b]->now.flight; });
+        std::vector<int> order;
+        for (int i = 0; i < n; i++) if (tries[i]) order.push_back(i);
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return tries[a]->now.arrival < tries[b]->now.arrival; });
+        good.assign(n, 0);
         int taken = -1;
         for (int i : order) {
+            good[i] = 1;
+            if (taken >= 0) continue;
             Checked c = checkRoute(*tries[i]);
             for (int again = 0; again < 3 && c.over > 0 && tries[i]->spareFuel(c.over + 0.05e-6); again++) c = checkRoute(*tries[i]);
-            if (!c.wrong.empty() || tries[i]->now.flight >= S.C->now.flight) { tries[i] = nullptr; continue; }
-            S.C = std::move(tries[i]); S.days = S.C->now.flight / kDay; check = c;
+            if (!c.wrong.empty() || tries[i]->now.arrival >= S.arrival()) { good[i] = 0; continue; }
+            S.C = std::move(tries[i]);
+            S.C->latest = t.latest;
+            check = c;
             taken = i;
-            break;
         }
-        bool more = false;
-        for (int i = 0; i < (int)ways.size(); i++) {
-            Way& way = ways[i];
-            if (i == taken) {
-                const char* end = kBodyNames[way.target ? t.to : t.from];
-                const std::string what = way.turns ? fmt("%s %d turn%s of %s %s", way.target ? "the arrival" : "the start", abs(way.turns), abs(way.turns) > 1 ? "s" : "", end, way.turns < 0 ? "earlier" : "later")
-                                                   : fmt("the %s in two, one round between", way.target ? "brake" : "push at the start");
-                printf("  Shorter with %s: %.2f days\n", what.c_str(), S.days);
-                fflush(stdout);
-                if (way.turns) way.turns *= 2; else way.open = false;
-            } else if (way.open && !tries[i]) {
-                if (abs(way.turns) > 1) way.turns /= 2; else way.open = false;
-            }
-            more = more || way.open;
-        }
-        if (!more) return;
+        if (taken >= 0) tell(changes[taken]);
+        return taken;
     }
-}
 
-// The plans in full physics: all of them roughly, then the shortest ones finely until one passes its check. Sorts them, the
-// shortest first. Returns the one that passed, or -1.
+    void tell(const Change& c) const {
+        auto named = [](int moon) { return moon == kLastPlanet + 1 ? std::string("the Moon") : std::string(kBodyNames[moon]); };
+        std::string change = fmt("the %s in %s", c.target ? "brake" : "push at the start", S.C->rounds[c.target] > 1 ? "three" : "two");
+        if (c.what == kMoon) change = fmt("a slingshot at %s on the way %s", named(c.pass.moon).c_str(), c.target ? "in" : "out");
+        if (c.what == kTurns) change = fmt("%s %d turn%s of %s %s", c.target ? "the arrival" : "the start", abs(c.turns), abs(c.turns) > 1 ? "s" : "", named(S.C->moonAt(c.target)).c_str(), c.turns < 0 ? "earlier" : "later");
+        printf("  %-34s %s, with %s\n", S.C->name().c_str(), arrivalOf(w, S).c_str(), change.c_str());
+        fflush(stdout);
+    }
+
+    const World& w;
+    const Trip& t;
+    Solved& S;
+    const BodySum& all;
+    Checked& check;
+    std::vector<char> good;                                // which of the changes tried last gave an earlier arrival
+    double noSooner = 0;                                   // the arrival for which one turn of the target moon less is known not to fit
+};
+
+// The plans in full physics: all of them roughly, then the earliest ones finely, two to four at once, until one passes its check.
+// Sorts them, the earliest arrival first. Returns the one that is kept, or -1.
 int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<Solved>& solved, Checked& check, bool quiet = false) {
+    constexpr int kTogether = 4;
     std::mutex talk;
-    auto tell = [&](const Solved& S, const char* what) {
+    auto tell = [&](const Solved& S) {
         if (quiet) return;
         std::lock_guard<std::mutex> one(talk);
-        printf("  %-34s %s\n", S.C->name().c_str(), S.stage == kNo ? S.note.c_str() : fmt("%s%.2f days", what, S.days).c_str());
+        printf("  %-34s %s\n", S.C->name().c_str(), S.stage == kNo ? S.note.c_str() : arrivalOf(w, S).c_str());
         fflush(stdout);
     };
     // As flown, the longer routes take some cm/s more than the solver sees: those are left over from the start.
@@ -488,71 +613,93 @@ int solvePlans(const World& w, const Trip& t, const BodySum& calm, std::vector<S
         begin(S, spare ? S.plan->instead[0] : *S.plan, 0.1e-6);
         return S.C->solveRoughly(spare ? 20e-6 : 10e-6) && (!finely || S.C->solveFinely(*w.force));
     };
-    auto solve = [&](Solved& S, bool finely) { return (finely ? S.C->solveFinely(*w.force) : S.C->solveRoughly()) || second(S, finely); };
+    // A moon as the target is at the right place only once in each of its turns. Where the fuel just misses for the turn of the
+    // plan, a later one takes less: the first of those that fits.
+    auto later = [&](Solved& S, const RouteChain& rough) {
+        const int turns[] = { 1, 2, 3, 4, 6, 8 };
+        std::unique_ptr<RouteChain> tries[6];
+        if (!isMoon(t.to) || S.days() < 50) return false;
+        const int k = firstThatPasses(6, 3, [&](int i) {
+            tries[i] = std::make_unique<RouteChain>(rough);
+            return tries[i]->shiftEnd(true, turns[i]) && tries[i]->solveFinely(*w.force);
+        });
+        if (k < 0) return false;
+        S.C = std::move(tries[k]);
+        return true;
+    };
+    auto solve = [&](Solved& S, bool finely) {
+        if (!finely) return S.C->solveRoughly() || second(S, false);
+        const RouteChain rough = *S.C;
+        return S.C->solveFinely(*w.force) || later(S, rough) || second(S, true);
+    };
     parallelFor((int)solved.size(), [&](int k) {
         Solved& S = solved[k];
         begin(S, *S.plan, 0.03e-6);
         S.stage = solve(S, false) ? kRough : kNo;
-        S.days = S.C->now.flight / kDay;
         S.note = S.stage == kNo ? whyNot(*S.C) : "(not worked out further)";
-        tell(S, "about ");
+        tell(S);
     });
-    auto shorter = [](const Solved& a, const Solved& b) { return (a.stage == kNo) != (b.stage == kNo) ? b.stage == kNo : a.days < b.days; };
-    std::stable_sort(solved.begin(), solved.end(), shorter);
-    for (int from = 0; from < (int)solved.size(); from += 2) {
-        const int to = std::min(from + 2, (int)solved.size());
+    auto sooner = [](const Solved& a, const Solved& b) { return (a.stage == kNo) != (b.stage == kNo) ? b.stage == kNo : a.arrival() < b.arrival(); };
+    std::stable_sort(solved.begin(), solved.end(), sooner);
+    // Where one passes, another one may still be the earliest after the changes of Refiner: so it gets them too, if it is there
+    // hardly later. Not if it is the same route some turns of a moon later: those are among the changes.
+    auto hardlyLater = [&](const Solved& S, const Solved& first) {
+        return !quiet && S.stage != kNo && S.arrival() < first.arrival() + 0.01 * first.C->now.flight && !((isMoon(t.from) || isMoon(t.to)) && S.C->body == first.C->body);
+    };
+    int kept = -1;
+    for (int from = 0, to; kept < 0 && from < (int)solved.size(); from = to) {
+        to = std::min(from + 2, (int)solved.size());
+        while (to < std::min(from + kTogether, (int)solved.size()) && hardlyLater(solved[to], solved[from])) to++;
         parallelFor(to - from, [&](int i) {
             Solved& S = solved[from + i];
             if (S.stage != kRough) return;
             S.stage = solve(S, true) ? kFine : kNo;
-            S.days = S.C->now.flight / kDay;
             S.note = S.stage == kNo ? whyNot(*S.C) : "";
-            tell(S, "");
+            tell(S);
         });
-        std::stable_sort(solved.begin() + from, solved.begin() + to, shorter);
+        std::stable_sort(solved.begin() + from, solved.begin() + to, sooner);
+        Checked checks[kTogether];
         for (int k = from; k < to; k++) {
             Solved& S = solved[k];
-            if (S.stage != kFine) continue;
+            if (S.stage != kFine || (solved[from].stage == kPassed && k > from && !hardlyLater(S, solved[from]))) continue;
             if (!quiet) printf("  Straight flight and check: %s...\n", S.C->name().c_str());
-            check = checkRoute(*S.C);
-            if (check.wrong.empty()) {
-                if (!quiet) refine(S, *w.force, check);
-                S.stage = kKept; S.note = "PASS, kept";
-                return k;
-            }
-            // Only a little too much fuel: again with that much to spare, unless another one is the shorter one then.
-            if (check.over > 0 && S.again < 3 && S.C->spareFuel(check.over + 0.05e-6)) {
+            const Checked& c = checks[k - from] = checkRoute(*S.C);
+            if (c.wrong.empty()) { S.stage = kPassed; S.note = "PASS"; continue; }
+            // Only a little too much fuel: again with that much to spare, unless another one is the earlier one then.
+            if (c.over > 0 && S.again < 3 && S.C->spareFuel(c.over + 0.05e-6)) {
                 S.again++;
-                S.days = S.C->now.flight / kDay;
-                if (!quiet) printf("  It takes %.3f m/s too much as flown; solved again with that to spare: %.2f days\n", 1e6 * check.over, S.days);
-                std::stable_sort(solved.begin() + k, solved.begin() + to, shorter);
+                if (!quiet) printf("  It takes %.3f m/s too much as flown; solved again with that to spare: %s\n", 1e6 * c.over, arrivalOf(w, S).c_str());
+                std::stable_sort(solved.begin() + k, solved.begin() + to, sooner);
                 k--;
                 continue;
             }
-            const std::string wrong = check.wrong[0];
-            const bool orbitFails = check.orbitFails;
+            const std::string wrong = c.wrong[0];
             // Into a moon whose pull saves fuel: past it at a safe height, as one more slingshot.
-            if (check.one.nearestAlt <= 0 && check.one.nearest >= 0 && S.again < 3 && S.C->addPass(check.one.track, check.one.nearest)) {
+            if (c.one.nearestAlt <= 0 && c.one.nearest >= 0 && S.again < 3 && S.C->addPass(c.one.track, c.one.nearest)) {
                 S.again++;
                 if (S.C->solveFinely(*w.force)) {
-                    S.days = S.C->now.flight / kDay;
-                    if (!quiet) printf("  It fails: %s. Led past it: %.2f days\n", wrong.c_str(), S.days);
-                    std::stable_sort(solved.begin() + k, solved.begin() + to, shorter);
+                    if (!quiet) printf("  It fails: %s. Led past it: %s\n", wrong.c_str(), arrivalOf(w, S).c_str());
+                    std::stable_sort(solved.begin() + k, solved.begin() + to, sooner);
                     k--;
                     continue;
                 }
             }
             if (second(S, true)) {
-                S.days = S.C->now.flight / kDay;
-                if (!quiet) printf("  It fails: %s. Again with some fuel to spare: %.2f days\n", wrong.c_str(), S.days);
-                std::stable_sort(solved.begin() + k, solved.begin() + to, shorter);
+                if (!quiet) printf("  It fails: %s. Again with some fuel to spare: %s\n", wrong.c_str(), arrivalOf(w, S).c_str());
+                std::stable_sort(solved.begin() + k, solved.begin() + to, sooner);
                 k--;
                 continue;
             }
-            S.stage = kFailed; S.note = "FAIL: " + wrong; S.orbitFails = orbitFails;
+            S.stage = kFailed; S.note = "FAIL: " + wrong; S.orbitFails = c.orbitFails;
         }
+        if (!quiet) parallelFor(to - from, [&](int i) { if (solved[from + i].stage == kPassed && solved[from + i].days() > 50) Refiner(w, solved[from + i], *w.force, checks[i]).run(); });
+        for (int k = from; k < to; k++) if (solved[k].stage == kPassed && (kept < 0 || solved[k].arrival() < solved[kept].arrival())) kept = k;
+        if (kept >= 0) check = std::move(checks[kept - from]);
     }
-    return -1;
+    if (kept < 0) return -1;
+    solved[kept].note = "PASS, kept";
+    std::rotate(solved.begin(), solved.begin() + kept, solved.begin() + kept + 1);
+    return 0;
 }
 
 // Why no route was found: the closest plan against the limits, and what would be enough, found by searching again: first
@@ -624,7 +771,7 @@ void explainFailure(const World& w, const TripRequest& request, const Trip& t, c
             Checked check;
             const int kept = solvePlans(w, more, calm, flown, check, true);
             enough = kept >= 0;
-            if (enough) printf("    s.trip.maxSlingshots = %d   (now %d)  %s, %.*f days\n  is enough: this route passed its check.\n", n, t.maxPasses, flown[kept].C->name().c_str(), decimals(t), flown[kept].days);
+            if (enough) printf("    s.trip.maxSlingshots = %d   (now %d)  %s, %s\n  is enough: this route passed its check.\n", n, t.maxPasses, flown[kept].C->name().c_str(), arrivalOf(w, flown[kept]).c_str());
             else printf("    %d: no route\n", n);
             fflush(stdout);
         }
@@ -687,11 +834,8 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
     Trip t = request.trip;
     t.bodies = &bodies;
     t.leaveTo = w.timeOf(request.windowTo);
-    // Before the first frame of the bodies file there is nothing to fly by, and the solver needs some room to move a departure.
-    const double opens = w.timeOf(request.windowFrom), first = fmax(3600.0, fmin(2 * kDay, 0.1 * (t.leaveTo - opens)));
-    t.leaveFrom = fmax(first, opens);
-    if (first - opens > 0.5 * kDay) printf("  The bodies file begins with the departure window: departures are searched from %s on\n", when(w, t, first).c_str());
-    t.latest = (w.eph.numFrames - 1) * w.eph.dt - (kDaysAfterArrival - 5) * kDay;
+    t.leaveFrom = fmax(0.0, w.timeOf(request.windowFrom)) + 60;   // (the solver keeps a date to half a minute)
+    t.latest = w.end() - (kDaysAfterArrival - 5) * kDay;
     const BodySum calm = calmForce(w, t);
     Report say;
 
@@ -708,8 +852,8 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
         if (!best.empty()) say("Best plans of the route finder (two-body arcs, instant pushes), %.0f s:\n", lap());
         for (int k : best) {
             const Plan& p = plans[k];
-            say("  %-34s leaves %s, %6.*f days, push %.2f, on the way %.2f, brake %.2f km/s%s\n", p.name().c_str(), when(w, t, p.nodes[0].t).c_str(), decimals(t), p.flight / kDay, p.push * 1e3,
-                p.middleSum * 1e3, p.brake * 1e3, p.over > 1e-6 ? fmt(", %.2f over the limits", p.over).c_str() : "");
+            say("  %-34s arrives %s, leaves %s, %6.*f days, push %.2f, on the way %.2f, brake %.2f km/s%s\n", p.name().c_str(), when(w, t, p.nodes.back().t).c_str(), when(w, t, p.nodes[0].t).c_str(),
+                decimals(t), p.flight / kDay, p.push * 1e3, p.middleSum * 1e3, p.brake * 1e3, p.over > 1e-6 ? fmt(", %.2f over the limits", p.over).c_str() : "");
         }
 
         // Full physics, unless a more stretched orbit can bring the plans within the limits first.
@@ -726,8 +870,8 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
                 const RouteChain::State& q = S.C->now;
                 say("  %-34s ", S.C->name().c_str());
                 if (S.stage == kNo) say("%s\n", S.note.c_str());
-                else say("leaves %s, %s%.*f days, push %.2f, on the way %.2f, brake %.2f km/s, arrives %s  %s\n", when(w, t, q.y[0]).c_str(), S.stage == kRough ? "about " : "",
-                         (S.stage == kRough ? 0 : 2) + decimals(t), S.days, q.push * 1e3, q.middle * 1e3, q.brake * 1e3, when(w, t, q.y[0] + q.flight).c_str(), S.note.c_str());
+                else say("arrives %s%s, leaves %s, %.*f days, push %.2f, on the way %.2f, brake %.2f km/s  %s\n", S.stage == kRough ? "about " : "", when(w, t, q.arrival).c_str(), when(w, t, q.y[0]).c_str(),
+                         (S.stage == kRough ? 0 : 2) + decimals(t), S.days(), q.push * 1e3, q.middle * 1e3, q.brake * 1e3, S.note.c_str());
             }
         }
         if (kept >= 0) break;
@@ -747,7 +891,8 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
     }
 
     const FlownRoute& r = check.one;
-    say("\n%s in %.3f days: %s (one straight flight, 29 bodies at 1.5PN, timed burns)\n", request.name.c_str(), r.flight() / kDay, solved[kept].C->name().c_str());
+    say("\n%s: in orbit on %s, %.3f days after leaving on %s\n  %s (one straight flight, 29 bodies at 1.5PN, timed burns)\n", request.name.c_str(), kst(w, r.cut.t).c_str(), r.flight() / kDay,
+        kst(w, r.start.t).c_str(), solved[kept].C->name().c_str());
     Describer(say, w, t, check).all();
     say("  check: PASS (%.0f s)\n", lap());
     std::vector<const RouteChain*> others;

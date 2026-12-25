@@ -59,16 +59,18 @@ bool writeEphemeris(const std::string& path, const EphKey& key, double frameDt, 
     return writeBodyFile(bodySidecar(path), frame0, note);
 }
 
-bool Ephemeris::load(const std::string& path, const double* h_mass, const double3* h_spin) {
+bool Ephemeris::load(const std::string& path, const double* h_mass, const double3* h_spin, double daysBefore) {
     std::ifstream in(path, std::ios::binary);
     if (!in) { printf("Could not open %s\n", path.c_str()); return false; }
     EphHeader hd;
     if (!readEphemerisHeader(in, path, hd)) return false;
     in.seekg(hd.dataOffset);
     int nb = hd.numBodies, nf = hd.numFrames;
-    numBodies = nb; numFrames = nf; dt = hd.dt;
-    pos.resize((size_t)nb * nf);
-    in.read((char*)pos.data(), pos.size() * sizeof(double3));
+    before = (int)ceil(daysBefore * 86400 / hd.dt);
+    numBodies = nb; numFrames = before + nf; dt = hd.dt; physicsFlags = hd.key.physicsFlags;
+    pos.resize((size_t)nb * numFrames);
+    if (before == 0) in.read((char*)pos.data(), pos.size() * sizeof(double3));
+    else for (int j = 0; j < nb; j++) in.read((char*)&pos[(size_t)j * numFrames + before], nf * sizeof(double3));
     if (!in) { printf("%s: file is truncated\n", path.c_str()); return false; }
     mass.assign(h_mass, h_mass + nb);
     spin.assign(h_spin, h_spin + nb);
@@ -78,7 +80,7 @@ bool Ephemeris::load(const std::string& path, const double* h_mass, const double
 
 FullEphem Ephemeris::view() const {
     FullEphem E;
-    E.pos = pos.data(); E.numBodies = numBodies; E.numFrames = numFrames; E.dt = dt;
+    E.pos = pos.data(); E.numBodies = numBodies; E.numFrames = numFrames; E.before = before; E.dt = dt;
     E.mass = mass.data(); E.spin = spin.data();
     return E;
 }
