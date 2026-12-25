@@ -114,12 +114,12 @@ template <class W> void sampleAll(const BodySum& B, double t, BodiesAt& out) {
     W::done();
 }
 
-// calculateRelativisticAccel for every body, then the sum in body order.
+// calculateRelativisticAccel for every body and oblateJ2Accel for the flattened ones, then the sum in body order.
 template <class W> double3 accelAll(const BodySum& B, const BodiesAt& b, double3 r1, double3 v1, double* tau2) {
     const double c2 = C_SPEED * C_SPEED;
     const W X = W::all(r1.x), Y = W::all(r1.y), Z = W::all(r1.z), VX = W::all(v1.x), VY = W::all(v1.y), VZ = W::all(v1.z);
     const W C2 = W::all(c2), one = W::all(1.0), four = W::all(4.0), three = W::all(3.0), soft = W::all(1e-6), LT0 = W::all(2.0 * G_CONST / c2);
-    alignas(64) double ax[kBodySlots], ay[kBodySlots], az[kBodySlots];
+    alignas(64) double ax[kBodySlots], ay[kBodySlots], az[kBodySlots], jx[kBodySlots], jy[kBodySlots], jz[kBodySlots];
     W least = W::all(1e300);
     for (int j = 0; j < B.slots; j += W::N) {
         const W x = X - W::load(b.px + j), y = Y - W::load(b.py + j), z = Z - W::load(b.pz + j);
@@ -141,6 +141,14 @@ template <class W> double3 accelAll(const BodySum& B, const BodiesAt& b, double3
         (M * y + K * (A * y + Q * v) + W::keepIf(L1 * (z * u - x * w), spin) + W::keepIf(LT * (w * sx - u * sz), spin)).store(ay + j);
         (M * z + K * (A * z + Q * w) + W::keepIf(L1 * (x * v - y * u), spin) + W::keepIf(LT * (u * sy - v * sx), spin)).store(az + j);
         if (tau2) least = W::least(least, rr * W::root(rr) / gm);
+        if (j < B.flatEnd) {
+            const W kx = W::load(B.c.kx + j), ky = W::load(B.c.ky + j), kz = W::load(B.c.kz + j);
+            const W up = x * kx + y * ky + z * kz;
+            const W f = W::load(B.c.flat + j) / (rr * rr * W::root(rr)), g = W::all(5.0) * up * up / rr - one, h = W::all(2.0) * up;
+            (f * (g * x - h * kx)).store(jx + j);
+            (f * (g * y - h * ky)).store(jy + j);
+            (f * (g * z - h * kz)).store(jz + j);
+        }
     }
     if (tau2) {
         alignas(64) double m[W::N];
@@ -153,7 +161,7 @@ template <class W> double3 accelAll(const BodySum& B, const BodiesAt& b, double3
     double3 a = make_double3(0, 0, 0);
     for (int j = 0; j < B.numBodies; j++) {
         a.x += ax[j]; a.y += ay[j]; a.z += az[j];
-        if (j == B.j2Body) a += oblateJ2Accel(r1 - b.pos(j), B.j2Pole, B.c.gm[j], SATURN_J2, SATURN_J2_R);
+        if (B.c.flat[j] != 0) { a.x += jx[j]; a.y += jy[j]; a.z += jz[j]; }
     }
     return a;
 }
@@ -171,6 +179,7 @@ static const double kFarAway = 1e30, kNoMass = 1e-30;
 
 void BodySum::setMass(int j, double gm) {
     c.gm[j] = gm; c.negGm[j] = -gm; c.fourGm[j] = 4.0 * gm;
+    c.flat[j] = 1.5 * flat[j].J2 * gm * flat[j].R * flat[j].R;
 }
 
 // Everything but the table: the sizes are known, mass and spin have numBodies entries.
@@ -201,8 +210,14 @@ template <class PositionOf> static void fillTable(const BodySum& B, const Positi
     });
 }
 
-BodySum::BodySum(const FullEphem& E, int j2, double3 pole, int level)
-    : full(E), numBodies(E.numBodies), numFrames(E.numFrames), dt(E.dt), j2Body(j2), j2Pole(pole) {
+BodySum::BodySum(const FullEphem& E, int flags, int level) : full(E), numBodies(E.numBodies), numFrames(E.numFrames), dt(E.dt) {
+    for (int k = 0; k < kFlattened; k++) if (isFlat(flags, k)) {
+        const Flattened f = flattened(k);
+        const double3 pole = (1 / sqrt(dot(E.spin[f.body], E.spin[f.body]))) * E.spin[f.body];
+        flat[f.body] = { f.J2, f.R, pole };
+        c.kx[f.body] = pole.x; c.ky[f.body] = pole.y; c.kz[f.body] = pole.z;
+        flatEnd = f.body + 1;
+    }
     setUp(E.mass, E.spin, level);
     fillTable(*this, [&](int j, size_t i) { return E.pos[(size_t)j * E.numFrames + i]; });
 }

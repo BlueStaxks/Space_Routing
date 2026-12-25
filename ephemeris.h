@@ -16,7 +16,7 @@ constexpr int kEphMagic = 0x31485045;   // "EPH1" in the file's first four bytes
 struct EphKey {
     double startJD = 0;              // TDB Julian date of frame 0
     double integrationDt = 10;       // s
-    int physicsFlags = 0;            // 1: Saturn's flattening (J2)
+    int physicsFlags = 0;            // force_model.cuh: which planets are flattened
     int reserved = 0;
     unsigned long long sourceHash = 0;  // FNV-1a of the starting states, masses, spins and epoch
     char built[32] = {};             // build time, local, "YYYY-MM-DD HH:MM"

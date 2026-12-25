@@ -111,17 +111,16 @@ int checkMercury(std::string& report) {
 // ---------------------------------------------------------------------------
 // Random ship states near and far from every body, at stored frames, between them and at both ends of
 // the file. Every body's sampled state, the pull and the step rule's r^3/GM from body_sum.h against the
-// plain force model (all bodies + Saturn's J2), compared bit by bit.
+// plain force model (all bodies, the flattened planets' J2), compared bit by bit.
 int checkBodySum(const Ephemeris& eph, std::string& report) {
     const FullEphem E = eph.view();
     const char* names[3] = { "scalar", "AVX2", "AVX-512" };
     const int samples = 200000;
-    const double3 pole = unit(E.spin[SATURN_ID]);
     const double tEnd = (E.numFrames - 1) * E.dt;
     report.clear();
     bool pass = true;
     for (int level = 0; level <= BodySum::bestLevel(); level++) {
-        const BodySum F(E, SATURN_ID, pole, level);
+        const BodySum F(E, kAllFlat, level);
         std::mt19937_64 rng(1);
         auto u = [&]() { return std::uniform_real_distribution<double>(0, 1)(rng); };
         BodiesAt b;
@@ -145,7 +144,10 @@ int checkBodySum(const Ephemeris& eph, std::string& report) {
                 const double3 q = b.pos(j), x = b.vel(j), d = r - p;
                 if (memcmp(&p, &q, sizeof p) || memcmp(&w, &x, sizeof w)) wrong[0]++;
                 a += calculateRelativisticAccel(r, v, p, w, E.mass[j], E.spin[j]);
-                if (j == SATURN_ID) a += oblateJ2Accel(d, pole, G_CONST * E.mass[j], SATURN_J2, SATURN_J2_R);
+                for (int k = 0; k < kFlattened; k++) {
+                    const Flattened f = flattened(k);
+                    if (j == f.body) a += oblateJ2Accel(d, unit(E.spin[j]), G_CONST * E.mass[j], f.J2, f.R);
+                }
                 const double r2 = dot(d, d);
                 tau2 = fmin(tau2, r2 * sqrt(r2) / (G_CONST * E.mass[j]));
             }

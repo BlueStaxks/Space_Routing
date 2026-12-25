@@ -43,14 +43,28 @@ HD inline double3 calculateRelativisticAccel(double3 p1, double3 v1, double3 p2,
     return t.newton + t.pn1 + t.lt1 + t.lt2;
 }
 
-// Saturn's flattening, J2 term only (approximation: no higher zonal terms, no other planet's flattening).
-// J2 = 16290.573e-6 at reference radius 60330 km: Iess et al. 2019, Science 364, eaat2965 (Cassini Grand
-// Finale gravity field). Pull on a body at r = body - Saturn, pole unit vector k (Saturn's spin axis):
+// The flattening of the planets that turn fast: the J2 term only (approximation: no higher terms). J2 belongs to its reference
+// radius R.
+//   Earth    EGM2008 (Pavlis et al. 2012)
+//   Mars     MRO110B2 (Konopliv et al. 2011), normalized C20 = -8.750219729e-4
+//   Jupiter  Juno (Durante et al. 2020)
+//   Saturn   Cassini Grand Finale (Iess et al. 2019, Science 364, eaat2965)
+//   Uranus   ring occultations (French et al. 2024)
+//   Neptune  regular moons (Brozovic et al. 2020)
+struct Flattened { int body; double J2, R; };   // R in Mm
+constexpr int kFlattened = 6;
+HD constexpr Flattened flattened(int k) {
+    return k == 0 ? Flattened{ 3, 1082.6262e-6, 6.3781363 } : k == 1 ? Flattened{ 4, 1956.6086e-6, 3.396 } : k == 2 ? Flattened{ 5, 14696.5735e-6, 71.492 }
+         : k == 3 ? Flattened{ 6, 16290.573e-6, 60.330 } : k == 4 ? Flattened{ 7, 3510.561e-6, 25.559 } : Flattened{ 8, 3409.138e-6, 25.225 };
+}
+// physicsFlags of the bodies files.
+constexpr int kSaturnFlat = 1;                  // Saturn's flattening alone (files before 2026-12-25)
+constexpr int kAllFlat = 2;                     // that of all six
+HD constexpr bool isFlat(int flags, int k) { return (flags & kAllFlat) || ((flags & kSaturnFlat) && flattened(k).body == 6); }
+
+// Pull on a body at r = body - planet, pole unit vector k (the planet's spin axis):
 //   a = (3 J2 GM R^2 / (2 r^5)) * [ (5 z^2 / r^2 - 1) r - 2 z k ],   z = r . k
-// Saturn feels the equal and opposite force (mass-weighted).
-#define SATURN_ID 6
-constexpr double SATURN_J2 = 16290.573e-6;
-constexpr double SATURN_J2_R = 60.330;          // Mm
+// The planet feels the equal and opposite force (mass-weighted).
 HD inline double3 oblateJ2Accel(double3 r, double3 k, double GM, double J2, double R) {
     double r2 = dot(r, r), rr = sqrt(r2);
     double z = dot(r, k);

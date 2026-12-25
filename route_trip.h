@@ -21,6 +21,10 @@ extern const char* const kBodyNames[NUM_BODIES];
 int bodyByName(const std::string& name);      // any case; -1 if there is none
 int parentOf(int body);                       // a moon's planet, a planet's Sun
 inline bool isMoon(int body) { return body > kLastPlanet; }
+// The giant planets are flattened. Their radius at the equator, where the air pressure is that of Earth's ground (IAU), Mm: Saturn's
+// is 2000 km more than its mean radius.
+inline bool isGiant(int body) { return body >= 5 && body <= kLastPlanet; }
+constexpr double kGiantEquator[4] = { 71.492, 60.268, 25.559, 24.764 };
 inline int planetOf(int body) { return isMoon(body) ? parentOf(body) : body; }
 // What a flight between two bodies goes around: the Sun, or the planet they both belong to.
 inline int centreOf(int from, int to) { return planetOf(from) == planetOf(to) ? planetOf(from) : kSunId; }
@@ -39,15 +43,16 @@ struct Trip {
     std::vector<int> passBodies;              // planets that may be used for slingshots (a moon's own planet as well); around a planet: its moons
     int minPasses = 0, maxPasses = 3;         // slingshots, a moon's own planet included
     std::vector<int> nearMoons;               // the big moons of the start and the target: one of each may be passed as well, on top of maxPasses
-    double passAltitude = 0.3;                // lowest slingshot above a rocky planet; giants: 3% of their radius if that is more
+    double passAltitude = 0.3;                // lowest slingshot above a rocky planet or a moon; giants: 3% of their radius if that is more
     const BodySet* bodies = nullptr;
 
     bool aroundPlanet() const { return centre != kSunId; }
     // The body that goes around the centre with this end of the trip: a moon's planet, or around a planet the moon itself.
     int carrier(int body) const { return aroundPlanet() ? body : planetOf(body); }
     double gm(int body) const { return G_CONST * bodies->mass[body]; }
-    double radius(int body) const { return bodies->radius[body]; }
-    double lowestPass(int body) const { return radius(body) + (body >= 5 && body <= kLastPlanet ? fmax(passAltitude, 0.03 * radius(body)) : passAltitude); }
+    // What heights are measured from: the mean radius, but the equator's of a giant planet.
+    double radius(int body) const { return isGiant(body) ? kGiantEquator[body - 5] : bodies->radius[body]; }
+    double lowestPass(int body) const { return radius(body) + (isGiant(body) ? fmax(passAltitude, 0.03 * radius(body)) : passAltitude); }
     // How far around a planet its pull rules, not the Sun's (its Hill radius), where it is `away` from the Sun.
     double hill(int planet, double away) const { return away * cbrt(gm(planet) / (3 * gm(centre))); }
     // Speed at the low point of the start or target orbit.

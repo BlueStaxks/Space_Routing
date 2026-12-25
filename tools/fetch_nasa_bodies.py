@@ -118,7 +118,8 @@ def pole(k, body, jd):
     ang = k.get(f"BODY{bary}_NUT_PREC_ANGLES")
     na, nd = k.get(f"BODY{body}_NUT_PREC_RA"), k.get(f"BODY{body}_NUT_PREC_DEC")
     if ang and (na or nd):
-        th = [math.radians(ang[2 * i] + ang[2 * i + 1] * T) for i in range(len(ang) // 2)]
+        n = int(k.get(f"BODY{bary}_MAX_PHASE_DEGREE", [1])[0]) + 1   # numbers per angle (Mars: 3)
+        th = [math.radians(sum(c * T ** p for p, c in enumerate(ang[n * i:n * i + n]))) for i in range(len(ang) // n)]
         if na: a += sum(c * math.sin(th[i]) for i, c in enumerate(na) if i < len(th))
         if nd: de += sum(c * math.cos(th[i]) for i, c in enumerate(nd) if i < len(th))
     a, de = math.radians(a), math.radians(de)

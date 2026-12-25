@@ -26,9 +26,8 @@ class BodySum {
 public:
     // Instruction sets: 0 plain scalar code, 1 AVX2, 2 AVX-512.
     static int bestLevel();   // the widest this processor runs
-    // Every body of E. j2Body: the body whose flattening is added (Saturn, with its pole), or -1 for none.
-    // E's arrays must outlive this object.
-    BodySum(const FullEphem& E, int j2Body = -1, double3 j2Pole = { 0, 0, 0 }, int level = bestLevel());
+    // Every body of E, with the planets' flattening that `flags` names (force_model.cuh). E's arrays must outlive this object.
+    BodySum(const FullEphem& E, int flags = 0, int level = bestLevel());
     // The pulls alone, without a table: the caller fills BodiesAt itself (bodies_cpu.cpp), sample() is not used.
     BodySum(const double* mass, const double3* spin, int numBodies, int level = bestLevel());
 
@@ -49,12 +48,14 @@ public:
     struct alignas(64) Constants {
         double gm[kBodySlots], negGm[kBodySlots], fourGm[kBodySlots];
         double sx[kBodySlots], sy[kBodySlots], sz[kBodySlots], hasSpin[kBodySlots];
+        double flat[kBodySlots], kx[kBodySlots], ky[kBodySlots], kz[kBodySlots];   // 1.5 J2 GM R^2 and the pole, 0: a point
     } c = {};
     int numBodies = 0, slots = 0;                // slots: numBodies, padded
     int numFrames = 0;
     double dt = 0;
-    int j2Body = -1;
-    double3 j2Pole = { 0, 0, 0 };
+    // The flattened planets, by body.
+    struct Flat { double J2 = 0, R = 0; double3 pole = { 0, 0, 0 }; } flat[kBodySlots];   // J2 = 0: a point
+    int flatEnd = 0;                             // they are among the first so many
 
 private:
     void setUp(const double* mass, const double3* spin, int level);

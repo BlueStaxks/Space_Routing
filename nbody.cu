@@ -7,16 +7,20 @@
 // =====================================================================
 // MAIN: N-Body Physics Kernel
 // =====================================================================
-// Saturn's flattening on body i (flags & 1): the J2 pull on every other body, and on Saturn the
+// The planets' flattening on body i: the J2 pull of each on every other body, and on the planet the
 // equal and opposite reaction of all of them.
-__device__ inline double3 saturnJ2(int i, const double* px, const double* py, const double* pz, const double* m, double3 k) {
+__device__ inline double3 flatPull(int i, const double* px, const double* py, const double* pz, const double* m, const double3* pole, int flags) {
     double3 a = make_double3(0, 0, 0);
-    const double GM = G_CONST * m[SATURN_ID];
-    double3 ps = make_double3(px[SATURN_ID], py[SATURN_ID], pz[SATURN_ID]);
-    if (i != SATURN_ID) return oblateJ2Accel(make_double3(px[i], py[i], pz[i]) - ps, k, GM, SATURN_J2, SATURN_J2_R);
-    for (int j = 0; j < NUM_BODIES; j++) {
-        if (j == SATURN_ID) continue;
-        a -= (m[j] / m[SATURN_ID]) * oblateJ2Accel(make_double3(px[j], py[j], pz[j]) - ps, k, GM, SATURN_J2, SATURN_J2_R);
+    for (int k = 0; k < kFlattened; k++) {
+        if (!isFlat(flags, k)) continue;
+        const Flattened f = flattened(k);
+        const double GM = G_CONST * m[f.body];
+        const double3 p = make_double3(px[f.body], py[f.body], pz[f.body]);
+        if (i != f.body) { a += oblateJ2Accel(make_double3(px[i], py[i], pz[i]) - p, pole[k], GM, f.J2, f.R); continue; }
+        for (int j = 0; j < NUM_BODIES; j++) {
+            if (j == f.body) continue;
+            a -= (m[j] / m[f.body]) * oblateJ2Accel(make_double3(px[j], py[j], pz[j]) - p, pole[k], GM, f.J2, f.R);
+        }
     }
     return a;
 }
@@ -39,8 +43,12 @@ __global__ void physicsKernel(double3* pos, double3* vel, double* mass, double3*
     s_spinX[i] = spin[i].x; s_spinY[i] = spin[i].y; s_spinZ[i] = spin[i].z;
     s_mass[i] = mass[i];
     __syncthreads();
-    double3 satPole = make_double3(s_spinX[SATURN_ID], s_spinY[SATURN_ID], s_spinZ[SATURN_ID]);
-    satPole = (1.0 / sqrt(dot(satPole, satPole))) * satPole;
+    double3 pole[kFlattened];
+    for (int k = 0; k < kFlattened; k++) {
+        const int p = flattened(k).body;
+        pole[k] = make_double3(s_spinX[p], s_spinY[p], s_spinZ[p]);
+        pole[k] = (1.0 / sqrt(dot(pole[k], pole[k]))) * pole[k];
+    }
 
     for (int step = 0; step < subSteps; step++) {
 
@@ -67,7 +75,7 @@ __global__ void physicsKernel(double3* pos, double3* vel, double* mass, double3*
             accel.y += bodyAccel.y;
             accel.z += bodyAccel.z;
         }
-        if (flags & 1) accel += saturnJ2(i, s_posX, s_posY, s_posZ, s_mass, satPole);
+        accel += flatPull(i, s_posX, s_posY, s_posZ, s_mass, pole, flags);
 
         // ==========================================
         // STEP 2 & 3: Position, Half-Velocity, & Predictor
@@ -115,7 +123,7 @@ __global__ void physicsKernel(double3* pos, double3* vel, double* mass, double3*
             accelNext.y += bodyAccel.y;
             accelNext.z += bodyAccel.z;
         }
-        if (flags & 1) accelNext += saturnJ2(i, s_posX, s_posY, s_posZ, s_mass, satPole);
+        accelNext += flatPull(i, s_posX, s_posY, s_posZ, s_mass, pole, flags);
 
         // ==========================================
         // STEP 5: Complete Velocity Corrector
@@ -146,7 +154,7 @@ __global__ void physicsKernel(double3* pos, double3* vel, double* mass, double3*
 
 struct NBodyGpu {
     double3 *pos = nullptr, *vel = nullptr, *spin = nullptr, *hist = nullptr; double* mass = nullptr;
-    int flags = 0;   // 1: Saturn's flattening (J2)
+    int flags = 0;   // force_model.cuh: which planets are flattened
     NBodyGpu(const BodySet& b, const double3* p, const double3* v) {
         const int n = NUM_BODIES;
         cudaMalloc(&pos, n * sizeof(double3)); cudaMalloc(&vel, n * sizeof(double3));
@@ -179,6 +187,7 @@ struct NBodyGpu {
 
 bool runNBody(const BodySet& b, double3* pos, double3* vel, long long steps, double dt) {
     NBodyGpu g(b, pos, vel);
+    g.flags = kAllFlat;
     bool ok = g.advance(steps, dt);
     if (ok) g.get(pos, vel);
     else printf("CUDA error: %s\n", cudaGetErrorString(cudaGetLastError()));
@@ -196,7 +205,7 @@ bool generateEphemeris(const BodySet& b, double startDay, double days, double dt
 
     NBodyGpu g(b, b.pos, b.vel);
     g.flags = physicsFlags;
-    if (physicsFlags & 1) printf("Physics: Saturn's flattening (J2 %.6e, R %.0f km) on\n", SATURN_J2, SATURN_J2_R * 1e3);
+    for (int k = 0; k < kFlattened; k++) if (isFlat(physicsFlags, k)) printf("Physics: body %d is flattened (J2 %.6e, R %.0f km)\n", flattened(k).body, flattened(k).J2, flattened(k).R * 1e3);
     auto t0 = std::chrono::steady_clock::now();
     bool ok = g.advance(skipSteps, dt);
     auto t1 = std::chrono::steady_clock::now();

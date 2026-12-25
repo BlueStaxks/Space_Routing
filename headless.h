@@ -34,7 +34,7 @@ struct CliOptions {
     bool generate = false;    // --generate-ephemeris: write a new ephemeris (see nbody.cuh)
     double startDay = 0;      // --start-day D
     double days = 7;          // --days N
-    int saturnJ2 = 0;         // --saturn-j2: Saturn's flattening in --generate-ephemeris
+    int flat = 0;             // physicsFlags of --generate-ephemeris; --flattening: every planet's
     double frameStep = 10;    // --frame-step S: stored seconds per ephemeris frame (a multiple of the 10 s integration step)
     std::string genOut;       // --out FILE (must not exist outside out/)
     std::string bodies = "data/bodies_2026-01-01.txt";      // --bodies FILE|legacy: start data for --generate-ephemeris

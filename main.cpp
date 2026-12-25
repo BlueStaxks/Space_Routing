@@ -43,7 +43,7 @@ static RunSettings settings() {
     s.trip.slingshots = "auto";                             // "auto", "none", or the planets that may be used: "Venus,Earth" (at one planet: its moons)
     s.trip.minSlingshots = 0;                               // 1: only routes with a slingshot, even if a direct flight arrives earlier
     s.trip.maxSlingshots = 3;                               // 0 to 5; more take a little longer to search and may find an earlier route
-    s.trip.lowestPassKm = 300;                              // lowest slingshot altitude, km (Jupiter to Neptune: 3% of the radius if that is more)
+    s.trip.lowestPassKm = 300;                              // lowest slingshot altitude, km (Jupiter to Neptune: 3% of the equator's radius if that is more)
     s.trip.maxFlightYears = 0;                              // longest flight; 0 = worked out from the distance (at most 20)
     s.trip.effort = 1;                                      // 3 = the route finder tries three times as many routes
     s.trip.solve = 6;                                       // so many of its best plans are solved in full physics
@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
         if (!parent.empty()) std::filesystem::create_directories(parent);
         int every = (int)lround(cli.frameStep / 10.0);
         if (every < 1 || fabs(every * 10.0 - cli.frameStep) > 1e-9) { printf("--frame-step must be a multiple of 10 s\n"); return 2; }
-        return generateEphemeris(bodies, cli.startDay, cli.days, 10.0, cli.genOut.c_str(), every, cli.saturnJ2) ? 0 : 1;
+        return generateEphemeris(bodies, cli.startDay, cli.days, 10.0, cli.genOut.c_str(), every, cli.flat) ? 0 : 1;
     }
     return cli.headless ? runCheck(cli) : runWindowed(cli);
 }

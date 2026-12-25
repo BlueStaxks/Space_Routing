@@ -534,20 +534,22 @@ std::string Viewer::routeTitle() const {
                     " | departs " + minute(r.burn1Start) + ", arrives " + minute(r.burn2End) + fmt(" KST | flight %.1f d", r.flightHours / 24.0);
     auto orbit = [](double low, double high) { return high > low + 1 ? fmt("%.0f x %.0f", low, high) : fmt("%.0f", low); };
     s += " | orbits " + orbit(r.startLowKm, r.startHighKm) + " -> " + orbit(r.targetLowKm, r.targetHighKm) + " km";
-    s += fmt(" | push %.1f m/s", r.pushMs);
-    if (!r.wayBurns.empty()) s += fmt(" | %s %.1f m/s", r.wayBurns.size() > 1 ? "on the way" : "middle push", r.middleMs);
+    s += fmt(" | first burn %.1f m/s", r.pushMs);
+    if (!r.wayBurns.empty()) s += fmt(" | %s in between %.1f m/s", r.wayBurns.size() > 1 ? fmt("%d burns", (int)r.wayBurns.size()).c_str() : "one burn", r.middleMs);
     for (const auto& p : r.slingshots) s += fmt(" | %s pass %.1f km", kBodyNames[p.body], p.altKm);
-    s += fmt(" | brake %.1f m/s", r.brakeMs);
+    s += fmt(" | last burn %.1f m/s", r.brakeMs);
     if (!r.verified) s += " | CHECK FAILED";
     s += " | " + kst(pic.time) + clockText();
 
     const double t = pic.ship.at.sec;
-    auto burning = [&](const char* what, double from, double to) {
-        if (t >= from && t < to) s += fmt(" | BURNING %s, %.0f s left", what, ceil(to - t));
+    bool on = false;
+    auto burning = [&](const std::string& what, double from, double to) {
+        if (t >= from && t < to) { on = true; s += fmt(" | ENGINE ON: %s, %.0f s left", what.c_str(), ceil(to - t)); }
     };
-    burning("push", r.burn1Start, r.burn1End);
-    burning("brake", r.burn2Start, r.burn2End);
-    for (const auto& b : r.wayBurns) burning(b.body < 0 ? "middle push" : "at the slingshot", b.start, b.end);
+    burning("first burn", r.burn1Start, r.burn1End);
+    burning("last burn", r.burn2Start, r.burn2End);
+    for (const auto& b : r.wayBurns) burning(b.body < 0 ? "burn far out" : std::string("burn at ") + kBodyNames[b.body], b.start, b.end);
+    if (!on && t >= r.burn1Start && t < r.burn2End) s += " | ENGINE OFF";
     if (r.inOrbitT > 0 && t >= r.inOrbitT && r.parkedDays > 0) {
         std::string target = kBodyNames[r.to];
         for (char& c : target) c = (char)toupper((unsigned char)c);

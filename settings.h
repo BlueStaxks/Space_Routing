@@ -15,7 +15,7 @@ struct TripSettings {
     std::string departureWindow = "2027-01-01,2027-12-31";   // UTC dates
     std::string slingshots = "auto";    // "auto", "none", or the planets that may be used: "Venus,Earth"
     int minSlingshots = 0, maxSlingshots = 3;
-    double lowestPassKm = 300;          // lowest slingshot (Jupiter to Neptune: 3% of the radius if that is more)
+    double lowestPassKm = 300;          // lowest slingshot (Jupiter to Neptune: 3% of the equator's radius if that is more)
     double maxFlightYears = 0;          // 0: worked out from the distance
     double effort = 1;                  // of the route finder: 3 tries three times as many routes
     int solve = 6;                      // so many of its best plans are solved in full physics
