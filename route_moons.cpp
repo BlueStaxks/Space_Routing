@@ -391,7 +391,7 @@ std::vector<RouteChain::MoonPass> RouteChain::Loops::find() const {
 std::vector<RouteChain::MoonPass> RouteChain::moonPasses(bool target, int moon) const {
     const int n = legs(), node = target ? n - rounds[1] : rounds[0], leg = target ? node - 1 : node, planet = body[node];
     const double mu = trip.gm(planet), muSun = trip.gm(kSunId), way = target ? -1 : 1;
-    const double tLow = now.y[at(node)], tPush = pushTime(now.y, leg);
+    const double tLow = now.y[at(node)];
     auto seen = [&](int b, int from, double t) {
         const ShipState B = force->body(b, t), F = force->body(from, t);
         return Seen{ B.r - F.r, way * (B.v - F.v) };
@@ -417,8 +417,8 @@ std::vector<RouteChain::MoonPass> RouteChain::moonPasses(bool target, int moon) 
     // The arc around the Sun from the planet at another time to the next push, where the rest of the route goes on as it is:
     // the speed far from the planet, and at that push.
     const double3 far0 = farSpeed(S.r, S.v, mu, true);
-    const ShipState &mine = (target ? now.back : now.ahead)[leg], &rest = (target ? now.ahead : now.back)[leg];
-    const double3 place = rest.r - force->body(kSunId, tPush).r, push0 = way * (rest.v - mine.v);
+    double tPush = 0;
+    double3 place{}, push0{};
     auto around = [&](double t, int kind, double3& far, double3& end) {
         const Seen P = seen(planet, kSunId, t);
         double3 v;
@@ -428,16 +428,28 @@ std::vector<RouteChain::MoonPass> RouteChain::moonPasses(bool target, int moon) 
     };
     int kind = -1;
     double3 farThen{}, endThen{};
-    for (int k = 0; k < 6; k++) {
-        double3 f, e;
-        if (around(tLow, k, f, e) && (kind < 0 || norm(f - far0) < norm(farThen - far0))) { kind = k; farThen = f; endThen = e; }
+    // Takes the push at the time t for the next one. False if the arc then tells little about the flight now. (A ship that leaves
+    // slowly is still pulled by the planet for weeks.)
+    auto pushAt = [&](double t, const ShipState& mine, const ShipState& rest) {
+        tPush = t; place = rest.r - force->body(kSunId, t).r; push0 = way * (rest.v - mine.v); kind = -1;
+        for (int k = 0; k < 6; k++) {
+            double3 f, e;
+            if (around(tLow, k, f, e) && (kind < 0 || norm(f - far0) < norm(farThen - far0))) { kind = k; farThen = f; endThen = e; }
+        }
+        return kind >= 0 && norm(farThen - far0) <= fmax(0.3e-3, 0.1 * norm(far0));
+    };
+    if (norm(far0) < 1e-3) return {};
+    if (!pushAt(pushTime(now.y, leg), (target ? now.back : now.ahead)[leg], (target ? now.ahead : now.back)[leg])) {
+        if (!noPush[leg]) return {};
+        // Where there is no push now, the next one may come anywhere on the way: half way then.
+        const double half = 0.5 * (now.y[at(leg)] + now.y[at(leg + 1)]);
+        const ShipState there = arc(node, &now.y[at(node)], !target, half);
+        if (!pushAt(half, there, there)) return {};
     }
-    // (A ship that leaves slowly is still pulled by the planet for weeks: such arcs do not tell much then.)
-    if (kind < 0 || norm(far0) < 1e-3 || norm(farThen - far0) > fmax(0.3e-3, 0.1 * norm(far0))) return {};
 
     auto look = [&](double t) {
         MoonPass p;
-        p.time = t; p.costs = 1e9;
+        p.time = t; p.costs = 1e9; p.next = tPush;
         double3 far, end;
         if (!around(t, kind, far, end)) return p;
         far += far0 - farThen;
@@ -468,7 +480,7 @@ std::vector<RouteChain::MoonPass> RouteChain::moonPasses(bool target, int moon) 
 void RouteChain::passMoon(bool target, const MoonPass& pass) {
     recentre();
     const int n = legs(), node = target ? n - rounds[1] : rounds[0], leg = target ? node - 1 : node;
-    const double shift = pass.low - now.y[at(node)], tPush = pushTime(now.y, leg);
+    const double shift = pass.low - now.y[at(node)];
     auto turned = [&](double3 a) { return dot(a, pass.was.x) * pass.is.x + dot(a, pass.was.y) * pass.is.y + dot(a, pass.was.z) * pass.is.z; };
     for (int k = target ? node : 0; k <= (target ? n : node); k++) {
         now.y[at(k)] += shift;
@@ -483,7 +495,7 @@ void RouteChain::passMoon(bool target, const MoonPass& pass) {
         axes[node + 1] = pass.back;
         main[kSpeed] += 0.5 * (pass.before + pass.after); main[kExtra] += pass.after - pass.before;
     }
-    now.y[partAt(leg)] = ((pass.loop ? pass.time + 0.3 * (ends - pass.time) : tPush) - begins) / (ends - begins);
+    now.y[partAt(leg)] = ((pass.loop ? pass.time + 0.3 * (ends - pass.time) : pass.next) - begins) / (ends - begins);
     noPush[leg] = pass.loop;                               // (on the way around the Sun it may need one now)
     insertPass(leg, pass.moon, pass.there, { pass.time, 0, 0, 0, pass.radius, pass.speed, 0 });
     noPush[legs() + leg] = 1;

@@ -459,12 +459,12 @@ public:
     // The last changes, when the arrival of the earliest one of the other routes is known.
     void runTurns(double first) {
         leaveOtherTurns(first);
-        arriveTurnsSooner();
+        do arriveTurnsSooner(); while (moveBothEnds(first));
     }
 
 private:
     enum What { kPushes, kMoon, kTurns };
-    struct Change { What what; bool target; int turns = 0; RouteChain::MoonPass pass = {}; };
+    struct Change { What what; bool target; int turns = 0; RouteChain::MoonPass pass = {}; int start = 0; };   // (start: turns of the start moon with it)
 
     // The push at the start, or the brake at the target, in two and then in three. (A fourth brings next to nothing.)
     void splitPushes() {
@@ -528,6 +528,12 @@ private:
         noSooner = S.arrival();
     }
 
+    // Where a moon has to be in the right place at the target, too: arriving one turn of it earlier may just pay with another start.
+    bool moveBothEnds(double first) {
+        if (!isMoon(t.from) || S.C->moonAt(true) < 0 || S.arrival() - first > S.C->turnOf(S.C->moonAt(true), S.arrival())) return false;
+        return keepBest({ { kTurns, true, -1, {}, -1 }, { kTurns, true, -1, {}, 1 } }, *S.C) >= 0;
+    }
+
     // The route now, but closed in the pull that its changes are solved in first.
     RouteChain calmed() const {
         RouteChain C = *S.C;
@@ -564,6 +570,7 @@ private:
             if (c.what == kPushes && !C->splitPush(c.target, 0.4)) return;
             if (c.what == kMoon) C->passMoon(c.target, c.pass);
             if (c.what == kTurns) C->shiftEnd(c.target, c.turns);
+            if (c.start) C->shiftEnd(false, c.start);
             if (C->solveChange(all) && C->now.arrival < S.arrival() - least) tries[i] = std::move(C);
         });
         std::vector<int> order;
@@ -590,7 +597,11 @@ private:
         auto named = [](int moon) { return moon == kLastPlanet + 1 ? std::string("the Moon") : std::string(kBodyNames[moon]); };
         std::string change = fmt("the %s in %s", c.target ? "brake" : "push at the start", S.C->rounds[c.target] > 1 ? "three" : "two");
         if (c.what == kMoon) change = fmt("a slingshot at %s on the way %s", named(c.pass.moon).c_str(), c.target ? "in" : "out");
-        if (c.what == kTurns) change = fmt("%s %d turn%s of %s %s", c.target ? "the arrival" : "the start", abs(c.turns), abs(c.turns) > 1 ? "s" : "", named(S.C->moonAt(c.target)).c_str(), c.turns < 0 ? "earlier" : "later");
+        auto moved = [&](bool target, int turns) {
+            return fmt("%s %d turn%s of %s %s", target ? "the arrival" : "the start", abs(turns), abs(turns) > 1 ? "s" : "", named(S.C->moonAt(target)).c_str(), turns < 0 ? "earlier" : "later");
+        };
+        if (c.what == kTurns) change = moved(c.target, c.turns);
+        if (c.start) change += " and " + moved(false, c.start);
         printf("  %-34s %s, with %s\n", S.C->name().c_str(), arrivalOf(w, S).c_str(), change.c_str());
         fflush(stdout);
     }
