@@ -1,6 +1,6 @@
 #pragma once
 // What the files of the general search (route_*.cpp) share: the loaded bodies, flights in the full force model
-// (29 bodies at 1.5PN, Saturn's flattening), burns that take time, and a few directions.
+// (29 bodies at 1.5PN, flattened planets), burns that take time, and a few directions.
 #include "ephemeris.h"
 #include "flight.h"
 #include "force_model.cuh"

@@ -64,35 +64,48 @@ once.
 5. The route is saved in `out\bodies\<bodies file>\trip_<from>_<to>_...\` (`route_summary.txt` has every burn and
    slingshot with its time). Other settings get another folder.
 
-**The result text** (also in `route_summary.txt`) lists the flight in order of time:
+**The result text** (also in `route_summary.txt`) lists the flight in order of time, burn by burn. **`ENGINE ON`** is a
+burn: it takes fuel and changes the ship's speed. **`ENGINE OFF`** is the time until the next burn: it takes no fuel, the ship
+coasts and only gravity bends its path.
 
 ```
-Earth to Venus: in orbit on 2027-05-15 06:21:22 KST, 133.889 days after leaving on 2027-01-01 09:01:00 KST
+Earth to Venus: in orbit on 2027-05-15 05:36:01 KST, 133.858 days after leaving on 2027-01-01 09:01:00 KST
   Earth, Venus (one straight flight, 29 bodies at 1.5PN, timed burns)
+  ENGINE ON is a burn: it takes fuel and changes the ship's speed. ENGINE OFF takes no fuel: the ship coasts, only gravity bends its path.
   start orbit 185 km up around Earth, 1.47 h a round
-              tilted 26.0 degrees to Earth's equator, going round the way Earth turns
-  push        2027-01-01 09:01:00 KST, 410.03 s at 1.07 to 2.09 G, 5904.92 m/s at Earth
-              from 185 km above 15.3 S 82.4 E, flying east (compass 111), to 611 km above 24.8 S 118.0 E
+              tilted 6.6 degrees to Earth's equator, going round the way Earth turns
+  ENGINE ON   burn 1 of 3: speeds up and leaves Earth
+              2027-01-01 09:01:00 KST, lasts 409.90 s at 1.07 to 2.09 G, changes the speed by 5902.36 m/s
+              from 185 km above 0.3 S 86.1 E, flying east (compass 97), to 611 km above 4.1 S 120.4 E
               direction: straight ahead along the flight all the time, speed around Earth 7.80 to 13.39 km/s
-              fuel: 2439.0 t burned, 1561.0 t left; the ship weighs 5000.0 t before and 2561.0 t after
-              leaves Earth at 8.06 km/s. Along Earth's path around the Sun that is 5.10 back, 6.06 toward the Sun, 1.48 to the north
-  on the way  2027-04-03 15:32:54 KST, 44.32 s at 2.09 to 2.33 G, 958.83 m/s, 0.52 AU from the Sun
-              direction: 174.6 degrees off straight ahead: 954.6 back, 34.9 toward the Sun, 82.5 to the south, in m/s
-              fixed in the sky: right ascension 167.5, declination 3.4 degrees (J2000)
-              fuel: 263.6 t burned, 1297.4 t left; the ship weighs 2561.0 t before and 2297.4 t after
+              fuel: 2438.3 t burned, 1561.7 t left; the ship weighs 5000.0 t before and 2561.7 t after
+              leaves Earth at 8.07 km/s. Along Earth's path around the Sun that is 5.10 back, 6.07 toward the Sun, 1.48 to the north
+  ENGINE OFF  for 92.2 days: flies on, far from every planet
+  ENGINE ON   burn 2 of 3: slows down, far from every planet, 0.52 AU from the Sun
+              2027-04-03 15:07:37 KST, lasts 44.17 s at 2.09 to 2.33 G, changes the speed by 955.05 m/s
+              direction: 174.7 degrees off straight ahead: 950.9 back, 33.8 toward the Sun, 82.0 to the south, in m/s
+              fixed in the sky: right ascension 167.6, declination 3.4 degrees (J2000)
+              fuel: 262.7 t burned, 1299.0 t left; the ship weighs 2561.7 t before and 2299.0 t after
+  ENGINE OFF  for 41.6 days: flies to Venus
 ```
 
 - The places are where the burn starts and ends: the height, and the latitude and longitude of the ground below the ship.
+  Heights are above a ball with the body's mean radius. The giant planets are flattened, so theirs are above the radius at the
+  equator (Saturn's is 2000 km more than its mean radius): a ship that passes there stays above the air.
   The compass shows which way the ship flies there: 0 is north, 90 east.
-- The push at the start always follows the flight and the brake always goes against it, so both turn with the orbit. A push on
-  the way keeps one direction in the sky: it is given against the ship's own path (ahead or back, toward or away from the
-  Sun, north or south) and as right ascension and declination.
+- The first line of a burn says what it is for. At a planet or moon the engine pushes straight ahead along the flight (`speeds up`)
+  or straight against it (`slows down`) for the whole burn, so the direction turns with the flight. A burn at the lowest point
+  there is worth the most.
+- Far out a burn keeps one direction in the sky: it is given against the ship's own path (ahead or back, toward or away from
+  the Sun, north or south) and as right ascension and declination. The first line then says `speeds up` or `slows down` if the
+  burn is less than 45 degrees off that, else `turns the path`.
 - The G force is what the crew feels: thrust divided by the ship's mass (9.81 m/s^2 is 1 G), at the begin and at the end of the
   burn. Between the burns, slingshots too, the crew is weightless.
 - `fuel` is what the burn takes out of the tanks, what is left in them, and the weight of the whole ship.
 - `leaves` and `comes to` are the speed far away from the body, split up along that body's own path. North is the north side
   of the planets' plane.
-- `fuel used` is the push, all pushes on the way and the brake added up, in tons and in km/s.
+- A slingshot with the engine off stands under `ENGINE OFF`. If a burn happens in it, its closest point stands under that burn.
+- `fuel used` adds up all burns, in tons and in m/s, in the same order.
 
 **The ship and its fuel.** The fuel on board (`s.ship.fuelPercent` of `s.ship.startTons`) is one limit for everything the engine
 does: the push out of the start orbit, all pushes on the way and the brake. The search shares it out for the earliest arrival:
@@ -152,8 +165,9 @@ are there hardly later. A change is kept if the ship then arrives earlier and th
 
 - The **push at the start or the brake at the target in two or three**, with a round of some hours between them: a long burn
   gives a part of its push far from the low point, where it is worth less, and short ones do not. Between them the ship comes
-  back as low as its start orbit, even if `lowestPassKm` is higher. The result says "Earth (two pushes)" and "one round" then;
-  it does not count as a slingshot. A straight flight from Earth to Saturn is there 17 days earlier with it.
+  back as low as its start orbit, even if `lowestPassKm` is higher. The result says "Earth (two burns)" then, and "goes once
+  around Earth" between them; it does not count as a slingshot. A straight flight from Earth to Saturn is there 17 days
+  earlier with it.
 - A **slow loop past the Moon**, or past another big moon of the start planet. Many good routes leave Earth with hardly more
   speed than it takes to get away, and come back some months later for the main push, low above Earth, where it is worth the
   most. With a slingshot at the Moon on the way out they can leave with less than it takes to get away, and the pull of the
@@ -175,7 +189,7 @@ orbit of the moon at the other end.
 
 **What it is not (yet).** The route it keeps is the one that arrives first of all it found, not a proven best. The model has
 no air, a ship of one stage whose engine starts and stops in an instant, no fuel lost on the way (hydrogen boils off over
-months), and only Saturn's flattening.
+months), and the flattening of six planets is only the first term of it.
 
 **Tested trips.** All with departures in 2027 and the ship above (5000 t, Isp 900 s, 52.5 MN, at most 4 G) with another
 `fuelPercent` where the table says so, and all passed the check. Every route used all of its fuel. Trips that only just have
@@ -183,38 +197,38 @@ enough fuel may be found with one amount and not with a slightly larger one.
 
 | trip | `fuelPercent` | slingshots found | orbit stretched to, km | leaves | arrives | flight |
 | --- | --- | --- | --- | --- | --- | --- |
-| Callisto 100 km to Io 500 km, as shipped | 80 | Ganymede | round | 2027-01-01 | 2027-01-03 | 2.44 days |
-| the same, at most 2 slingshots | 45 | Ganymede, Ganymede | round | 2027-01-01 | 2027-01-13 | 12.12 days |
-| the same, no slingshots | 46 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 2027-01-01 | 2027-01-06 | 4.40 days |
-| Moon 100 km to Jupiter 5000 km | 80 | Earth, Europa (two pushes) | Jupiter 5000 x 250832 | 2027-01-26 | 2029-02-09 | 745.1 days |
-| the same | 64 | Earth, Io (two pushes) | Jupiter 5000 x 1808910 | 2027-01-26 | 2029-02-25 | 761.5 days |
-| the same | 29 | Earth, Mars, Earth, Io | Jupiter 5000 x 1959201; Moon 100 x 22877 | 2027-02-04 | 2032-05-28 | 1940.0 days |
-| Moon 100 km to Io 100 km | 80 | Earth, Jupiter (wide loop) | round | 2027-01-26 | 2029-03-26 | 790.4 days |
+| Callisto 100 km to Io 500 km, as shipped | 80 | none, direct | round | 2027-01-01 | 2027-01-03 | 2.02 days |
+| the same, at most 2 slingshots | 45 | Ganymede, Europa | round | 2027-01-01 | 2027-01-13 | 12.05 days |
+| the same, no slingshots | 46 | none, direct | Callisto 100 x 17645; Io 500 x 2404 | 2027-01-01 | 2027-01-05 | 4.18 days |
+| Moon 100 km to Jupiter 5000 km | 80 | Earth, Io | Jupiter 5000 x 252288 | 2027-01-26 | 2029-02-08 | 744.4 days |
+| the same | 64 | Earth, Europa | Jupiter 5000 x 1833021 | 2027-01-26 | 2029-02-26 | 761.9 days |
+| the same | 29 | Earth, Mars, Earth, Io | Jupiter 5000 x 2163475; Moon 100 x 9766 | 2027-02-04 | 2032-05-30 | 1942.6 days |
+| Moon 100 km to Io 100 km | 80 | Earth, Jupiter (wide loop) | round | 2027-01-26 | 2029-03-27 | 790.8 days |
 | Earth 100 km to the Moon 500 km | 80 | none, direct | round | 2027-01-01 | 2027-01-01 | 0.49 days |
-| Earth 185 km to the Moon 100 km | 39 | none, direct | round | 2027-01-01 | 2027-01-03 | 2.25 days |
+| Earth 185 km to the Moon 100 km | 39 | none, direct | round | 2027-01-01 | 2027-01-03 | 2.24 days |
 | Moon 100 km to Earth 300 km | 80 | none, direct | round | 2027-01-01 | 2027-01-01 | 0.49 days |
-| Earth 185 km to Mercury 300 km | 80 | none, direct (three pushes) | round | 2027-04-25 | 2028-01-05 | 255.0 days |
+| Earth 185 km to Mercury 300 km | 80 | none, direct (three burns) | round | 2027-04-25 | 2028-01-05 | 254.8 days |
 | Earth 185 km to Venus 300 km | 80 | none, direct | round | 2027-01-01 | 2027-05-15 | 133.9 days |
-| Earth 185 km to Mars 300 km | 80 | none, direct (two pushes) | round | 2027-01-01 | 2027-04-25 | 114.0 days |
-| Mars 300 km to Earth 300 km | 80 | none, direct | round | 2027-01-01 | 2027-05-04 | 122.6 days |
-| Earth 185 km to Jupiter 5000 km | 80 | Moon, Earth, Io (three pushes) | Jupiter 5000 x 234404 | 2027-09-15 | 2029-06-19 | 643.4 days |
-| Earth 185 km to Saturn 5000 km | 80 | Moon, Earth (three pushes) | Saturn 5000 x 121000 | 2027-03-22 | 2030-08-15 | 1241.7 days |
-| Earth 185 km to Titan 1000 km | 80 | Moon, Earth, Saturn (wide loop) (three pushes) | round | 2027-04-19 | 2030-01-22 | 1009.8 days |
-| Earth 500 km to Oberon 500 km, up to 5 slingshots | 80 | Moon, Earth, Saturn, Uranus (wide loop) (three pushes) | round | 2027-03-09 | 2034-04-16 | 2595.1 days |
-| Earth 500 km to Umbriel 500 km, up to 5 slingshots | 80 | Moon, Earth, Saturn, Uranus (wide loop) (three pushes) | round | 2027-04-19 | 2034-09-23 | 2714.2 days |
-| Mercury 100 km to Triton 500 km, up to 5 slingshots | 80 | Venus, Venus, Earth, Earth, Neptune (wide loop) | round | 2027-07-20 | 2039-05-30 | 4332.5 days |
-| Triton 200 km to Mars 300 km | 80 | Neptune (wide loop), Jupiter, Earth | round | 2027-01-03 | 2037-08-16 | 3877.2 days |
-| Saturn 5000 km to Earth 300 km | 80 | Earth (two pushes) | Saturn 5000 x 172923 | 2027-01-01 | 2030-02-20 | 1145.6 days |
-| Io 100 km to Earth 300 km | 80 | none, direct | Earth 300 x 4494 | 2027-01-02 | 2029-07-04 | 913.8 days |
-| Ganymede 100 km to Titan 1000 km | 80 | Jupiter (wide loop), Saturn (wide loop) | round | 2027-01-05 | 2030-05-29 | 1240.2 days |
-| Callisto 100 km to Rhea 100 km | 80 | Jupiter (wide loop), Saturn (wide loop) | round | 2027-01-08 | 2030-06-26 | 1264.4 days |
+| Earth 185 km to Mars 300 km | 80 | none, direct (two burns) | round | 2027-01-01 | 2027-04-25 | 113.9 days |
+| Mars 300 km to Earth 300 km | 80 | none, direct | round | 2027-01-01 | 2027-05-03 | 122.6 days |
+| Earth 185 km to Jupiter 5000 km | 80 | Moon, Earth, Io (three burns) | Jupiter 5000 x 235667 | 2027-09-15 | 2029-06-16 | 640.1 days |
+| Earth 185 km to Saturn 5000 km | 80 | Moon, Earth (three burns) | Saturn 5000 x 121511 | 2027-04-19 | 2030-08-20 | 1219.1 days |
+| Earth 185 km to Titan 1000 km | 80 | Moon, Earth, Saturn (wide loop) (three burns) | round | 2027-04-19 | 2030-01-23 | 1010.1 days |
+| Earth 500 km to Oberon 500 km, up to 5 slingshots | 80 | Moon, Earth, Saturn, Uranus (wide loop) (three burns) | round | 2027-04-19 | 2034-04-16 | 2554.0 days |
+| Earth 500 km to Umbriel 500 km, up to 5 slingshots | 80 | Moon, Earth, Saturn, Uranus (wide loop) (three burns) | round | 2027-03-22 | 2034-09-14 | 2733.3 days |
+| Mercury 100 km to Triton 500 km, up to 5 slingshots | 80 | Venus, Venus, Earth, Earth, Neptune (wide loop) (two burns) | round | 2027-07-19 | 2039-05-30 | 4333.0 days |
+| Triton 200 km to Mars 300 km | 80 | Neptune (wide loop), Jupiter, Earth | round | 2027-01-09 | 2037-08-16 | 3871.4 days |
+| Saturn 5000 km to Earth 300 km | 80 | none, direct | Saturn 5000 x 174316 | 2027-01-01 | 2030-02-20 | 1145.8 days |
+| Io 100 km to Earth 300 km | 80 | none, direct | Earth 300 x 4494 | 2027-01-02 | 2029-07-04 | 914.1 days |
+| Ganymede 100 km to Titan 1000 km | 80 | Jupiter (wide loop), Saturn (wide loop) | round | 2027-01-05 | 2030-05-30 | 1240.6 days |
+| Callisto 100 km to Rhea 100 km | 80 | Jupiter (wide loop), Saturn (wide loop) | round | 2027-01-08 | 2030-06-30 | 1269.0 days |
 | Titan 1000 km to the Moon 100 km | 80 | Saturn (wide loop), Earth | round | 2027-01-23 | 2030-02-05 | 1108.8 days |
-| Miranda 30 km to the Moon 100 km | 80 | Uranus (wide loop), Saturn, Earth | round | 2027-01-06 | 2033-04-14 | 2290.1 days |
-| Io 100 km to Europa 100 km | 45 | none, direct | round | 2027-01-01 | 2027-01-03 | 1.69 days |
-| Io 100 km to Jupiter 5000 km | 80 | none, direct | Jupiter 5000 x 65418 | 2027-01-01 | 2027-01-01 | 0.33 days |
-| Jupiter 5000 km to Io 200 km | 85 | none, direct | Jupiter 5000 x 46780 | 2027-01-01 | 2027-01-01 | 0.30 days |
+| Miranda 30 km to the Moon 100 km | 80 | Uranus (wide loop), Earth | round | 2027-01-06 | 2033-04-29 | 2304.9 days |
+| Io 100 km to Europa 100 km | 45 | none, direct | round | 2027-01-01 | 2027-01-02 | 1.36 days |
+| Io 100 km to Jupiter 5000 km | 80 | none, direct | Jupiter 5000 x 62651 | 2027-01-01 | 2027-01-01 | 0.33 days |
+| Jupiter 5000 km to Io 200 km | 85 | none, direct | Jupiter 5000 x 44034 | 2027-01-01 | 2027-01-01 | 0.30 days |
 | Titan 1000 km to Rhea 100 km | 80 | none, direct | round | 2027-01-01 | 2027-01-03 | 1.84 days |
-| Titania 100 km to Miranda 20 km | 80 | none, direct | round | 2027-01-01 | 2027-01-02 | 0.75 days |
+| Titania 100 km to Miranda 20 km | 80 | none, direct | round | 2027-01-01 | 2027-01-02 | 0.76 days |
 | Neptune 5000 km to Triton 200 km | 80 | none, direct | round | 2027-01-01 | 2027-01-01 | 0.42 days |
 
 To try trips without editing `main.cpp`, every `s.trip` line also works on the command line with `--trip`, every `s.ship` line with `--ship`:
@@ -293,8 +307,9 @@ NAIF `pck00011.tpc`.
 
 A bodies file (ephemeris) holds where the 29 bodies are, one frame every 600 s: a header, then body-major `double3` in Mm.
 Beside it, `<file>.bodies.txt` has the masses, the spins and the date of frame 0. SIM makes them itself on the CPU, with
-Saturn's flattening, in `out\bodies\<first day>_<days>d_600s_j2\` (about 100 KB per day: 9 years are 330 MB).
-A saved file that covers the trip's span is used again. `s.rebuildBodies = true;` makes a new one, in a new folder with the
+the flattened planets, in `out\bodies\<first day>_<days>d_600s_flat\` (about 100 KB per day: 9 years are 330 MB).
+A saved file that covers the trip's span is used again (not the older ones in folders that end in `_j2`: they have Saturn's
+flattening alone). `s.rebuildBodies = true;` makes a new one, in a new folder with the
 time added if there is one already; a recorded file is never overwritten. Delete old folders by hand to free disk.
 
 The header starts with `EPH1`, then the frame step and a key of what the bodies depend on (TDB date of frame 0, integration
@@ -307,15 +322,28 @@ The same can be made on the GPU, for any span and frame step:
 ```
 
 `--start-day D` runs the physics from the body data's epoch to day D first (about 0.7 s per simulated day). The integration
-step is 10 s; `--frame-step S` stores one frame every S seconds. `--saturn-j2` adds Saturn's flattening, `--bodies FILE` picks
+step is 10 s; `--frame-step S` stores one frame every S seconds. `--flattening` adds that of the planets, `--bodies FILE` picks
 other body data. A long build prints a progress line about once a minute and writes it to `<file>.progress.txt`. It never
 overwrites an existing file outside `out\`.
 
-**Saturn's flattening** is the J2 term only (J2 = 0.016290573 at R = 60,330 km, Iess et al. 2019, Cassini Grand Finale
-gravity field), about Saturn's spin axis, acting on every body, with the equal and opposite pull on Saturn. It is an
-approximation: no J4 or higher, and no other planet's flattening. Against JPL Horizons over 7 years from 2027-06-30 it brings
-Titan's position around Saturn from 150,446 km off to 431 km off (`tools/compare_ephemeris.py`, with states from
-`tools/fetch_horizons_at.py`).
+**Flattened planets.** A planet that turns fast bulges at its equator, and that changes its pull: at a low pass over Jupiter's
+or Saturn's equator it is 2% stronger, over the poles 4% weaker than that of a ball. The program has the J2 term of six planets,
+about their spin axes, for the ship and for all bodies, with the equal and opposite pull on the planet:
+
+| | J2 x 10^6 | at R, km | source |
+| --- | --- | --- | --- |
+| Earth | 1082.6262 | 6378.1363 | EGM2008 |
+| Mars | 1956.6086 | 3396.0 | MRO110B2 |
+| Jupiter | 14696.5735 | 71492 | Juno, Durante et al. 2020 |
+| Saturn | 16290.573 | 60330 | Cassini Grand Finale, Iess et al. 2019 |
+| Uranus | 3510.561 | 25559 | French et al. 2024 |
+| Neptune | 3409.138 | 25225 | Brozovic et al. 2020 |
+
+It is an approximation: no J4 or higher, and the other bodies are balls. Against JPL Horizons after 7 days, around their planets
+(before: with Saturn's flattening alone): Io 22 km off (13,432), Europa 3 km (4,187), Ganymede and Callisto under 1 km (1,328 and
+278), Miranda 1 km (1,649), Triton 2 km (93), Phobos 60 km (962), Deimos 1 km (102), the Moon 0.04 km (0.20). Mimas is the worst with
+349 km. For Saturn alone it brought Titan's position over 7 years from 2027-06-30 from 150,446 km off to 431 km off
+(`tools/compare_ephemeris.py`, with states from `tools/fetch_horizons_at.py`).
 
 The old J2000 file (hand-typed starting data) is kept as `ephemeris_j2000_legacy.bin`; a file without a `.bodies.txt` beside
 it is read with those old tables. On it the surface maps face the wrong way, as its axes are mirrored and its moons do not
@@ -349,10 +377,11 @@ It opens after every SIM, and with VIEW. It plays the saved route over the bodie
 
 - **Route:** the thick bright red-orange line.
 - **Engine burns:** magenta. While the camera sees the ship in a burn, the title bar shows
-  `BURNING push`, `BURNING middle push`, `BURNING at the slingshot` or `BURNING brake` and the seconds left.
+  `ENGINE ON: first burn`, `burn at Saturn` (or another body), `burn far out` or `last burn` and the seconds left. Between the
+  burns it shows `ENGINE OFF`.
 - **Other routes:** dim cyan. These are the other plans that were solved in full physics and not chosen.
-- **Rings:** yellow at a push on the way, cyan at a slingshot, and faint ghosts of the start body at the push (dim blue) and
-  of the target at the brake (dim orange).
+- **Rings:** yellow at a burn between the first and the last one, cyan at a slingshot, and faint ghosts of the start body at the
+  first burn (dim blue) and of the target at the last one (dim orange).
 - **Lighting:** planets and moons are lit by the Sun alone, with a faint night side (6%); the Sun is unlit at full brightness.
   With the light delay on, the light that reaches a body left the Sun r / c earlier (8 minutes for Earth, 80 for Saturn), and
   the lit side follows that. It moves the day/night line by about 0.01 degrees at most.
@@ -395,7 +424,7 @@ the whole flight takes about a minute.
 | F11 | full screen on the monitor the window is on, and back (`s.viewWindow`: "maximized" by default, "fullscreen" or "window" with `s.viewWindowWidth` x `s.viewWindowHeight`) |
 | Esc | quit |
 
-The title bar shows the trip, when it leaves and arrives, its pushes and slingshots, the time at the camera in KST, the clock
+The title bar shows the trip, when it leaves and arrives, its burns and slingshots, the time at the camera in KST, the clock
 of the camera's target, the speed as a multiple of real time, how late the ship is seen and the body everything is drawn around.
 
 **Drawing frame.** By default (`s.viewFrame = "sun"`) every line of a trip between planets is drawn around the Sun, and every
@@ -449,7 +478,7 @@ Each has a pass limit (exit code 0 on pass) and writes a report to `out\check_*_
 
 - `mercury`: the advance of Mercury's perihelion from the 1.5PN pull (43 arcseconds a century).
 - `bodysum`: the AVX2 and AVX-512 body sums against the plain force model, bit for bit.
-- `horizons`: the 29 bodies run for 7 days on the GPU against JPL Horizons.
+- `horizons`: the 29 bodies, flattened planets included, run for 7 days on the GPU against JPL Horizons.
 - `horizons-at`: a bodies file against Horizons states at a later date (`--horizons`, a file of `tools/fetch_horizons_at.py`).
 - `all`: the first three.
 

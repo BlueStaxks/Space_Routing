@@ -2199,7 +2199,7 @@ std::vector<Plan> RoutePlanner::search(int keep, double effort, route::Log& log)
             const Impl::Kinds kinds = i % 2 ? P.kindsOf(e.order, seed) : P.arcs(e.order);
             return fromGlide(e.order, P.glideRanges(e.order, kinds, a[i].part, a[i].within), kinds, tries, steps, seed, {}, a[i].within);
         });
-        say("pushes only near bodies", n, all);
+        say("burns only near bodies", n, all);
     };
     // With all unknowns from the start. Every second pair of runs also starts from the best so far.
     auto whole = [&](int orders, int runs, int tries, int steps) {
@@ -2213,7 +2213,7 @@ std::vector<Plan> RoutePlanner::search(int keep, double effort, route::Log& log)
             g.value = P.fly(e.order, g.x.data(), false);
             return better(g, P.polish(e.order, g.x, steps));
         });
-        say("pushes anywhere", n, all);
+        say("burns anywhere", n, all);
     };
     // From the best routes to others nearby. An order that has not become better for long is left alone, the sooner the worse it
     // is. False if there is none left to try.

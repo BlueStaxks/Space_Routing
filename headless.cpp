@@ -1,6 +1,7 @@
 // The command line, and the checks: no window, no OpenGL. Run with the project folder as the working directory.
 #include "headless.h"
 #include "solar_system_data.h"
+#include "force_model.cuh"
 #include "ephemeris.h"
 #include "checks.h"
 #include "route_trip.h"
@@ -34,7 +35,7 @@ static void printUsage() {
            "                          with --mode sim|view and --trip NAME=VALUE (a line of s.trip, for example\n"
            "                          --trip from=Mars) or --ship NAME=VALUE (of s.ship) overriding it\n"
            "  --frame-step S          stored ephemeris frame step for --generate-ephemeris (default 10 s)\n"
-           "  --saturn-j2             --generate-ephemeris with Saturn's flattening (J2)\n");
+           "  --flattening            --generate-ephemeris with the planets' flattening (J2)\n");
 }
 
 bool parseCli(int argc, char** argv, CliOptions& o) {
@@ -74,7 +75,7 @@ bool parseCli(int argc, char** argv, CliOptions& o) {
         else if (a == "--playback-frame") { if (!integer(o.playbackFrame)) return false; }
         else if (a == "--generate-ephemeris") { o.generate = true; o.headless = true; }
         else if (a == "--start-day") { if (!number(o.startDay)) return false; }
-        else if (a == "--saturn-j2") o.saturnJ2 = 1;
+        else if (a == "--flattening") o.flat = kAllFlat;
         else if (a == "--frame-step") { if (!number(o.frameStep)) return false; }
         else if (a == "--days") { if (!number(o.days)) return false; }
         else if (a == "--out") { if (!next(o.genOut)) return false; }

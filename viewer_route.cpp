@@ -53,7 +53,7 @@ bool ViewerRoute::load(const std::string& dir, const Ephemeris& eph) {
     for (int i = (int)paths.size() - 1; i >= 0 && (int)paths.size() > kPathSlots; i--)
         if (paths[i].kind == PATH_OTHER) paths.erase(paths.begin() + i);
     loaded = true;
-    printf("Route loaded: %s to %s, flight %.2f h, push %.1f m/s, brake %.1f m/s%s\n", kBodyNames[from], kBodyNames[to], flightHours, pushMs, brakeMs,
+    printf("Route loaded: %s to %s, flight %.2f h, first burn %.1f m/s, last burn %.1f m/s%s\n", kBodyNames[from], kBodyNames[to], flightHours, pushMs, brakeMs,
            verified ? "" : " (check FAILED)");
     return true;
 }

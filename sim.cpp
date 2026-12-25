@@ -2,7 +2,7 @@
 //   SIM : the bodies over the trip's span (a saved file that covers it, or simulated once from the NASA data) ->
 //         the search (route_run.cpp) -> saved -> viewer.
 //   VIEW: the viewer on the route saved for exactly these settings.
-// Bodies: out/bodies/<first day>_<days>d_600s_j2/ephemeris.bin
+// Bodies: out/bodies/<first day>_<days>d_600s_flat/ephemeris.bin
 // Routes: out/bodies/<...>/trip_<from>_<to>_<main values>_<hash of all values>/
 #include "settings.h"
 #include "app.h"
@@ -79,7 +79,7 @@ static double since(std::chrono::steady_clock::time_point t) {
 // ---------------------------------------------------------------------------------------------
 // The bodies
 // ---------------------------------------------------------------------------------------------
-// The shortest saved bodies file that covers a span (Julian dates, TDB; 600 s frames or finer, Saturn's J2), or "" if there
+// The shortest saved bodies file that covers a span (Julian dates, TDB; 600 s frames or finer, all flattened planets), or "" if there
 // is none.
 static std::string findBodies(double from, double to) {
     std::error_code ec;
@@ -93,7 +93,7 @@ static std::string findBodies(double from, double to) {
         EphHeader h;
         if (!readEphemerisHeader(in, p.string(), h) || h.version < 2) continue;
         const double days = (h.numFrames - 1) * h.dt / 86400.0, end = h.key.startJD + days;
-        if (!(h.key.physicsFlags & kSaturnJ2Flag) || h.dt > 600 || h.key.startJD > from + 1e-6 || end < to || days >= bestDays) continue;
+        if (!(h.key.physicsFlags & kAllFlat) || h.dt > 600 || h.key.startJD > from + 1e-6 || end < to || days >= bestDays) continue;
         bestDays = days; best = p.generic_string();
         about = fmt("built %s, %s to %s, frame step %g s", h.key.built, calendarAll(h.key.startJD).substr(0, 10).c_str(), calendarAll(end).substr(0, 10).c_str(), h.dt);
     }
@@ -103,7 +103,7 @@ static std::string findBodies(double from, double to) {
 
 // A new folder for a bodies file. A recorded file is never overwritten: then the folder gets the time in its name.
 static std::string newBodiesFolder(int year, double days) {
-    std::string dir = fmt("out/bodies/%04d0101_0000UTC_%gd_600s_j2", year, days);
+    std::string dir = fmt("out/bodies/%04d0101_0000UTC_%gd_600s_flat", year, days);
     std::error_code ec;
     if (fs::exists(dir + "/ephemeris.bin", ec)) {
         char sfx[32]; std::time_t now = std::time(nullptr); std::tm lt; localtime_s(&lt, &now);
@@ -123,11 +123,11 @@ static std::string simulateBodiesFor(const BodySet& start, const TripRequest& q)
     const int first = atoi(calendarTDB(q.bodiesFrom).c_str()), last = atoi(calendarTDB(q.bodiesTo).c_str()) + 1;
     const double days = julianDate(last, 1, 1) - q.bodiesFrom;
     const std::string dir = newBodiesFolder(first, days), eph = dir + "ephemeris.bin", part = dir + "unfinished.bin";
-    printf("[1/4] Simulating the bodies: %d-01-01 to %d-01-01, 29 bodies at 1.5PN with Saturn's J2, from %s, a frame every 600 s\n"
+    printf("[1/4] Simulating the bodies: %d-01-01 to %d-01-01, 29 bodies at 1.5PN with flattened planets, from %s, a frame every 600 s\n"
            "  -> %s (%.0f MB; done once, later runs load it)\n", first, last, start.source.c_str(), eph.c_str(), days * 144 * 29 * 24 / 1e6);
     const double lead = q.bodiesFrom + tdbMinusUtc(q.bodiesFrom) / 86400.0 - start.epochJD;
     std::error_code ec;
-    if (!simulateBodies(start, lead, days, part, 600, kSaturnJ2Flag, 1)) return "";
+    if (!simulateBodies(start, lead, days, part, 600, kAllFlat, 1)) return "";
     fs::rename(bodySidecar(part), bodySidecar(eph), ec);
     if (!ec) fs::rename(part, eph, ec);
     if (ec) { printf("Cannot rename %s\n", part.c_str()); return ""; }
@@ -144,7 +144,7 @@ int runFromSettings(const RunSettings& s, const CliOptions* extra) {
     for (const std::string& p : viewProblems(s)) problems.push_back(p);
     if (!problems.empty()) return stopForProblems(extra, problems);
     const TripSettings& T = s.trip;
-    printf("%s %s | leave %s UTC | ship %g t, %g t of it fuel: %.2f km/s for push, pushes on the way and brake together | %s\n", s.mode == RunMode::SIM ? "SIM" : "VIEW", q.name.c_str(),
+    printf("%s %s | leave %s UTC | ship %g t, %g t of it fuel: %.2f km/s for all burns together | %s\n", s.mode == RunMode::SIM ? "SIM" : "VIEW", q.name.c_str(),
            T.departureWindow.c_str(), q.trip.startTons, q.trip.fuelTons, q.trip.maxTotal * 1e3,
            q.trip.maxPasses == 0 ? "no slingshots" : fmt("%d to %d slingshots (%s)", q.trip.minPasses, q.trip.maxPasses, T.slingshots.c_str()).c_str());
     for (const std::string& n : q.notes) printf("  %s\n", n.c_str());

@@ -197,9 +197,9 @@ bool boundedStep(int n, const Vec& H, const Vec& g, int m, const Vec& G, const V
 
 // A flattened body's potential in the direction p from it is -GM/r (1 + k/r^2). This is k (0: a round body).
 double flattening(const BodySum& F, int body, double3 p) {
-    if (body != F.j2Body) return 0;
-    const double s = dot(p, F.j2Pole);
-    return 0.5 * SATURN_J2 * SATURN_J2_R * SATURN_J2_R * (1 - 3 * s * s);
+    const BodySum::Flat& f = F.flat[body];
+    const double s = dot(p, f.pole);
+    return 0.5 * f.J2 * f.R * f.R * (1 - 3 * s * s);
 }
 // The speed at the low point of an orbit: energy and turning speed are the same at both ends, or it stays at one distance.
 double lowSpeed(double mu, double k, double low, double high) {
@@ -209,8 +209,9 @@ double lowSpeed(double mu, double k, double low, double high) {
 }
 // Coasts around a body alone for some minutes.
 void alongOrbit(const BodySum& F, int body, double mu, double dt, double3& r, double3& v) {
-    if (body != F.j2Body) { double3 r1, v1; if (keplerStep(r, v, dt, mu, r1, v1)) { r = r1; v = v1; } return; }
-    auto pull = [&](double3 x) { const double d = norm(x); return (-mu / (d * d * d)) * x + oblateJ2Accel(x, F.j2Pole, mu, SATURN_J2, SATURN_J2_R); };
+    const BodySum::Flat& f = F.flat[body];
+    if (f.J2 == 0) { double3 r1, v1; if (keplerStep(r, v, dt, mu, r1, v1)) { r = r1; v = v1; } return; }
+    auto pull = [&](double3 x) { const double d = norm(x); return (-mu / (d * d * d)) * x + oblateJ2Accel(x, f.pole, mu, f.J2, f.R); };
     constexpr int steps = 16;
     const double h = dt / steps;
     for (int i = 0; i < steps; i++) {
@@ -472,7 +473,7 @@ std::string RouteChain::name() const {
     auto times = [](int rounds, const char* what) { return rounds ? fmt(" (%s %s)", rounds > 1 ? "three" : "two", what) : std::string(); };
     for (int k = 0; k <= n; k++) {
         if ((k > 0 && k <= rounds[0]) || (k < n && k >= n - rounds[1])) continue;
-        s += (k > 0 ? ", " : "") + std::string(kBodyNames[body[k]]) + (k == 0 ? times(rounds[0], "pushes") : k == n ? times(rounds[1], "brakes") : "");
+        s += (k > 0 ? ", " : "") + std::string(kBodyNames[body[k]]) + (k == 0 ? times(rounds[0], "burns") : k == n ? times(rounds[1], "burns") : "");
         if ((k == rounds[0] + 1 && wideLoop(false)) || (k == n - rounds[1] - 1 && wideLoop(true))) s += kWideLoop;
     }
     return s;

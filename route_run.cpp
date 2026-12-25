@@ -102,7 +102,7 @@ Checked checkRoute(const RouteChain& C) {
     auto need = [&](bool ok, const std::string& what) { if (!ok) c.wrong.push_back(what); };
     need(r.ok && c.rough.ok, "a burn misses its goal");
     need(r.inOrder && c.rough.inOrder, "two burns are at the same time, or out of order");
-    need(r.total() <= t.maxTotal, fmt("push, pushes on the way and brake are together %.3f m/s over the limit", 1e6 * (r.total() - t.maxTotal)));
+    need(r.total() <= t.maxTotal, fmt("all burns together are %.3f m/s over the limit", 1e6 * (r.total() - t.maxTotal)));
     for (const RoutePass& p : r.passes) need(p.altitude >= p.floor, std::string("the flight passes ") + kBodyNames[p.body] + " too low");
     need(r.nearestAlt > 0, r.nearest >= 0 ? std::string("the flight hits ") + kBodyNames[r.nearest] : "");
     // The first orbit within 20 km or 2% of the one asked for, and no crash on the later ones.
@@ -112,7 +112,7 @@ Checked checkRoute(const RouteChain& C) {
         need(f->lo > 0, "the ship comes down on the target");
         c.orbitFails = f->ok && !c.wrong.empty() && (f->lo <= 0 || c.wrong[0].rfind("the orbit", 0) == 0);
     }
-    need(c.pushesDiffer < kPushesMayDiffer, "half the time steps give other pushes");
+    need(c.pushesDiffer < kPushesMayDiffer, "half the time steps give other burns");
     if (c.wrong.size() == 1) c.over = fmax(0.0, r.total() - t.maxTotal);
     return c;
 }
@@ -120,35 +120,49 @@ Checked checkRoute(const RouteChain& C) {
 // A push under 5 mm/s only corrects the aim: it is flown, but not listed or marked.
 bool isCorrection(const RouteBurn& b) { return b.dv < 5e-9; }
 
-// The result in words: where every burn happens, which way it pushes, and the two orbits.
+// The result in words: when the engine is on and what for, where that is and which way it pushes, and the two orbits.
 class Describer {
 public:
     Describer(Report& say, const World& w, const Trip& t, const Checked& c) : say(say), w(w), t(t), c(c), r(c.one) {}
 
     void all() {
+        say("  ENGINE ON is a burn: it takes fuel and changes the ship's speed. ENGINE OFF takes no fuel: the ship coasts, only gravity bends its path.\n");
         const double a = 0.5 * (t.fromLow + t.fromHigh);
         say("  %-11s %s up around %s, %.2f h a round\n", "start orbit", orbitText(altitude(t.from, t.fromLow), altitude(t.from, t.fromHigh)).c_str(), kBodyNames[t.from],
             2 * kPi * sqrt(a * a * a / t.gm(t.from)) / 3600);
         more(tilt(t.from, r.start));
-        int corrections = 0;
+        for (const RouteBurn& b : r.burns) if (!isCorrection(b)) burns.push_back(&b);
         size_t passed = 0;
-        for (const RouteBurn& b : r.burns) {
-            while (passed < r.passes.size() && r.passes[passed].t < b.t1) pass(r.passes[passed++]);
-            if (isCorrection(b)) corrections++;
-            else if (b.body < 0) onTheWay(b);
-            else atBody(b);
+        for (size_t i = 0; i < burns.size(); i++) {
+            const RouteBurn& b = *burns[i];
+            std::vector<const RoutePass*> between;
+            const RoutePass* here = nullptr;               // the slingshot that this burn is in
+            for (; passed < r.passes.size() && r.passes[passed].t < b.t1 + 60; passed++) {
+                const RoutePass& p = r.passes[passed];
+                if (p.body == b.body && p.t > b.t0 - 60) here = &p;
+                else between.push_back(&p);
+            }
+            if (i > 0) engineOff(*burns[i - 1], b, between);
+            if (b.body < 0) farOut(b, i + 1);
+            else atBody(b, i + 1, here);
         }
         say("  %-11s %s around %s: %.1f to %.1f km up on the first orbit (asked for: %s); %.1f to %.1f km over %.1f orbits of %.2f h\n", "in orbit", kst(w, r.cut.t).c_str(),
             kBodyNames[t.to], r.lo1 * 1e3, r.hi1 * 1e3, orbitText(altitude(t.to, t.toLow), altitude(t.to, t.toHigh)).c_str(), r.lo * 1e3, r.hi * 1e3, r.orbits, r.period / 3600);
         more(tilt(t.to, r.cut));
-        double tons[3] = { 0, 0, 0 };                      // push, on the way, brake
-        for (const RouteBurn& b : r.burns) tons[&b == &r.burns.front() ? 0 : &b == &r.burns.back() ? 2 : 1] += burned(b);
-        say("  %-11s %.1f of %g t: push %.1f + on the way %.1f + brake %.1f\n", "fuel used", tons[0] + tons[1] + tons[2], t.fuelTons, tons[0], tons[1], tons[2]);
-        say("  %-11s that gave %.2f of %.2f m/s: push %.2f + on the way %.2f + brake %.2f", "", r.total() * 1e6, t.maxTotal * 1e6, r.push * 1e6, r.middle * 1e6, r.brake * 1e6);
-        if (corrections) say("; %d more under 5 mm/s only correct the aim", corrections);
+        double tons = 0;
+        std::string eachTons, eachSpeed;
+        for (const RouteBurn& b : r.burns) tons += burned(b);
+        for (const RouteBurn* b : burns) {
+            eachTons += (eachTons.empty() ? "" : " + ") + fmt("%.1f", burned(*b));
+            eachSpeed += (eachSpeed.empty() ? "" : " + ") + fmt("%.2f", b->dv * 1e6);
+        }
+        say("  %-11s %.1f of %g t in %d burns: %s\n", "fuel used", tons, t.fuelTons, (int)burns.size(), eachTons.c_str());
+        say("  %-11s that changed the speed by %.2f m/s, of %.2f that the fuel is good for: %s", "", r.total() * 1e6, t.maxTotal * 1e6, eachSpeed.c_str());
+        const int corrections = (int)(r.burns.size() - burns.size());
+        if (corrections) say("; %d more of under 5 mm/s only correct%s the aim", corrections, corrections > 1 ? "" : "s");
         say("\n");
         if (r.nearest >= 0) say("  lowest flight over any other body: %s, %.0f km\n", kBodyNames[r.nearest], r.nearestAlt * 1e3);
-        say("  %-11s flown twice, the second time with half the time steps (shown here): the pushes on the way differ by at most %.4f mm/s (%g allowed), the first orbit by %.1f km\n", "accuracy",
+        say("  %-11s flown twice, the second time with half the time steps (shown here): the burns differ by at most %.4f mm/s (%g allowed), the first orbit by %.1f km\n", "accuracy",
             c.pushesDiffer * 1e9, kPushesMayDiffer * 1e9, fmax(fabs(r.lo1 - c.rough.lo1), fabs(r.hi1 - c.rough.hi1)) * 1e3);
     }
 
@@ -158,12 +172,13 @@ private:
     const Trip& t;
     const Checked& c;
     const FlownRoute& r;
+    std::vector<const RouteBurn*> burns;                   // without the small corrections
     struct Seen { double3 r, v; };                         // the ship as seen from a body
 
-    // "447.02 s at 1.07 to 2.23 G, 6495.25 m/s". The crew feels the engine alone: gravity pulls ship and crew alike.
+    // "lasts 447.02 s at 1.07 to 2.23 G, changes the speed by 6495.25 m/s". The crew feels the engine alone: gravity pulls ship and crew alike.
     std::string burn(const RouteBurn& b) const {
         const std::string first = fmt("%.2f", t.ship.accAt(b.given) / kStandardG), last = fmt("%.2f", t.ship.accAt(b.given + b.dv) / kStandardG);
-        return fmt("%.2f s at %s G, %.2f m/s", b.t1 - b.t0, (first == last ? first : first + " to " + last).c_str(), b.dv * 1e6);
+        return fmt("lasts %.2f s at %s G, changes the speed by %.2f m/s", b.t1 - b.t0, (first == last ? first : first + " to " + last).c_str(), b.dv * 1e6);
     }
     double burned(const RouteBurn& b) const { return t.tonsLeft(b.given) - t.tonsLeft(b.given + b.dv); }
     // "fuel: 2604.7 t burned, 1395.3 t left; the ship weighs 5000.0 t before and 2395.3 t after"
@@ -236,11 +251,39 @@ private:
                    split(from(parent, B), v, 1e3, 2, parent).c_str());
     }
 
-    void atBody(const RouteBurn& b) {
+    // The first line of a burn: what it is for.
+    void engineOn(const RouteBurn& b, size_t number, const std::string& what) {
+        say("  %-11s burn %d of %d: %s\n", "ENGINE ON", (int)number, (int)burns.size(), what.c_str());
+        more(kst(w, b.t0) + ", " + burn(b));
+    }
+    bool isBound(int body, const ShipState& s) const {
+        const Seen o = from(body, s);
+        return !(norm(farSpeed(o.r, o.v, t.gm(body), true)) > 0);
+    }
+    std::string purpose(const RouteBurn& b) const {
+        const std::string name = kBodyNames[b.body];
+        const bool last = &b == &r.burns.back(), before = isBound(b.body, at(b.t0)), after = isBound(b.body, at(b.t1));
+        if (b.sgn < 0) return "slows down " + (last ? "into the orbit around " + name : before ? "around " + name : after ? "so that " + name + "'s gravity catches the ship" : "during the slingshot at " + name);
+        return "speeds up " + (!before ? "during the slingshot at " + name : after ? "around " + name + ", into a longer ellipse" : "and leaves " + name);
+    }
+    // From one burn to the next.
+    void engineOff(const RouteBurn& last, const RouteBurn& next, const std::vector<const RoutePass*>& passes) {
+        const double time = next.t0 - last.t1;
+        const int before = last.body < 0 ? planetNear(at(last.t1)) : last.body, after = next.body < 0 ? planetNear(at(next.t0)) : next.body;
+        const std::string name = after < 0 ? "" : kBodyNames[after];
+        std::string way = "flies on, far from every planet";
+        if (next.body < 0) { if (after >= 0) way = "flies on " + ((before == after || after == t.centre ? "around " : "to ") + name); }
+        else if (last.body == next.body && passes.empty() && isBound(last.body, at(last.t1))) way = "goes once around " + name + ", back to its lowest point";
+        else way = (before == after ? "flies back to " : "flies to ") + name;
+        say("  %-11s for %s: %s\n", "ENGINE OFF", (time < 2 * kDay ? fmt("%.2f hours", time / 3600) : fmt("%.1f days", time / kDay)).c_str(), way.c_str());
+        for (const RoutePass* p : passes) pass(*p, nullptr);
+    }
+    void atBody(const RouteBurn& b, size_t number, const RoutePass* here) {
         const bool push = &b == &r.burns.front(), brake = &b == &r.burns.back();
         const ShipState &begin = at(b.t0), &end = at(b.t1);
         const char* name = kBodyNames[b.body];
-        say("  %-11s %s, %s at %s%s\n", push ? "push" : brake ? "brake" : "on the way", kst(w, b.t0).c_str(), burn(b).c_str(), name, push || brake ? "" : "'s closest point");
+        engineOn(b, number, purpose(b));
+        if (here) pass(*here, &b);
         if (brake) more(farAway(b.body, begin, false));
         more("from " + place(b.body, begin) + ", " + heading(b.body, begin) + ", to " + place(b.body, end));
         more(fmt("direction: straight %s the flight all the time, speed around %s %.2f to %.2f km/s", b.sgn < 0 ? "against" : "ahead along", name, norm(from(b.body, begin).v) * 1e3,
@@ -248,36 +291,38 @@ private:
         more(fuel(b));
         if (push) more(farAway(b.body, end, true));
     }
-    // The push far out on a wide loop around the start's or the target's planet: how far that is.
-    std::string onLoop(const ShipState& s) const {
-        for (int moon : { t.from, t.to }) if (isMoon(moon)) {
-            const int planet = parentOf(moon);
-            const double far = norm(from(planet, s).r);
-            if (far < 0.4 * t.hill(planet, norm(from(planet, w.force->body(t.centre, s.t)).r))) return fmt(", %.0f km above %s", altitude(planet, far), kBodyNames[planet]);
-        }
-        return "";
+    // The planet of this trip whose pull rules where the ship is, or -1.
+    int planetNear(const ShipState& s) const {
+        if (t.aroundPlanet()) return t.centre;
+        std::vector<int> planets = { t.carrier(t.from), t.carrier(t.to) };
+        for (const RoutePass& p : r.passes) planets.push_back(t.carrier(p.body));
+        for (int p : planets) if (norm(from(p, s).r) < 0.9 * t.hill(p, norm(from(t.centre, w.force->body(p, s.t)).r))) return p;
+        return -1;
     }
-    void onTheWay(const RouteBurn& b) {
+    void farOut(const RouteBurn& b, size_t number) {
         const ShipState& s = at(0.5 * (b.t0 + b.t1));
         const Seen o = from(t.centre, s);
-        const std::string where = t.aroundPlanet() ? fmt("%.0f km above %s", altitude(t.centre, norm(o.r)), kBodyNames[t.centre]) : fmt("%.2f AU from the Sun", norm(o.r) / kAU) + onLoop(s);
-        say("  %-11s %s, %s, %s\n", "on the way", kst(w, b.t0).c_str(), burn(b).c_str(), where.c_str());
+        const int near = planetNear(s);
+        const std::string where = near >= 0 ? fmt("%.0f km above %s", altitude(near, norm(from(near, s).r)), kBodyNames[near]) : fmt("far from every planet, %.2f AU from the Sun", norm(o.r) / kAU);
+        const double off = acos(fmax(-1.0, fmin(1.0, dot(b.dir, unit(o.v))))) * kDeg;   // from straight ahead
+        engineOn(b, number, (off < 45 ? "speeds up, " : off > 135 ? "slows down, " : "turns the path, ") + where);
         const BodyAxes sky = celestialAxes();
         double ra = atan2(dot(b.dir, sky.y), dot(b.dir, sky.x)) * kDeg;
         if (ra < 0) ra += 360;
-        more(fmt("direction: %.1f degrees off straight ahead: %s, in m/s", acos(fmax(-1.0, fmin(1.0, dot(b.dir, unit(o.v))))) * kDeg, split(o, b.dv * b.dir, 1e6, 1, t.centre).c_str()));
+        more(fmt("direction: %.1f degrees off straight ahead: %s, in m/s", off, split(o, b.dv * b.dir, 1e6, 1, t.centre).c_str()));
         more(fmt("fixed in the sky: right ascension %.1f, declination %.1f degrees (J2000)", ra, asin(dot(b.dir, sky.z)) * kDeg));
         more(fuel(b));
     }
-    void pass(const RoutePass& p) {
-        double before = p.t, after = p.t;                  // around the burn there, if there is one
-        for (const RouteBurn& b : r.burns) if (b.body == p.body && b.t0 <= p.t && p.t <= b.t1) { before = b.t0; after = b.t1; }
+    // The closest point to a body, with the engine off or in a burn.
+    void pass(const RoutePass& p, const RouteBurn* burn) {
+        const double before = burn ? burn->t0 : p.t, after = burn ? burn->t1 : p.t;
         const Seen in = from(p.body, at(before)), out = from(p.body, at(after));
         const double3 v0 = farSpeed(in.r, in.v, t.gm(p.body), false), v1 = farSpeed(out.r, out.v, t.gm(p.body), true);
         const bool comes = norm(v0) > 0, leaves = norm(v1) > 0;   // else it is bound to the body: a trip from or to its moon, or a push in two
         const bool round = (p.body == t.from && !comes) || (p.body == t.to && !leaves);
-        say("  %-11s %s closest to %s, %.1f km up at %.2f km/s (floor %.0f km)\n", round ? "one round" : "slingshot", kst(w, p.t).c_str(), kBodyNames[p.body], p.altitude * 1e3, p.speed * 1e3,
-            p.floor * 1e3);
+        const char* name = kBodyNames[p.body];
+        more((burn ? std::string("closest to ") + name : round ? std::string("lowest point around ") + name : std::string("slingshot at ") + name + ", only gravity bends the path: closest") +
+             fmt(" at %s, %.1f km up at %.2f km/s (allowed: %.0f km up or more)", kst(w, p.t).c_str(), p.altitude * 1e3, p.speed * 1e3, p.floor * 1e3));
         if (p.body == t.centre) return;
         if (comes != leaves) more(farAway(p.body, at(leaves ? after : before), leaves));
         if (!comes || !leaves) return;
@@ -595,7 +640,7 @@ private:
 
     void tell(const Change& c) const {
         auto named = [](int moon) { return moon == kLastPlanet + 1 ? std::string("the Moon") : std::string(kBodyNames[moon]); };
-        std::string change = fmt("the %s in %s", c.target ? "brake" : "push at the start", S.C->rounds[c.target] > 1 ? "three" : "two");
+        std::string change = fmt("the %s burn in %s", c.target ? "last" : "first", S.C->rounds[c.target] > 1 ? "three" : "two");
         if (c.what == kMoon) change = fmt("a slingshot at %s on the way %s", named(c.pass.moon).c_str(), c.target ? "in" : "out");
         auto moved = [&](bool target, int turns) {
             return fmt("%s %d turn%s of %s %s", target ? "the arrival" : "the start", abs(turns), abs(turns) > 1 ? "s" : "", named(S.C->moonAt(target)).c_str(), turns < 0 ? "earlier" : "later");
@@ -752,7 +797,7 @@ void explainFailure(const World& w, const TripRequest& request, const Trip& t, c
     auto altitude = [&](int body, double radius) { return (radius - t.radius(body)) * 1e3; };
 
     printf("  The closest plan: %s, leaves %s\n", p.name().c_str(), when(w, t, p.nodes[0].t).c_str());
-    const char* what[3] = { "push", "on the way", "brake" };
+    const char* what[3] = { "first burn", "in between", "last burn" };
     for (int k = 0; k < 3; k++) printf("    %-11s %6.2f km/s\n", what[k], takes.part[k]);
     printf("    %-11s %6.2f km/s, limit %.2f  %s\n", "total", takes.total, most, missing > 0.005 ? fmt("<- %.2f too much", missing).c_str() : missing > -kClose ? "all used" : "ok");
     const double late = p.flight - t.maxFlight, tight = t.aroundPlanet() ? 0.03 * t.maxFlight : 10 * kDay;
@@ -788,7 +833,7 @@ void explainFailure(const World& w, const TripRequest& request, const Trip& t, c
 
     if (orbitFails) {
         printf("  Why: %s pulls the ship out of an orbit %.0f km above %s, see above. ", kBodyNames[parentOf(t.to)], altitude(t.to, t.toLow), kBodyNames[t.to]);
-        printf(t.isRound(true) ? "A lower s.trip.toOrbitKm holds better.\n" : "A rounder orbit holds better (s.trip.toOrbitHighKm; it takes a stronger brake).\n");
+        printf(t.isRound(true) ? "A lower s.trip.toOrbitKm holds better.\n" : "A rounder orbit holds better (s.trip.toOrbitHighKm; it takes a stronger last burn).\n");
     }
     if (t.maxPasses > 0 && t.maxPasses < kMostPasses && !t.passBodies.empty()) {
         printf("  Searching with more slingshots and the same fuel...\n");
@@ -878,15 +923,15 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
     Checked check;
     int kept = -1;
     for (int round = 0; kept < 0; round++) {
-        printf("[2/4] Route finder: every order of slingshots, all dates and pushes free (two-body arcs)...\n");
+        printf("[2/4] Route finder: every order of slingshots, all dates and burns free (two-body arcs)...\n");
         Log log;
         plans = RoutePlanner(w, t).search(s.trip.solve, s.trip.effort, log);
         if (plans.empty()) { printf("These settings allow no order of slingshots (s.trip.slingshots, minSlingshots, maxSlingshots).\n"); return false; }
         const std::vector<int> best = chooseBest(plans, s.trip.solve);
-        if (!best.empty()) say("Best plans of the route finder (two-body arcs, instant pushes), %.0f s:\n", lap());
+        if (!best.empty()) say("Best plans of the route finder (two-body arcs, instant burns), %.0f s:\n", lap());
         for (int k : best) {
             const Plan& p = plans[k];
-            say("  %-34s arrives %s, leaves %s, %6.*f days, push %.2f, on the way %.2f, brake %.2f km/s%s\n", p.name().c_str(), when(w, t, p.nodes.back().t).c_str(), when(w, t, p.nodes[0].t).c_str(),
+            say("  %-34s arrives %s, leaves %s, %6.*f days, first burn %.2f, in between %.2f, last burn %.2f km/s%s\n", p.name().c_str(), when(w, t, p.nodes.back().t).c_str(), when(w, t, p.nodes[0].t).c_str(),
                 decimals(t), p.flight / kDay, p.push * 1e3, p.middleSum * 1e3, p.brake * 1e3, p.over > 1e-6 ? fmt(", %.2f over the limits", p.over).c_str() : "");
         }
 
@@ -904,7 +949,7 @@ bool searchTrip(const RunSettings& s, const TripRequest& request, const std::str
                 const RouteChain::State& q = S.C->now;
                 say("  %-34s ", S.C->name().c_str());
                 if (S.stage == kNo) say("%s\n", S.note.c_str());
-                else say("arrives %s%s, leaves %s, %.*f days, push %.2f, on the way %.2f, brake %.2f km/s  %s\n", S.stage == kRough ? "about " : "", when(w, t, q.arrival).c_str(), when(w, t, q.y[0]).c_str(),
+                else say("arrives %s%s, leaves %s, %.*f days, first burn %.2f, in between %.2f, last burn %.2f km/s  %s\n", S.stage == kRough ? "about " : "", when(w, t, q.arrival).c_str(), when(w, t, q.y[0]).c_str(),
                          (S.stage == kRough ? 0 : 2) + decimals(t), S.days(), q.push * 1e3, q.middle * 1e3, q.brake * 1e3, S.note.c_str());
             }
         }

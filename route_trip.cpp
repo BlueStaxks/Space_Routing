@@ -307,8 +307,8 @@ TripRequest readTrip(const RunSettings& s, const BodySet& start) {
         if (q.most[k] > 0 && high > low) {
             Trip even = t;
             (k ? even.toHigh : even.fromHigh) = low;
-            q.notes.push_back(fmt("The orbit around %s is stretched to %s: a round one %.0f km up would take a %s of about %.1f km/s (s.trip.%sOrbitHighKm sets it)", kBodyNames[body], orbit.c_str(), lowKm(k),
-                                  k ? "brake" : "push", burn(even, k, speedAt(k, k ? arrive : half.away[0])) * 1e3, k ? "to" : "from"));
+            q.notes.push_back(fmt("The orbit around %s is stretched to %s: a round one %.0f km up would take a %s burn of about %.1f km/s (s.trip.%sOrbitHighKm sets it)", kBodyNames[body], orbit.c_str(), lowKm(k),
+                                  k ? "last" : "first", burn(even, k, speedAt(k, k ? arrive : half.away[0])) * 1e3, k ? "to" : "from"));
         }
         // Even a flight that only just comes free of the body (from the centre: that only just gets to a moon) needs this much.
         const double needs = burn(t, k, atCentre(k) ? slowest[k] : sqrt(2 * t.gm(body) / low));

@@ -20,7 +20,8 @@ struct alignas(64) Bodies29 {
 
 class Simulation {
 public:
-    Simulation(const BodySet& b, int flags) : mass(b.mass), pulls(b.mass, b.spin, NUM_BODIES), flags(flags), pole(unit(b.spin[SATURN_ID])) {
+    Simulation(const BodySet& b, int flags) : mass(b.mass), pulls(b.mass, b.spin, NUM_BODIES), flags(flags) {
+        for (int k = 0; k < kFlattened; k++) pole[k] = unit(b.spin[flattened(k).body]);
         for (int i = 0; i < kBodySlots; i++) {
             const bool used = i < NUM_BODIES;
             const double3 p = used ? b.pos[i] : make_double3(1e30, 1e30, 1e30), w = used ? b.vel[i] : make_double3(0, 0, 0);
@@ -55,7 +56,7 @@ private:
     const double* mass;
     BodySum pulls;
     int flags;
-    double3 pole;
+    double3 pole[kFlattened];
     Bodies29 now, low, rate[kStages];
 
     void rates(const Bodies29& y, Bodies29& d) const {
@@ -66,13 +67,14 @@ private:
         }
         double3 a[NUM_BODIES];
         for (int i = 0; i < NUM_BODIES; i++) a[i] = pulls.accel(b, b.pos(i), b.vel(i));   // a body does not pull itself: r = 0
-        if (flags & kSaturnJ2Flag) {      // on every other body, and the reaction on Saturn
-            const double GM = G_CONST * mass[SATURN_ID];
+        for (int k = 0; k < kFlattened; k++) if (isFlat(flags, k)) {   // the pull on every other body, and the reaction on the planet
+            const Flattened f = flattened(k);
+            const double GM = G_CONST * mass[f.body];
             for (int i = 0; i < NUM_BODIES; i++) {
-                if (i == SATURN_ID) continue;
-                const double3 j2 = oblateJ2Accel(b.pos(i) - b.pos(SATURN_ID), pole, GM, SATURN_J2, SATURN_J2_R);
+                if (i == f.body) continue;
+                const double3 j2 = oblateJ2Accel(b.pos(i) - b.pos(f.body), pole[k], GM, f.J2, f.R);
                 a[i] += j2;
-                a[SATURN_ID] -= (mass[i] / mass[SATURN_ID]) * j2;
+                a[f.body] -= (mass[i] / mass[f.body]) * j2;
             }
         }
         for (int i = 0; i < NUM_BODIES; i++) {
